@@ -1,0 +1,825 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email.lower() == 'aing.kumah4@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isMsaFsaDelegate() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.active == true &&
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position in ['MSA', 'FSA', 'MSA/FSA'];
+    }
+
+    function isManagerOrDelegate() {
+      return isAdmin() || isMsaFsaDelegate();
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isApprovedMember() {
+      return isAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.active == true
+      );
+    }
+
+    function isValidBranchConfig(data) {
+      return data.keys().hasAll([
+        'name', 'idTitle', 'motivation', 'lastUpdate', 'fileName',
+        'uploadedAt', 'branchNotes', 'marginTables', 'updatedByUid', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'name', 'idTitle', 'motivation', 'lastUpdate', 'fileName',
+        'uploadedAt', 'branchNotes', 'marginTables', 'notificationSound',
+        'shareRevision', 'sharedAtLabel', 'sharedByName', 'updatedByUid', 'updatedAt'
+      ])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.idTitle is string && data.idTitle.size() <= 160
+      && data.motivation is string && data.motivation.size() <= 1000
+      && data.lastUpdate is string && data.lastUpdate.size() <= 120
+      && data.fileName is string && data.fileName.size() <= 200
+      && data.uploadedAt is string && data.uploadedAt.size() <= 120
+      && data.branchNotes is list && data.branchNotes.size() <= 100
+      && (data.branchNotes.size() == 0 || data.branchNotes[0] is string)
+      && data.marginTables is map
+      && (!('notificationSound' in data) || data.notificationSound in ['chime', 'bell', 'alert', 'soft', 'silent'])
+      && (!('shareRevision' in data) || (data.shareRevision is int && data.shareRevision >= 0))
+      && (!('sharedAtLabel' in data) || (data.sharedAtLabel is string && data.sharedAtLabel.size() <= 120))
+      && (!('sharedByName' in data) || (data.sharedByName is string && data.sharedByName.size() <= 120))
+      && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+      && data.updatedAt == request.time;
+    }
+
+    function isValidBranchSheet(data) {
+      return data.keys().hasAll([
+        'sheetKey', 'fileName', 'uploadedAtLabel', 'rowCount',
+        'rows', 'updatedByUid', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'sheetKey', 'fileName', 'uploadedAtLabel', 'rowCount',
+        'rows', 'updatedByUid', 'updatedAt'
+      ])
+      && data.sheetKey is string && data.sheetKey.size() >= 1 && data.sheetKey.size() <= 64
+      && data.fileName is string && data.fileName.size() <= 200
+      && data.uploadedAtLabel is string && data.uploadedAtLabel.size() <= 120
+      && data.rowCount is int && data.rowCount >= 0 && data.rowCount <= 2000
+      && data.rows is list && data.rows.size() <= 2000
+      && (data.rows.size() == 0 || data.rows[0] is map)
+      && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+      && data.updatedAt == request.time;
+    }
+
+    function isValidAdmState(data) {
+      return data.keys().hasAll(['items', 'updatedByUid', 'updatedAt'])
+      && data.keys().hasOnly(['items', 'updatedByUid', 'updatedAt'])
+      && data.items is map
+      && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+      && data.updatedAt == request.time;
+    }
+
+    function isValidApprovedMember(data) {
+      return data.keys().hasAll([
+        'uid', 'email', 'name', 'nik', 'position', 'accessMode',
+        'assignedStaff', 'savedSession', 'device', 'lastLogin',
+        'passwordResetAt', 'active', 'adminEmail', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'email', 'name', 'nik', 'position', 'accessMode',
+        'assignedStaff', 'savedSession', 'device', 'lastLogin',
+        'passwordResetAt', 'active', 'directoryId', 'adminEmail', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.nik is string && data.nik.size() <= 64
+      && data.position is string && data.position.size() <= 64
+      && data.accessMode in ['FULL', 'SELECTED']
+      && data.assignedStaff is string && data.assignedStaff.size() <= 120
+      && data.savedSession is bool
+      && data.device is string && data.device.size() <= 160
+      && data.lastLogin is string && data.lastLogin.size() <= 120
+      && data.passwordResetAt is string && data.passwordResetAt.size() <= 120
+      && data.active is bool
+      && (!('directoryId' in data) || isValidId(data.directoryId))
+      && data.adminEmail is string && data.adminEmail == 'aing.kumah4@gmail.com'
+      && data.createdAt is timestamp
+      && data.updatedAt == request.time;
+    }
+
+    function isValidGoogleEmailIndex(data) {
+      return data.keys().hasAll([
+        'id', 'staffDirId', 'boundUid', 'isOwner', 'active', 'adminEmail', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'staffDirId', 'boundUid', 'isOwner', 'active', 'adminEmail', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.id.matches('^[a-f0-9]+$')
+      && isValidId(data.staffDirId)
+      && isValidId(data.boundUid)
+      && data.isOwner is bool
+      && data.active is bool
+      && data.adminEmail is string && data.adminEmail == 'aing.kumah4@gmail.com'
+      && data.createdAt is timestamp
+      && data.updatedAt == request.time;
+    }
+
+    function isValidAccessRequest(data) {
+      return data.keys().hasAll([
+        'uid', 'email', 'name', 'nik', 'status', 'adminEmail', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'email', 'name', 'nik', 'status', 'adminEmail', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.nik is string && data.nik.size() >= 1 && data.nik.size() <= 64
+      && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+      && data.adminEmail is string && data.adminEmail == 'aing.kumah4@gmail.com'
+      && data.createdAt is timestamp
+      && data.updatedAt == request.time;
+    }
+
+    function isValidCompletionLog(data) {
+      return data.keys().hasAll([
+        'rowKey', 'category', 'anggota', 'center', 'staffName',
+        'checkedBy', 'systemNote', 'manualNote', 'time',
+        'readByAdmin', 'createdByUid', 'adminEmail', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'rowKey', 'category', 'anggota', 'center', 'staffName',
+        'checkedBy', 'systemNote', 'manualNote', 'time',
+        'readByAdmin', 'createdByUid', 'adminEmail', 'createdAt'
+      ])
+      && data.rowKey is string && data.rowKey.size() >= 1 && data.rowKey.size() <= 180
+      && data.category is string && data.category.size() >= 1 && data.category.size() <= 64
+      && data.anggota is string && data.anggota.size() >= 1 && data.anggota.size() <= 120
+      && data.center is string && data.center.size() <= 40
+      && data.staffName is string && data.staffName.size() <= 120
+      && data.checkedBy is string && data.checkedBy.size() <= 120
+      && data.systemNote is string && data.systemNote.size() <= 300
+      && data.manualNote is string && data.manualNote.size() <= 300
+      && data.time is string && data.time.size() <= 64
+      && data.readByAdmin is bool
+      && isValidId(data.createdByUid)
+      && data.adminEmail is string && data.adminEmail == 'aing.kumah4@gmail.com'
+      && data.createdAt is timestamp;
+    }
+
+    function isValidAdminGrant(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedByUid', 'createdAt'])
+      && data.keys().hasOnly(['uid', 'email', 'grantedByUid', 'createdAt'])
+      && isValidId(data.uid)
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && data.grantedByUid is string && data.grantedByUid == request.auth.uid
+      && data.createdAt == request.time;
+    }
+
+    function isValidParEstimationArray(arr) {
+      return arr is list
+        && arr.size() <= 50
+        && (
+          arr.size() == 0 || (
+            arr[0] is map &&
+            arr[0].keys().hasAll(['namaAnggota', 'center', 'outstanding', 'keterangan']) &&
+            arr[0].keys().hasOnly(['namaAnggota', 'center', 'outstanding', 'keterangan']) &&
+            arr[0].namaAnggota is string && arr[0].namaAnggota.size() <= 200 &&
+            arr[0].center is string && arr[0].center.size() <= 64 &&
+            arr[0].outstanding is string && arr[0].outstanding.size() <= 64 &&
+            arr[0].keterangan is string && arr[0].keterangan.size() <= 300
+          )
+        );
+    }
+
+    function isValidStaffTarget(data) {
+      return data.keys().hasAll([
+        'id', 'createdByUid', 'staffName', 'staffNik',
+        'am', 'ak', 'monitoring', 'rencanaTarget',
+        'status', 'sentAtLabel', 'sentToAdminEmail', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'createdByUid', 'staffName', 'staffNik',
+        'am', 'ak', 'monitoring', 'tpk',
+        'parNaikAgt', 'parNaikOs', 'parNaikItems',
+        'parTurunAgt', 'parTurunOs', 'parTurunItems',
+        'netParAgt', 'netParOs',
+        'rencanaTarget', 'status', 'sentAtLabel', 'sentToAdminEmail', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && isValidId(data.createdByUid)
+      && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 120
+      && data.staffNik is string && data.staffNik.size() <= 64
+      && data.am is string && data.am.size() <= 120
+      && data.ak is string && data.ak.size() <= 120
+      && data.monitoring is string && data.monitoring.size() <= 200
+      && (!('tpk' in data) || (data.tpk is string && data.tpk.size() <= 120))
+      && (!('parNaikAgt' in data) || (data.parNaikAgt is string && data.parNaikAgt.size() <= 64))
+      && (!('parNaikOs' in data) || (data.parNaikOs is string && data.parNaikOs.size() <= 64))
+      && (!('parNaikItems' in data) || isValidParEstimationArray(data.parNaikItems))
+      && (!('parTurunAgt' in data) || (data.parTurunAgt is string && data.parTurunAgt.size() <= 64))
+      && (!('parTurunOs' in data) || (data.parTurunOs is string && data.parTurunOs.size() <= 64))
+      && (!('parTurunItems' in data) || isValidParEstimationArray(data.parTurunItems))
+      && (!('netParAgt' in data) || (data.netParAgt is string && data.netParAgt.size() <= 64))
+      && (!('netParOs' in data) || (data.netParOs is string && data.netParOs.size() <= 64))
+      && data.rencanaTarget is string && data.rencanaTarget.size() >= 1 && data.rencanaTarget.size() <= 1000
+      && data.status in ['DRAFT', 'SENT']
+      && data.sentAtLabel is string && data.sentAtLabel.size() <= 64
+      && data.sentToAdminEmail is string && data.sentToAdminEmail in ['', 'aing.kumah4@gmail.com']
+      && (
+        (data.status == 'DRAFT' && data.sentToAdminEmail == '' && data.sentAtLabel == '') ||
+        (data.status == 'SENT' && data.sentToAdminEmail == 'aing.kumah4@gmail.com' && data.sentAtLabel.size() >= 1)
+      )
+      && data.createdAt is timestamp
+      && data.updatedAt == request.time;
+    }
+
+    function isValidStaffMissionBoard(data) {
+      return data.keys().hasAll([
+        'id', 'staffName', 'missions', 'updatedByUid', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'staffName', 'missions', 'updatedByUid', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 120
+      && data.missions is list && data.missions.size() <= 100
+      && (data.missions.size() == 0 || (
+        data.missions[0] is map &&
+        data.missions[0].keys().hasAll(['id', 'text', 'completed', 'createdAtLabel']) &&
+        data.missions[0].keys().hasOnly(['id', 'text', 'completed', 'createdAtLabel']) &&
+        data.missions[0].id is string && data.missions[0].id.size() >= 1 && data.missions[0].id.size() <= 128 &&
+        data.missions[0].text is string && data.missions[0].text.size() >= 1 && data.missions[0].text.size() <= 500 &&
+        data.missions[0].completed is bool &&
+        data.missions[0].createdAtLabel is string && data.missions[0].createdAtLabel.size() <= 64
+      ))
+      && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+      && data.updatedAt == request.time;
+    }
+
+    function isValidStaffDirectory(data) {
+      return data.keys().hasAll([
+        'id', 'nik', 'normalizedNik', 'name', 'normalizedName',
+        'position', 'accessMode', 'assignedStaff', 'savedSession',
+        'email', 'boundUid', 'isOwner', 'adminEmail', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'nik', 'normalizedNik', 'name', 'normalizedName',
+        'position', 'accessMode', 'assignedStaff', 'savedSession',
+        'email', 'boundUid', 'isOwner', 'adminEmail', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.nik is string && data.nik.size() >= 1 && data.nik.size() <= 64
+      && data.normalizedNik is string && data.normalizedNik.size() >= 1 && data.normalizedNik.size() <= 64
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.normalizedName is string && data.normalizedName.size() >= 1 && data.normalizedName.size() <= 120
+      && data.position is string && data.position.size() >= 1 && data.position.size() <= 64
+      && data.accessMode in ['FULL', 'SELECTED']
+      && data.assignedStaff is string && data.assignedStaff.size() <= 120
+      && data.savedSession is bool
+      && data.email is string && data.email.size() <= 200
+      && data.boundUid is string && data.boundUid.size() <= 128
+      && data.isOwner is bool
+      && data.adminEmail is string && data.adminEmail == 'aing.kumah4@gmail.com'
+      && data.createdAt is timestamp
+      && data.updatedAt == request.time;
+    }
+
+    match /branchConfig/{docId} {
+      allow get: if isValidId(docId) && isApprovedMember();
+      allow list: if false;
+      allow create: if isValidId(docId) && isManagerOrDelegate() && isValidBranchConfig(incoming());
+      allow update: if isValidId(docId) && isManagerOrDelegate() && isValidBranchConfig(incoming());
+      allow delete: if false;
+    }
+
+    match /branchSheets/{sheetId} {
+      allow get: if isValidId(sheetId) && isApprovedMember();
+      allow list: if false;
+      allow create: if isValidId(sheetId) && isManagerOrDelegate() && isValidBranchSheet(incoming());
+      allow update: if isValidId(sheetId) && isManagerOrDelegate() && isValidBranchSheet(incoming());
+      allow delete: if isValidId(sheetId) && isManagerOrDelegate();
+    }
+
+    match /admState/{stateId} {
+      allow get: if isValidId(stateId) && isApprovedMember();
+      allow list: if false;
+      allow create: if isValidId(stateId) && isApprovedMember() && isValidAdmState(incoming());
+      allow update: if isValidId(stateId) && isApprovedMember() && isValidAdmState(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedByUid', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /approvedMembers/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isManagerOrDelegate());
+      allow list: if isSignedIn() && (
+        existing().uid == request.auth.uid ||
+        existing().adminEmail == request.auth.token.email ||
+        (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com')
+      );
+      allow create: if isValidId(uid)
+        && isValidApprovedMember(incoming())
+        && incoming().uid == uid
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isMsaFsaDelegate()
+            && incoming().email.lower() != 'aing.kumah4@gmail.com'
+          ) ||
+          (
+            isOwner(uid)
+            && ('directoryId' in incoming())
+            && incoming().email == request.auth.token.email
+            && incoming().active == true
+            && exists(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId))
+            && (
+              (
+                get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.email == '' &&
+                get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.boundUid == ''
+              ) ||
+              (
+                get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.email.lower() == request.auth.token.email.lower() &&
+                (
+                  get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.boundUid == '' ||
+                  get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.boundUid == uid
+                )
+              )
+            )
+            && incoming().nik == get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.nik
+            && incoming().name == get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.name
+            && incoming().position == get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.position
+            && incoming().accessMode == get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.accessMode
+            && incoming().assignedStaff == get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.assignedStaff
+            && getAfter(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.boundUid == uid
+            && getAfter(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.email == request.auth.token.email
+          )
+        );
+      allow update: if isValidId(uid) && isValidApprovedMember(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            isMsaFsaDelegate()
+            && existing().email.lower() != 'aing.kumah4@gmail.com'
+            && incoming().email.lower() != 'aing.kumah4@gmail.com'
+            && incoming().adminEmail == existing().adminEmail
+          ) ||
+          (
+            isOwner(uid)
+            && incoming().email == existing().email
+            && incoming().accessMode == existing().accessMode
+            && incoming().assignedStaff == existing().assignedStaff
+            && incoming().active == existing().active
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastLogin', 'device', 'savedSession', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(uid) && (
+        isAdmin() ||
+        (isMsaFsaDelegate() && existing().email.lower() != 'aing.kumah4@gmail.com')
+      );
+    }
+
+    match /accessRequests/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isManagerOrDelegate());
+      allow list: if isSignedIn() && (
+        existing().uid == request.auth.uid ||
+        existing().adminEmail == request.auth.token.email ||
+        (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com')
+      );
+      allow create: if isValidId(uid) && isOwner(uid)
+        && isValidAccessRequest(incoming())
+        && incoming().uid == uid
+        && incoming().email == request.auth.token.email
+        && incoming().status == 'PENDING'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(uid) && isValidAccessRequest(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isManagerOrDelegate() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (
+            isOwner(uid)
+            && existing().status == 'PENDING'
+            && incoming().status == 'PENDING'
+            && incoming().email == request.auth.token.email
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nik', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(uid) && (isOwner(uid) || isManagerOrDelegate());
+    }
+
+    match /completionLogs/{logId} {
+      allow get: if isValidId(logId) && (isManagerOrDelegate() || (isSignedIn() && existing().createdByUid == request.auth.uid));
+      allow list: if isSignedIn() && (
+        existing().createdByUid == request.auth.uid ||
+        existing().adminEmail == request.auth.token.email ||
+        (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com')
+      );
+      allow create: if isValidId(logId) && isApprovedMember()
+        && isValidCompletionLog(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().readByAdmin == false
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(logId) && isManagerOrDelegate()
+        && isValidCompletionLog(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['readByAdmin', 'manualNote']);
+      allow delete: if isValidId(logId) && isManagerOrDelegate();
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isBootstrappedAdmin());
+      allow list: if false;
+      allow create: if isValidId(uid) && isBootstrappedAdmin()
+        && isValidAdminGrant(incoming())
+        && incoming().uid == uid;
+      allow update: if false;
+      allow delete: if isValidId(uid) && isBootstrappedAdmin();
+    }
+
+    match /staffTargets/{targetId} {
+      allow get: if isValidId(targetId) && (
+        (isSignedIn() && existing().createdByUid == request.auth.uid) ||
+        (isManagerOrDelegate() && existing().status == 'SENT')
+      );
+      allow list: if isSignedIn() && (
+        existing().createdByUid == request.auth.uid ||
+        existing().sentToAdminEmail == request.auth.token.email ||
+        (isMsaFsaDelegate() && existing().sentToAdminEmail == 'aing.kumah4@gmail.com')
+      );
+      allow create: if isValidId(targetId)
+        && isApprovedMember()
+        && isValidStaffTarget(incoming())
+        && incoming().id == targetId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().status in ['DRAFT', 'SENT']
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(targetId)
+        && isApprovedMember()
+        && isValidStaffTarget(incoming())
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          isManagerOrDelegate() ||
+          (
+            existing().status == 'DRAFT' &&
+            isOwner(existing().createdByUid) &&
+            (
+              (
+                incoming().status == 'DRAFT' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'am', 'ak', 'monitoring', 'tpk',
+                  'parNaikAgt', 'parNaikOs', 'parNaikItems',
+                  'parTurunAgt', 'parTurunOs', 'parTurunItems',
+                  'netParAgt', 'netParOs',
+                  'rencanaTarget', 'updatedAt'
+                ])
+              ) ||
+              (
+                incoming().status == 'SENT' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'sentAtLabel', 'sentToAdminEmail', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(targetId) && (
+        isManagerOrDelegate() ||
+        isOwner(existing().createdByUid)
+      );
+    }
+
+    match /staffMissions/{missionId} {
+      allow get: if isValidId(missionId) && isApprovedMember();
+      allow list: if isApprovedMember();
+      allow create: if isValidId(missionId) && isManagerOrDelegate()
+        && isValidStaffMissionBoard(incoming())
+        && incoming().id == missionId;
+      allow update: if isValidId(missionId)
+        && isValidStaffMissionBoard(incoming())
+        && incoming().id == existing().id
+        && incoming().staffName == existing().staffName
+        && (
+          isManagerOrDelegate() ||
+          (
+            isApprovedMember()
+            && incoming().missions.size() == existing().missions.size()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['missions', 'updatedByUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(missionId) && isManagerOrDelegate();
+    }
+
+    match /staffDirectory/{staffId} {
+      allow get: if isValidId(staffId) && (
+        isManagerOrDelegate() ||
+        (
+          isSignedIn() && (
+            resource == null ||
+            (existing().email == '' && existing().boundUid == '') ||
+            existing().email.lower() == request.auth.token.email.lower() ||
+            existing().boundUid == request.auth.uid
+          )
+        )
+      );
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        existing().adminEmail == request.auth.token.email ||
+        (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com') ||
+        existing().email.lower() == request.auth.token.email.lower() ||
+        existing().boundUid == request.auth.uid
+      );
+      allow create: if isValidId(staffId)
+        && isValidStaffDirectory(incoming())
+        && incoming().id == staffId
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isMsaFsaDelegate()
+            && incoming().isOwner == false
+            && incoming().email.lower() != 'aing.kumah4@gmail.com'
+          )
+        );
+      allow update: if isValidId(staffId)
+        && isValidStaffDirectory(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (isAdmin() || incoming().adminEmail == existing().adminEmail)
+        && (
+          isAdmin() ||
+          (
+            isMsaFsaDelegate()
+            && existing().isOwner == false
+            && incoming().isOwner == false
+            && existing().email.lower() != 'aing.kumah4@gmail.com'
+            && incoming().email.lower() != 'aing.kumah4@gmail.com'
+          ) ||
+          (
+            isSignedIn()
+            && (
+              (existing().email == '' && existing().boundUid == '') ||
+              (existing().email.lower() == request.auth.token.email.lower() && existing().boundUid == '')
+            )
+            && incoming().email == request.auth.token.email
+            && incoming().boundUid == request.auth.uid
+            && incoming().nik == existing().nik
+            && incoming().normalizedNik == existing().normalizedNik
+            && incoming().name == existing().name
+            && incoming().normalizedName == existing().normalizedName
+            && incoming().position == existing().position
+            && incoming().accessMode == existing().accessMode
+            && incoming().assignedStaff == existing().assignedStaff
+            && incoming().isOwner == existing().isOwner
+            && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'boundUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(staffId) && (
+        isAdmin() ||
+        (
+          isMsaFsaDelegate()
+          && existing().isOwner == false
+          && existing().email.lower() != 'aing.kumah4@gmail.com'
+        )
+      );
+    }
+
+    function isValidBranchAccessSecret(data) {
+      return data.keys().hasAll([
+        'id', 'accessCode', 'codeHash', 'ownerEmailHash', 'updatedByUid', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'accessCode', 'codeHash', 'ownerEmailHash', 'updatedByUid', 'updatedAt'
+      ])
+      && data.id == 'secret'
+      && data.accessCode is string && data.accessCode.size() >= 3 && data.accessCode.size() <= 32
+      && isValidId(data.codeHash)
+      && data.ownerEmailHash is string && data.ownerEmailHash.size() <= 128
+      && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+      && data.updatedAt == request.time;
+    }
+
+    function isValidBranchAccessStatus(data) {
+      return data.keys().hasAll(['id', 'initialized', 'updatedByUid', 'updatedAt'])
+      && data.keys().hasOnly(['id', 'initialized', 'ownerEmailHash', 'updatedByUid', 'updatedAt'])
+      && data.id == 'status'
+      && data.initialized is bool
+      && (!('ownerEmailHash' in data) || (data.ownerEmailHash is string && data.ownerEmailHash.size() <= 128))
+      && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+      && data.updatedAt == request.time;
+    }
+
+    function isValidAccessCodeIndex(data) {
+      return data.keys().hasAll(['id', 'active', 'updatedByUid', 'updatedAt'])
+      && data.keys().hasOnly(['id', 'active', 'updatedByUid', 'updatedAt'])
+      && isValidId(data.id)
+      && data.active is bool
+      && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+      && data.updatedAt == request.time;
+    }
+
+    function isValidStaffLoginIndex(data) {
+      return data.keys().hasAll([
+        'id', 'staffDirId', 'position', 'accessMode', 'savedSession',
+        'isOwner', 'ownerEmailHash', 'active', 'adminEmail', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'staffDirId', 'position', 'accessMode', 'savedSession',
+        'isOwner', 'ownerEmailHash', 'active', 'adminEmail', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && isValidId(data.staffDirId)
+      && data.position is string && data.position.size() >= 1 && data.position.size() <= 64
+      && data.accessMode in ['FULL', 'SELECTED']
+      && data.savedSession is bool
+      && data.isOwner is bool
+      && data.ownerEmailHash is string && data.ownerEmailHash.size() <= 128
+      && data.active is bool
+      && data.adminEmail is string && data.adminEmail == 'aing.kumah4@gmail.com'
+      && data.updatedAt == request.time;
+    }
+
+    function isValidStaffEmailClaim(data) {
+      return data.keys().hasAll([
+        'id', 'loginHash', 'codeHash', 'staffDirId', 'email',
+        'device', 'lastLogin', 'adminEmail', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'loginHash', 'codeHash', 'staffDirId', 'email',
+        'device', 'lastLogin', 'adminEmail', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && isValidId(data.loginHash)
+      && isValidId(data.codeHash)
+      && isValidId(data.staffDirId)
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && data.device is string && data.device.size() <= 160
+      && data.lastLogin is string && data.lastLogin.size() <= 120
+      && data.adminEmail is string && data.adminEmail == 'aing.kumah4@gmail.com'
+      && data.createdAt is timestamp
+      && data.updatedAt == request.time;
+    }
+
+    match /branchAccess/{docId} {
+      allow get: if (docId == 'secret' && isManagerOrDelegate()) || docId == 'status';
+      allow list: if false;
+      allow create: if isAdmin() && (
+        (docId == 'secret' && isValidBranchAccessSecret(incoming())) ||
+        (docId == 'status' && isValidBranchAccessStatus(incoming()))
+      );
+      allow update: if (
+        (docId == 'secret' && isValidBranchAccessSecret(incoming()) && (
+          isAdmin() ||
+          (isMsaFsaDelegate() && incoming().ownerEmailHash == existing().ownerEmailHash)
+        )) ||
+        (docId == 'status' && isValidBranchAccessStatus(incoming()) && (
+          isAdmin() ||
+          (isMsaFsaDelegate() && (
+            ('ownerEmailHash' in existing() && 'ownerEmailHash' in incoming() && incoming().ownerEmailHash == existing().ownerEmailHash) ||
+            (!('ownerEmailHash' in existing()) && !('ownerEmailHash' in incoming())) ||
+            (!('ownerEmailHash' in existing()) && 'ownerEmailHash' in incoming() &&
+              exists(/databases/$(database)/documents/branchAccess/secret) &&
+              incoming().ownerEmailHash == get(/databases/$(database)/documents/branchAccess/secret).data.ownerEmailHash)
+          ))
+        ))
+      );
+      allow delete: if false;
+    }
+
+    match /accessCodeIndex/{codeHash} {
+      allow get: if isValidId(codeHash);
+      allow list: if false;
+      allow create, update: if isValidId(codeHash)
+        && isManagerOrDelegate()
+        && isValidAccessCodeIndex(incoming())
+        && incoming().id == codeHash;
+      allow delete: if isValidId(codeHash) && isManagerOrDelegate();
+    }
+
+    match /staffLoginIndex/{loginHash} {
+      allow get: if isValidId(loginHash);
+      allow list: if false;
+      allow create: if isValidId(loginHash)
+        && isValidStaffLoginIndex(incoming())
+        && incoming().id == loginHash
+        && (
+          isAdmin() ||
+          (isMsaFsaDelegate() && incoming().isOwner == false)
+        );
+      allow update: if isValidId(loginHash)
+        && isValidStaffLoginIndex(incoming())
+        && incoming().id == loginHash
+        && (
+          isAdmin() ||
+          (isMsaFsaDelegate() && existing().isOwner == false && incoming().isOwner == false)
+        );
+      allow delete: if isValidId(loginHash) && (
+        isAdmin() ||
+        (isMsaFsaDelegate() && existing().isOwner == false)
+      );
+    }
+
+    match /staffEmailClaims/{claimId} {
+      allow get: if isValidId(claimId) && isManagerOrDelegate();
+      allow list: if isSignedIn() && (
+        existing().adminEmail == request.auth.token.email ||
+        (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com')
+      );
+      allow create: if isValidId(claimId)
+        && isValidStaffEmailClaim(incoming())
+        && incoming().id == claimId
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/accessCodeIndex/$(incoming().codeHash))
+        && get(/databases/$(database)/documents/accessCodeIndex/$(incoming().codeHash)).data.active == true
+        && exists(/databases/$(database)/documents/staffLoginIndex/$(incoming().loginHash))
+        && get(/databases/$(database)/documents/staffLoginIndex/$(incoming().loginHash)).data.active == true
+        && incoming().staffDirId == get(/databases/$(database)/documents/staffLoginIndex/$(incoming().loginHash)).data.staffDirId;
+      allow update: if isValidId(claimId) && isManagerOrDelegate()
+        && isValidStaffEmailClaim(incoming())
+        && incoming().id == existing().id
+        && incoming().loginHash == existing().loginHash
+        && incoming().staffDirId == existing().staffDirId
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(claimId) && isManagerOrDelegate();
+    }
+
+    match /googleEmailIndex/{emailHash} {
+      allow get: if isValidId(emailHash) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(emailHash)
+        && isSignedIn()
+        && isValidGoogleEmailIndex(incoming())
+        && incoming().id == emailHash
+        && incoming().active == true
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          (
+            incoming().boundUid == request.auth.uid
+            && exists(/databases/$(database)/documents/staffDirectory/$(incoming().staffDirId))
+            && get(/databases/$(database)/documents/staffDirectory/$(incoming().staffDirId)).data.isOwner == incoming().isOwner
+            && (
+              (
+                get(/databases/$(database)/documents/staffDirectory/$(incoming().staffDirId)).data.email == ''
+                && get(/databases/$(database)/documents/staffDirectory/$(incoming().staffDirId)).data.boundUid == ''
+              ) ||
+              (
+                get(/databases/$(database)/documents/staffDirectory/$(incoming().staffDirId)).data.email.lower() == request.auth.token.email.lower()
+                && (
+                  get(/databases/$(database)/documents/staffDirectory/$(incoming().staffDirId)).data.boundUid == ''
+                  || get(/databases/$(database)/documents/staffDirectory/$(incoming().staffDirId)).data.boundUid == request.auth.uid
+                )
+              )
+            )
+          )
+        );
+      allow update: if isValidId(emailHash)
+        && isAdmin()
+        && isValidGoogleEmailIndex(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(emailHash) && (
+        isAdmin() ||
+        (isMsaFsaDelegate() && existing().isOwner == false)
+      );
+    }
+  }
+}

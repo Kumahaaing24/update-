@@ -1,0 +1,6 @@
+{
+  "name": "MY BRANCH — Sistem Operasional & Kalkulator Pinjaman",
+  "description": "Sistem operasional cabang, rekap capaian staf bulanan/tahunan, pemantauan PAR, pencairan, administrasi, dan kalkulator angsuran pinjaman mingguan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

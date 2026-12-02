@@ -1,0 +1,2311 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  auth,
+  BOOTSTRAP_ADMIN_EMAIL,
+  db,
+  handleFirestoreError,
+  OperationType,
+} from '../firebase';
+import { DEFAULT_ACCESS_CODE } from '../constants/loanMargins';
+import {
+  normalizeAccessCode,
+  normalizeIdentityText,
+  normalizeNikText,
+  sha256Hex,
+} from '../utils/authCrypto';
+import { isMsaOrFsaPosition } from '../utils/excelParser';
+import type {
+  AdmChecklistMap,
+  AdminNotification,
+  ExcelDataState,
+  ExcelSheetsMap,
+  MarginTables,
+  NotificationSoundId,
+  ParEstimationEntry,
+  StaffMissionItem,
+  StaffTargetReport,
+  UserProfile,
+} from '../types/branch';
+
+export const SHEET_DOC_ID_MAP: Record<keyof ExcelSheetsMap, string> = {
+  BULANAN: 'BULANAN',
+  TAHUNAN: 'TAHUNAN',
+  'DETAIL PAR': 'DETAIL_PAR',
+  'DETAIL MONITORING': 'DETAIL_MONITORING',
+  'DETAIL PENCAIRAN DAN TPK': 'DETAIL_PENCAIRAN',
+  ADM: 'ADM',
+  'LAIN-LAIN': 'LAIN_LAIN',
+};
+
+export const DOC_ID_TO_SHEET_NAME: Record<string, keyof ExcelSheetsMap> = {
+  BULANAN: 'BULANAN',
+  TAHUNAN: 'TAHUNAN',
+  DETAIL_PAR: 'DETAIL PAR',
+  DETAIL_MONITORING: 'DETAIL MONITORING',
+  DETAIL_PENCAIRAN: 'DETAIL PENCAIRAN DAN TPK',
+  ADM: 'ADM',
+  LAIN_LAIN: 'LAIN-LAIN',
+};
+
+function sanitizePrimitive(val: unknown): string | number | boolean {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : 0;
+  }
+  if (typeof val === 'boolean') return val;
+  if (val === null || val === undefined) return '';
+  return String(val).slice(0, 500);
+}
+
+function sanitizeRowForFirestore(row: Record<string, unknown>): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(row)) {
+    const safeKey = k.slice(0, 80);
+    if (!safeKey) continue;
+    if (Array.isArray(v)) {
+      clean[safeKey] = v.slice(0, 120).map(sanitizePrimitive);
+    } else if (v && typeof v === 'object') {
+      continue;
+    } else {
+      clean[safeKey] = sanitizePrimitive(v);
+    }
+  }
+  return clean;
+}
+
+export async function saveBranchConfigToCloud(params: {
+  uid: string;
+  profile: UserProfile;
+  excelData: ExcelDataState;
+  branchNotes: string[];
+  marginTables: MarginTables;
+  notificationSound?: NotificationSoundId;
+  shareRevision?: number;
+  sharedAtLabel?: string;
+  sharedByName?: string;
+}): Promise<void> {
+  const path = 'branchConfig/main';
+  const resolvedShareRevision =
+    typeof params.shareRevision === 'number'
+      ? Math.max(0, Math.floor(params.shareRevision))
+      : typeof params.excelData.shareRevision === 'number'
+      ? Math.max(0, Math.floor(params.excelData.shareRevision))
+      : undefined;
+  const resolvedSharedAtLabel = (
+    params.sharedAtLabel ??
+    params.excelData.sharedAtLabel ??
+    ''
+  )
+    .trim()
+    .slice(0, 120);
+  const resolvedSharedByName = (
+    params.sharedByName ??
+    params.excelData.sharedByName ??
+    ''
+  )
+    .trim()
+    .slice(0, 120);
+
+  try {
+    await setDoc(doc(db, 'branchConfig', 'main'), {
+      name: params.profile.name.slice(0, 120) || 'INDRA RAMADHAN',
+      idTitle: params.profile.idTitle.slice(0, 160),
+      motivation: params.profile.motivation.slice(0, 1000),
+      lastUpdate: params.profile.lastUpdate.slice(0, 120),
+      fileName: params.excelData.fileName.slice(0, 200),
+      uploadedAt: params.excelData.uploadedAt.slice(0, 120),
+      branchNotes: params.branchNotes.slice(0, 100).map((n) => String(n).slice(0, 500)),
+      marginTables: params.marginTables,
+      notificationSound: params.notificationSound || 'chime',
+      ...(resolvedShareRevision !== undefined
+        ? { shareRevision: resolvedShareRevision }
+        : {}),
+      ...(resolvedSharedAtLabel
+        ? { sharedAtLabel: resolvedSharedAtLabel }
+        : {}),
+      ...(resolvedSharedByName
+        ? { sharedByName: resolvedSharedByName }
+        : {}),
+      updatedByUid: params.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveBranchSheetsToCloud(params: {
+  uid: string;
+  excelData: ExcelDataState;
+}): Promise<void> {
+  const entries = Object.entries(SHEET_DOC_ID_MAP) as [
+    keyof ExcelSheetsMap,
+    string,
+  ][];
+
+  for (const [sheetKey, docId] of entries) {
+    const rawRows = params.excelData.sheets[sheetKey] || [];
+    const safeRows = rawRows
+      .slice(0, 2000)
+      .map((r) => sanitizeRowForFirestore(r as Record<string, unknown>));
+    const path = `branchSheets/${docId}`;
+    try {
+      await setDoc(doc(db, 'branchSheets', docId), {
+        sheetKey,
+        fileName: params.excelData.fileName.slice(0, 200),
+        uploadedAtLabel: params.excelData.uploadedAt.slice(0, 120),
+        rowCount: safeRows.length,
+        rows: safeRows,
+        updatedByUid: params.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+}
+
+export async function saveAdmChecklistToCloud(params: {
+  uid: string;
+  items: AdmChecklistMap;
+}): Promise<void> {
+  const path = 'admState/checklist';
+  try {
+    await setDoc(doc(db, 'admState', 'checklist'), {
+      items: params.items,
+      updatedByUid: params.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function createCompletionLogInCloud(params: {
+  uid: string;
+  notification: AdminNotification;
+}): Promise<void> {
+  const logId = `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const path = `completionLogs/${logId}`;
+  try {
+    await setDoc(doc(db, 'completionLogs', logId), {
+      rowKey: params.notification.rowKey.slice(0, 180),
+      category: params.notification.category.slice(0, 64),
+      anggota: params.notification.anggota.slice(0, 120) || '-',
+      center: params.notification.center.slice(0, 40) || '-',
+      staffName: params.notification.staffName.slice(0, 120),
+      checkedBy: params.notification.checkedBy.slice(0, 120),
+      systemNote: params.notification.systemNote.slice(0, 300),
+      manualNote: params.notification.manualNote.slice(0, 300),
+      time: params.notification.time.slice(0, 64),
+      readByAdmin: false,
+      createdByUid: params.uid,
+      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function markCompletionLogReadInCloud(logId: string): Promise<void> {
+  const path = `completionLogs/${logId}`;
+  try {
+    await updateDoc(doc(db, 'completionLogs', logId), {
+      readByAdmin: true,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCompletionLogInCloud(logId: string): Promise<void> {
+  const path = `completionLogs/${logId}`;
+  try {
+    await deleteDoc(doc(db, 'completionLogs', logId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function submitAccessRequest(params: {
+  uid: string;
+  email: string;
+  name: string;
+  nik: string;
+  existsAlready: boolean;
+}): Promise<void> {
+  const path = `accessRequests/${params.uid}`;
+  try {
+    if (params.existsAlready) {
+      await updateDoc(doc(db, 'accessRequests', params.uid), {
+        name: params.name.trim().slice(0, 120),
+        nik: params.nik.trim().slice(0, 64),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'accessRequests', params.uid), {
+        uid: params.uid,
+        email: params.email.slice(0, 200),
+        name: params.name.trim().slice(0, 120),
+        nik: params.nik.trim().slice(0, 64),
+        status: 'PENDING',
+        adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export interface CloudApprovedMemberDoc {
+  uid: string;
+  email: string;
+  name: string;
+  nik: string;
+  position: string;
+  accessMode: 'FULL' | 'SELECTED';
+  assignedStaff: string;
+  savedSession: boolean;
+  device: string;
+  lastLogin: string;
+  passwordResetAt: string;
+  active: boolean;
+  adminEmail: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface CloudAccessRequestDoc {
+  uid: string;
+  email: string;
+  name: string;
+  nik: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  adminEmail: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export async function approveMemberRequestInCloud(params: {
+  request: CloudAccessRequestDoc;
+  position: string;
+  accessMode: 'FULL' | 'SELECTED';
+  assignedStaff: string;
+}): Promise<void> {
+  const memberPath = `approvedMembers/${params.request.uid}`;
+  const reqPath = `accessRequests/${params.request.uid}`;
+  const effectiveAccessMode: 'FULL' | 'SELECTED' = isMsaOrFsaPosition(
+    params.position
+  )
+    ? 'FULL'
+    : params.accessMode;
+  try {
+    await setDoc(doc(db, 'approvedMembers', params.request.uid), {
+      uid: params.request.uid,
+      email: params.request.email.slice(0, 200),
+      name: params.request.name.slice(0, 120),
+      nik: params.request.nik.slice(0, 64),
+      position: params.position.slice(0, 64),
+      accessMode: effectiveAccessMode,
+      assignedStaff:
+        effectiveAccessMode === 'FULL'
+          ? 'ALL'
+          : (params.assignedStaff || params.request.name).slice(0, 120),
+      savedSession: true,
+      device: 'Perangkat Terdaftar',
+      lastLogin: 'Baru Disetujui',
+      passwordResetAt: '-',
+      active: true,
+      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, memberPath);
+  }
+
+  try {
+    await updateDoc(doc(db, 'accessRequests', params.request.uid), {
+      status: 'APPROVED',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, reqPath);
+  }
+}
+
+export async function updateApprovedMemberInCloud(
+  member: CloudApprovedMemberDoc,
+  patch: Partial<
+    Pick<
+      CloudApprovedMemberDoc,
+      'accessMode' | 'assignedStaff' | 'active' | 'position' | 'device' | 'lastLogin' | 'savedSession'
+    >
+  >
+): Promise<void> {
+  const path = `approvedMembers/${member.uid}`;
+  try {
+    await updateDoc(doc(db, 'approvedMembers', member.uid), {
+      ...patch,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function rejectAccessRequestInCloud(uid: string): Promise<void> {
+  const path = `accessRequests/${uid}`;
+  try {
+    await updateDoc(doc(db, 'accessRequests', uid), {
+      status: 'REJECTED',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteApprovedMemberInCloud(uid: string): Promise<void> {
+  const memberPath = `approvedMembers/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'approvedMembers', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, memberPath);
+  }
+
+  const reqPath = `accessRequests/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'accessRequests', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, reqPath);
+  }
+}
+
+function sanitizeParEstimationEntries(
+  items?: ParEstimationEntry[]
+): ParEstimationEntry[] {
+  if (!Array.isArray(items)) return [];
+  return items
+    .filter(
+      (entry) =>
+        Boolean(entry?.namaAnggota?.trim()) ||
+        Boolean(entry?.center?.trim()) ||
+        Boolean(entry?.outstanding?.trim()) ||
+        Boolean(entry?.keterangan?.trim())
+    )
+    .slice(0, 50)
+    .map((entry) => ({
+      namaAnggota: String(entry.namaAnggota || '').trim().slice(0, 200),
+      center: String(entry.center || '').trim().slice(0, 64),
+      outstanding: String(entry.outstanding || '0').trim().slice(0, 64),
+      keterangan: String(entry.keterangan || '').trim().slice(0, 300),
+    }));
+}
+
+export async function submitStaffTargetInCloud(params: {
+  uid: string;
+  target: StaffTargetReport;
+}): Promise<void> {
+  const path = `staffTargets/${params.target.id}`;
+  const sentAtLabel = (params.target.sentAtLabel.trim() || '-').slice(0, 64);
+  const safeNaikItems = sanitizeParEstimationEntries(params.target.parNaikItems);
+  const safeTurunItems = sanitizeParEstimationEntries(params.target.parTurunItems);
+  try {
+    await setDoc(doc(db, 'staffTargets', params.target.id), {
+      id: params.target.id.slice(0, 128),
+      createdByUid: params.uid,
+      staffName: (params.target.staffName.trim() || 'STAF').slice(0, 120),
+      staffNik: (params.target.staffNik.trim() || '-').slice(0, 64),
+      am: (params.target.am.trim() || '0').slice(0, 120),
+      ak: (params.target.ak.trim() || '0').slice(0, 120),
+      monitoring: (params.target.monitoring.trim() || '0').slice(0, 200),
+      tpk: (params.target.tpk.trim() || '0').slice(0, 120),
+      parNaikAgt: ((params.target.parNaikAgt ?? '').trim() || '0').slice(0, 64),
+      parNaikOs: ((params.target.parNaikOs ?? '').trim() || '0').slice(0, 64),
+      parNaikItems: safeNaikItems,
+      parTurunAgt: ((params.target.parTurunAgt ?? '').trim() || '0').slice(0, 64),
+      parTurunOs: ((params.target.parTurunOs ?? '').trim() || '0').slice(0, 64),
+      parTurunItems: safeTurunItems,
+      netParAgt: ((params.target.netParAgt ?? '').trim() || '0').slice(0, 64),
+      netParOs: ((params.target.netParOs ?? '').trim() || '0').slice(0, 64),
+      rencanaTarget: (params.target.rencanaTarget.trim() || '-').slice(0, 1000),
+      status: 'SENT',
+      sentAtLabel,
+      sentToAdminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteStaffTargetInCloud(targetId: string): Promise<void> {
+  const path = `staffTargets/${targetId}`;
+  try {
+    await deleteDoc(doc(db, 'staffTargets', targetId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function getStaffMissionDocId(staffName: string): string {
+  const normalized = String(staffName || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  const slug = normalized
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80);
+  let hash = 0;
+  for (let i = 0; i < normalized.length; i++) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) >>> 0;
+  }
+  const suffix = hash.toString(36);
+  return `staff_${slug || 'staf'}_${suffix}`.slice(0, 120);
+}
+
+function sanitizeMissionsForCloud(missions: StaffMissionItem[]): StaffMissionItem[] {
+  return missions.slice(0, 100).map((m, idx) => ({
+    id: (String(m.id || `m_${Date.now()}_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '_') || `m_${idx}`).slice(0, 128),
+    text: (String(m.text || '').trim() || '-').slice(0, 500),
+    completed: Boolean(m.completed),
+    createdAtLabel: (String(m.createdAtLabel || '').trim() || '-').slice(0, 64),
+  }));
+}
+
+export async function saveStaffMissionBoardToCloud(params: {
+  uid: string;
+  staffName: string;
+  missions: StaffMissionItem[];
+}): Promise<void> {
+  const cleanName = String(params.staffName || '').replace(/\s+/g, ' ').trim();
+  if (!cleanName) return;
+  const docId = getStaffMissionDocId(cleanName);
+  const path = `staffMissions/${docId}`;
+  try {
+    await setDoc(doc(db, 'staffMissions', docId), {
+      id: docId,
+      staffName: cleanName.slice(0, 120),
+      missions: sanitizeMissionsForCloud(params.missions),
+      updatedByUid: params.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateStaffMissionCompletionInCloud(params: {
+  uid: string;
+  staffName: string;
+  missions: StaffMissionItem[];
+}): Promise<void> {
+  const cleanName = String(params.staffName || '').replace(/\s+/g, ' ').trim();
+  if (!cleanName) return;
+  const docId = getStaffMissionDocId(cleanName);
+  const path = `staffMissions/${docId}`;
+  try {
+    await updateDoc(doc(db, 'staffMissions', docId), {
+      missions: sanitizeMissionsForCloud(params.missions),
+      updatedByUid: params.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export interface CloudStaffDirectoryDoc {
+  id: string;
+  nik: string;
+  normalizedNik: string;
+  name: string;
+  normalizedName: string;
+  position: string;
+  accessMode: 'FULL' | 'SELECTED';
+  assignedStaff: string;
+  savedSession: boolean;
+  email: string;
+  boundUid: string;
+  isOwner: boolean;
+  adminEmail: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export function getStaffDirectoryDocId(nik: string): string {
+  const normalized = normalizeNikText(nik);
+  const slug = normalized
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+  let hash = 0;
+  for (let i = 0; i < normalized.length; i++) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) >>> 0;
+  }
+  return `dir_${slug || 'nik'}_${hash.toString(36)}`.slice(0, 120);
+}
+
+export async function getAccessCodeIndexId(code: string): Promise<string> {
+  return sha256Hex(`code:${normalizeAccessCode(code)}`);
+}
+
+export async function getStaffLoginIndexId(
+  nik: string,
+  name: string
+): Promise<string> {
+  return sha256Hex(`${normalizeNikText(nik)}|${normalizeIdentityText(name)}`);
+}
+
+export async function getOwnerEmailHash(email: string): Promise<string> {
+  return sha256Hex(`email:${String(email || '').trim().toLowerCase()}`);
+}
+
+export interface CloudBranchAccessSecretDoc {
+  id: string;
+  accessCode: string;
+  codeHash: string;
+  ownerEmailHash: string;
+  updatedByUid: string;
+  updatedAt?: Timestamp;
+}
+
+export interface CloudStaffLoginIndexDoc {
+  id: string;
+  staffDirId: string;
+  position: string;
+  accessMode: 'FULL' | 'SELECTED';
+  savedSession: boolean;
+  isOwner: boolean;
+  ownerEmailHash: string;
+  active: boolean;
+  adminEmail: string;
+  updatedAt?: Timestamp;
+}
+
+export interface CloudStaffEmailClaimDoc {
+  id: string;
+  loginHash: string;
+  codeHash: string;
+  staffDirId: string;
+  email: string;
+  device: string;
+  lastLogin: string;
+  adminEmail: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+async function getDocFreshOrCache(
+  ref: ReturnType<typeof doc>
+) {
+  if (typeof navigator !== 'undefined' && navigator.onLine) {
+    try {
+      return await getDocFromServer(ref);
+    } catch {
+      // fall through to getDoc
+    }
+  }
+  return getDoc(ref);
+}
+
+export async function saveAccessCodeToCloud(params: {
+  uid: string;
+  nextCode: string;
+  prevCode?: string;
+  ownerEmail?: string;
+  preserveExistingOwnerHash?: boolean;
+}): Promise<void> {
+  const cleanCode = normalizeAccessCode(params.nextCode);
+  if (cleanCode.length < 3) {
+    throw new Error('Kode Akses minimal 3 karakter.');
+  }
+
+  const nextCodeHash = await getAccessCodeIndexId(cleanCode);
+  const defaultOwnerEmailHash = await getOwnerEmailHash(
+    params.ownerEmail || BOOTSTRAP_ADMIN_EMAIL
+  );
+  const secretRef = doc(db, 'branchAccess', 'secret');
+  const statusRef = doc(db, 'branchAccess', 'status');
+
+  const currentAuthEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+  const isBootstrapCaller =
+    currentAuthEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  const shouldPreserveExistingOwner =
+    params.preserveExistingOwnerHash ?? !isBootstrapCaller;
+
+  try {
+    let existingCodeHash = '';
+    let secretExists = false;
+    let statusExists = false;
+    let existingSecretOwnerHash = '';
+    let existingStatusOwnerHash = '';
+
+    try {
+      const [existingSecret, existingStatus] = await Promise.all([
+        getDoc(secretRef),
+        getDoc(statusRef),
+      ]);
+      if (existingSecret.exists()) {
+        secretExists = true;
+        existingCodeHash = String(existingSecret.data()?.codeHash || '');
+        existingSecretOwnerHash = String(
+          existingSecret.data()?.ownerEmailHash || ''
+        );
+      }
+      if (existingStatus.exists()) {
+        statusExists = true;
+        existingStatusOwnerHash = String(
+          existingStatus.data()?.ownerEmailHash || ''
+        );
+      }
+    } catch {
+      // ignore read failure
+    }
+
+    const secretOwnerEmailHash =
+      shouldPreserveExistingOwner && existingSecretOwnerHash
+        ? existingSecretOwnerHash
+        : defaultOwnerEmailHash;
+    const statusOwnerEmailHash =
+      shouldPreserveExistingOwner && existingStatusOwnerHash
+        ? existingStatusOwnerHash
+        : secretOwnerEmailHash;
+
+    const batch = writeBatch(db);
+    if (secretExists) {
+      batch.update(secretRef, {
+        accessCode: cleanCode.slice(0, 32),
+        codeHash: nextCodeHash,
+        ownerEmailHash: secretOwnerEmailHash,
+        updatedByUid: params.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(secretRef, {
+        id: 'secret',
+        accessCode: cleanCode.slice(0, 32),
+        codeHash: nextCodeHash,
+        ownerEmailHash: secretOwnerEmailHash,
+        updatedByUid: params.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (statusExists) {
+      batch.update(statusRef, {
+        initialized: true,
+        ownerEmailHash: statusOwnerEmailHash,
+        updatedByUid: params.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(statusRef, {
+        id: 'status',
+        initialized: true,
+        ownerEmailHash: statusOwnerEmailHash,
+        updatedByUid: params.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(doc(db, 'accessCodeIndex', nextCodeHash), {
+      id: nextCodeHash,
+      active: true,
+      updatedByUid: params.uid,
+      updatedAt: serverTimestamp(),
+    });
+
+    const staleHashes = new Set<string>();
+    if (existingCodeHash && existingCodeHash !== nextCodeHash) {
+      staleHashes.add(existingCodeHash);
+    }
+    if (params.prevCode) {
+      const prevHash = await getAccessCodeIndexId(params.prevCode);
+      if (prevHash !== nextCodeHash) {
+        staleHashes.add(prevHash);
+      }
+    }
+    staleHashes.forEach((h) => {
+      batch.delete(doc(db, 'accessCodeIndex', h));
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'branchAccess/secret');
+  }
+}
+
+export async function fetchAdminAccessCodeFromCloud(): Promise<CloudBranchAccessSecretDoc | null> {
+  try {
+    const snap = await getDocFreshOrCache(doc(db, 'branchAccess', 'secret'));
+    if (!snap.exists()) return null;
+    return snap.data() as CloudBranchAccessSecretDoc;
+  } catch {
+    return null;
+  }
+}
+
+export interface CloudDynamicManagerAuthInfo {
+  branchAccessInitialized: boolean;
+  secretOwnerEmailHash: string;
+  statusOwnerEmailHash: string;
+  staffDirEntry: CloudStaffDirectoryDoc | null;
+  staffDirOwnerEmail: string;
+  staffDirOwnerEmailHash: string;
+  effectiveOwnerEmailHash: string;
+  offlineFallback: boolean;
+}
+
+export async function fetchDynamicManagerAuthFromCloud(params: {
+  nik: string;
+  email: string;
+}): Promise<CloudDynamicManagerAuthInfo> {
+  const cleanNik = String(params.nik || '').trim();
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+
+  let branchAccessInitialized = false;
+  let secretOwnerEmailHash = '';
+  let statusOwnerEmailHash = '';
+  let staffDirEntry: CloudStaffDirectoryDoc | null = null;
+  let offlineFallback = false;
+
+  const [secretRes, statusRes, dirByNikRes, dirByEmailRes] =
+    await Promise.allSettled([
+      getDocFreshOrCache(doc(db, 'branchAccess', 'secret')),
+      getDocFreshOrCache(doc(db, 'branchAccess', 'status')),
+      cleanNik
+        ? getDocFreshOrCache(
+            doc(db, 'staffDirectory', getStaffDirectoryDocId(cleanNik))
+          )
+        : Promise.resolve(null),
+      cleanEmail
+        ? findStaffDirectoryByEmailInCloud(cleanEmail)
+        : Promise.resolve(null),
+    ]);
+
+  const checkUnavailable = (reason: unknown) => {
+    const code =
+      typeof reason === 'object' && reason !== null && 'code' in reason
+        ? String((reason as { code?: string }).code || '')
+        : '';
+    const msg = reason instanceof Error ? reason.message.toLowerCase() : '';
+    if (
+      code.includes('unavailable') ||
+      msg.includes('offline') ||
+      (typeof navigator !== 'undefined' && !navigator.onLine)
+    ) {
+      offlineFallback = true;
+    }
+  };
+
+  if (secretRes.status === 'fulfilled' && secretRes.value?.exists()) {
+    secretOwnerEmailHash = String(
+      secretRes.value.data()?.ownerEmailHash || ''
+    ).trim();
+  } else if (secretRes.status === 'rejected') {
+    checkUnavailable(secretRes.reason);
+  }
+
+  if (statusRes.status === 'fulfilled' && statusRes.value?.exists()) {
+    const sData = statusRes.value.data();
+    branchAccessInitialized = sData?.initialized === true;
+    statusOwnerEmailHash = String(sData?.ownerEmailHash || '').trim();
+  } else if (statusRes.status === 'rejected') {
+    checkUnavailable(statusRes.reason);
+  }
+
+  if (dirByNikRes.status === 'fulfilled' && dirByNikRes.value?.exists()) {
+    const candidate = dirByNikRes.value.data() as CloudStaffDirectoryDoc;
+    if (candidate.isOwner) {
+      staffDirEntry = candidate;
+    }
+  } else if (dirByNikRes.status === 'rejected') {
+    checkUnavailable(dirByNikRes.reason);
+  }
+
+  if (
+    !staffDirEntry &&
+    dirByEmailRes.status === 'fulfilled' &&
+    dirByEmailRes.value
+  ) {
+    if (dirByEmailRes.value.isOwner) {
+      staffDirEntry = dirByEmailRes.value;
+    }
+  } else if (dirByEmailRes.status === 'rejected') {
+    checkUnavailable(dirByEmailRes.reason);
+  }
+
+  if (!staffDirEntry && cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+    try {
+      const ownerSnap = await getDocs(
+        query(
+          collection(db, 'staffDirectory'),
+          where('adminEmail', '==', BOOTSTRAP_ADMIN_EMAIL),
+          where('isOwner', '==', true),
+          limit(1)
+        )
+      );
+      if (!ownerSnap.empty) {
+        staffDirEntry = ownerSnap.docs[0].data() as CloudStaffDirectoryDoc;
+      }
+    } catch {
+      // ignore if permission-denied or offline
+    }
+  }
+
+  const staffDirOwnerEmail = String(staffDirEntry?.email || '')
+    .trim()
+    .toLowerCase();
+  const staffDirOwnerEmailHash = staffDirOwnerEmail
+    ? await getOwnerEmailHash(staffDirOwnerEmail)
+    : '';
+
+  const effectiveOwnerEmailHash =
+    secretOwnerEmailHash || staffDirOwnerEmailHash || statusOwnerEmailHash;
+
+  return {
+    branchAccessInitialized,
+    secretOwnerEmailHash,
+    statusOwnerEmailHash,
+    staffDirEntry,
+    staffDirOwnerEmail,
+    staffDirOwnerEmailHash,
+    effectiveOwnerEmailHash,
+    offlineFallback,
+  };
+}
+
+export async function verifyAccessCodeInCloud(code: string): Promise<{
+  valid: boolean;
+  codeHash: string;
+  cloudInitialized: boolean;
+  offlineFallback: boolean;
+}> {
+  const cleanCode = normalizeAccessCode(code);
+  const codeHash = cleanCode ? await getAccessCodeIndexId(cleanCode) : '';
+  if (!cleanCode) {
+    return {
+      valid: false,
+      codeHash: '',
+      cloudInitialized: false,
+      offlineFallback: false,
+    };
+  }
+
+  try {
+    const [statusSnap, indexSnap] = await Promise.all([
+      getDocFreshOrCache(doc(db, 'branchAccess', 'status')),
+      getDocFreshOrCache(doc(db, 'accessCodeIndex', codeHash)),
+    ]);
+    const cloudInitialized =
+      statusSnap.exists() && statusSnap.data()?.initialized === true;
+    const valid = indexSnap.exists() && indexSnap.data()?.active === true;
+    return {
+      valid,
+      codeHash,
+      cloudInitialized,
+      offlineFallback: false,
+    };
+  } catch {
+    return {
+      valid: false,
+      codeHash,
+      cloudInitialized: false,
+      offlineFallback: true,
+    };
+  }
+}
+
+export async function verifyStaffLoginInCloud(
+  nik: string,
+  name: string
+): Promise<{
+  found: boolean;
+  loginHash: string;
+  entry?: CloudStaffLoginIndexDoc;
+  offlineFallback: boolean;
+}> {
+  const cleanNik = nik.trim();
+  const cleanName = name.trim();
+  if (!cleanNik || !cleanName) {
+    return { found: false, loginHash: '', offlineFallback: false };
+  }
+  const loginHash = await getStaffLoginIndexId(cleanNik, cleanName);
+  try {
+    const snap = await getDocFreshOrCache(doc(db, 'staffLoginIndex', loginHash));
+    if (!snap.exists()) {
+      return { found: false, loginHash, offlineFallback: false };
+    }
+    return {
+      found: true,
+      loginHash,
+      entry: snap.data() as CloudStaffLoginIndexDoc,
+      offlineFallback: false,
+    };
+  } catch {
+    return { found: false, loginHash, offlineFallback: true };
+  }
+}
+
+export async function submitStaffEmailClaimInCloud(params: {
+  loginHash: string;
+  codeHash: string;
+  staffDirId: string;
+  email: string;
+  device: string;
+  lastLogin: string;
+}): Promise<void> {
+  const claimId = `${params.loginHash}_${Date.now()}`.slice(0, 128);
+  try {
+    await setDoc(doc(db, 'staffEmailClaims', claimId), {
+      id: claimId,
+      loginHash: params.loginHash,
+      codeHash: params.codeHash,
+      staffDirId: params.staffDirId,
+      email: params.email.trim().toLowerCase().slice(0, 200),
+      device: params.device.slice(0, 160),
+      lastLogin: params.lastLogin.slice(0, 120),
+      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn('Gagal mencatat klaim email login staf ke cloud:', error);
+  }
+}
+
+export async function updateStaffDirectoryEmailByAdmin(params: {
+  staffDirId: string;
+  email: string;
+}): Promise<void> {
+  const cleanEmail = params.email.trim().toLowerCase().slice(0, 200);
+  if (!params.staffDirId || !cleanEmail) return;
+  try {
+    await updateDoc(doc(db, 'staffDirectory', params.staffDirId), {
+      email: cleanEmail,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn('Gagal memperbarui email staffDirectory:', error);
+  }
+}
+
+export async function deleteStaffEmailClaimInCloud(claimId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'staffEmailClaims', claimId));
+  } catch (error) {
+    console.warn('Gagal menghapus klaim email yang sudah diproses:', error);
+  }
+}
+
+export async function upsertStaffDirectoryInCloud(params: {
+  nik: string;
+  name: string;
+  position: string;
+  accessMode: 'FULL' | 'SELECTED';
+  assignedStaff: string;
+  savedSession: boolean;
+  isOwner?: boolean;
+  email?: string;
+  boundUid?: string;
+  ownerEmail?: string;
+}): Promise<void> {
+  const cleanNik = params.nik.trim();
+  const cleanName = params.name.trim().toUpperCase();
+  if (!cleanNik || !cleanName) return;
+
+  const docId = getStaffDirectoryDocId(cleanNik);
+  const docRef = doc(db, 'staffDirectory', docId);
+  const path = `staffDirectory/${docId}`;
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    const prev = existingSnap.exists()
+      ? (existingSnap.data() as Partial<CloudStaffDirectoryDoc>)
+      : null;
+
+    const isOwner = Boolean(params.isOwner ?? prev?.isOwner ?? false);
+    const currentAuthEmail = (auth.currentUser?.email || '').trim().toLowerCase();
+    if (
+      isOwner &&
+      currentAuthEmail &&
+      currentAuthEmail !== BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+    ) {
+      throw new Error(
+        `Hanya akun Google Manajer (${BOOTSTRAP_ADMIN_EMAIL}) yang dapat mengubah data Pemilik Cabang.`
+      );
+    }
+    const resolvedPosition = isOwner
+      ? 'MANAGER CABANG'
+      : (params.position.trim() || 'STAF LAPANG').slice(0, 64);
+    const resolvedAccessMode: 'FULL' | 'SELECTED' =
+      isOwner || isMsaOrFsaPosition(resolvedPosition)
+        ? 'FULL'
+        : params.accessMode;
+    const resolvedEmail = (params.email ?? prev?.email ?? '').trim().toLowerCase().slice(0, 200);
+
+    const payload = {
+      id: docId,
+      nik: cleanNik.slice(0, 64),
+      normalizedNik: normalizeNikText(cleanNik).slice(0, 64),
+      name: cleanName.slice(0, 120),
+      normalizedName: normalizeIdentityText(cleanName).slice(0, 120),
+      position: resolvedPosition,
+      accessMode: resolvedAccessMode,
+      assignedStaff:
+        resolvedAccessMode === 'FULL'
+          ? 'ALL'
+          : (params.assignedStaff || cleanName).slice(0, 120),
+      savedSession: params.savedSession !== false,
+      email: resolvedEmail,
+      boundUid: (params.boundUid ?? prev?.boundUid ?? '').trim().slice(0, 128),
+      isOwner,
+      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      updatedAt: serverTimestamp(),
+    };
+
+    const newLoginHash = await getStaffLoginIndexId(cleanNik, cleanName);
+    const ownerEmailSource =
+      params.ownerEmail || resolvedEmail || BOOTSTRAP_ADMIN_EMAIL;
+    const ownerEmailHash = isOwner
+      ? await getOwnerEmailHash(ownerEmailSource)
+      : '';
+
+    const batch = writeBatch(db);
+    if (existingSnap.exists()) {
+      batch.update(docRef, payload);
+      if (prev?.nik && prev?.name) {
+        const prevHash = await getStaffLoginIndexId(prev.nik, prev.name);
+        if (prevHash !== newLoginHash) {
+          batch.delete(doc(db, 'staffLoginIndex', prevHash));
+        }
+      }
+    } else {
+      batch.set(docRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(doc(db, 'staffLoginIndex', newLoginHash), {
+      id: newLoginHash,
+      staffDirId: docId,
+      position: resolvedPosition,
+      accessMode: resolvedAccessMode,
+      savedSession: params.savedSession !== false,
+      isOwner,
+      ownerEmailHash,
+      active: true,
+      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      updatedAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteStaffDirectoryInCloud(
+  nik: string,
+  nameHint?: string,
+  emailHint?: string
+): Promise<void> {
+  const cleanNik = nik.trim();
+  if (!cleanNik) return;
+  const docId = getStaffDirectoryDocId(cleanNik);
+  const dirRef = doc(db, 'staffDirectory', docId);
+  const path = `staffDirectory/${docId}`;
+  try {
+    let resolvedName = (nameHint || '').trim();
+    let resolvedEmail = (emailHint || '').trim().toLowerCase();
+    try {
+      const snap = await getDoc(dirRef);
+      if (snap.exists()) {
+        if (!resolvedName) {
+          resolvedName = String(snap.data()?.name || '').trim();
+        }
+        if (!resolvedEmail) {
+          resolvedEmail = String(snap.data()?.email || '').trim().toLowerCase();
+        }
+      }
+    } catch {
+      // ignore
+    }
+    const batch = writeBatch(db);
+    batch.delete(dirRef);
+    if (resolvedName) {
+      const loginHash = await getStaffLoginIndexId(cleanNik, resolvedName);
+      batch.delete(doc(db, 'staffLoginIndex', loginHash));
+    }
+    if (resolvedEmail) {
+      const emailHash = await getGoogleEmailIndexId(resolvedEmail);
+      batch.delete(doc(db, 'googleEmailIndex', emailHash));
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchStaffDirectoryByNikInCloud(nik: string): Promise<
+  | { status: 'NOT_FOUND' }
+  | { status: 'ALREADY_BOUND' }
+  | { status: 'FOUND'; entry: CloudStaffDirectoryDoc }
+> {
+  const cleanNik = nik.trim();
+  if (!cleanNik) return { status: 'NOT_FOUND' };
+  const docId = getStaffDirectoryDocId(cleanNik);
+  try {
+    const snap = await getDoc(doc(db, 'staffDirectory', docId));
+    if (!snap.exists()) return { status: 'NOT_FOUND' };
+    return { status: 'FOUND', entry: snap.data() as CloudStaffDirectoryDoc };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: string }).code || '')
+        : '';
+    if (
+      code.includes('permission-denied') ||
+      msg.includes('permission-denied') ||
+      msg.includes('missing or insufficient permissions')
+    ) {
+      return { status: 'ALREADY_BOUND' };
+    }
+    throw error;
+  }
+}
+
+export async function findStaffDirectoryByEmailInCloud(
+  email: string
+): Promise<CloudStaffDirectoryDoc | null> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return null;
+  const snap = await getDocs(
+    query(
+      collection(db, 'staffDirectory'),
+      where('email', '==', cleanEmail),
+      limit(1)
+    )
+  );
+  if (!snap.empty) {
+    return snap.docs[0].data() as CloudStaffDirectoryDoc;
+  }
+  const rawTrimmed = email.trim();
+  if (rawTrimmed && rawTrimmed !== cleanEmail) {
+    const fallbackSnap = await getDocs(
+      query(
+        collection(db, 'staffDirectory'),
+        where('email', '==', rawTrimmed),
+        limit(1)
+      )
+    );
+    if (!fallbackSnap.empty) {
+      return fallbackSnap.docs[0].data() as CloudStaffDirectoryDoc;
+    }
+  }
+  return null;
+}
+
+export interface CloudGoogleEmailIndexDoc {
+  id: string;
+  staffDirId: string;
+  boundUid: string;
+  isOwner: boolean;
+  active: boolean;
+  adminEmail: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export async function getGoogleEmailIndexId(email: string): Promise<string> {
+  return sha256Hex(`google_email:${String(email || '').trim().toLowerCase()}`);
+}
+
+export async function deleteGoogleEmailIndexByEmail(
+  email: string
+): Promise<void> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return;
+  try {
+    const emailHash = await getGoogleEmailIndexId(cleanEmail);
+    await deleteDoc(doc(db, 'googleEmailIndex', emailHash));
+  } catch (error) {
+    console.warn('Gagal menghapus indeks email Google:', error);
+  }
+}
+
+export async function hasGoogleEmailIndexForStaffInCloud(
+  email: string,
+  staffDirId: string
+): Promise<boolean> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !staffDirId) return false;
+  try {
+    const emailHash = await getGoogleEmailIndexId(cleanEmail);
+    const snap = await getDocFreshOrCache(doc(db, 'googleEmailIndex', emailHash));
+    if (!snap.exists()) return false;
+    const data = snap.data() as CloudGoogleEmailIndexDoc;
+    return data.active === true && data.staffDirId === staffDirId;
+  } catch {
+    return false;
+  }
+}
+
+export type VerifyBindGoogleEmailResult =
+  | { ok: true; offlineFallback?: boolean }
+  | {
+      ok: false;
+      reason:
+        | 'AUTH_REQUIRED'
+        | 'EMAIL_USED_BY_OTHER_STAFF'
+        | 'NIK_BOUND_TO_OTHER_EMAIL';
+      message: string;
+    };
+
+export async function verifyAndBindGoogleEmailInCloud(params: {
+  uid: string;
+  email: string;
+  nik: string;
+  staffDirId?: string;
+  isOwner: boolean;
+}): Promise<VerifyBindGoogleEmailResult> {
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+  const cleanNik = String(params.nik || '').trim();
+  const targetStaffDirId = (
+    params.staffDirId || (cleanNik ? getStaffDirectoryDocId(cleanNik) : '')
+  ).trim();
+
+  if (!params.uid || !cleanEmail || !targetStaffDirId) {
+    return {
+      ok: false,
+      reason: 'AUTH_REQUIRED',
+      message: 'Hubungkan akun Google Anda terlebih dahulu sebelum menekan Masuk.',
+    };
+  }
+
+  const emailHash = await getGoogleEmailIndexId(cleanEmail);
+  const indexRef = doc(db, 'googleEmailIndex', emailHash);
+
+  try {
+    const indexSnap = await getDocFreshOrCache(indexRef);
+    let alreadyIndexedForSelf = false;
+    if (indexSnap.exists()) {
+      const idxData = indexSnap.data() as CloudGoogleEmailIndexDoc;
+      if (idxData.active !== false) {
+        if (idxData.staffDirId !== targetStaffDirId) {
+          return {
+            ok: false,
+            reason: 'EMAIL_USED_BY_OTHER_STAFF',
+            message:
+              'Akun Google ini sudah terdaftar untuk staf lain. Silakan gunakan akun Google pribadi Anda sendiri.',
+          };
+        }
+        alreadyIndexedForSelf = true;
+      }
+    }
+
+    // Legacy / cross-collection check on staffDirectory by email
+    try {
+      const dirByEmail = await findStaffDirectoryByEmailInCloud(cleanEmail);
+      if (dirByEmail && dirByEmail.id !== targetStaffDirId) {
+        return {
+          ok: false,
+          reason: 'EMAIL_USED_BY_OTHER_STAFF',
+          message:
+            'Akun Google ini sudah terdaftar untuk staf lain. Silakan gunakan akun Google pribadi Anda sendiri.',
+        };
+      }
+    } catch {
+      // Ignore list error if offline; server rules still enforce integrity on write
+    }
+
+    const checkAllowedByLatestOwnerHash = async (): Promise<boolean> => {
+      if (!params.isOwner) return false;
+      try {
+        const dynAuth = await fetchDynamicManagerAuthFromCloud({
+          nik: cleanNik,
+          email: cleanEmail,
+        });
+        const enteredHash = await getOwnerEmailHash(cleanEmail);
+        return (
+          dynAuth.secretOwnerEmailHash === enteredHash ||
+          dynAuth.statusOwnerEmailHash === enteredHash ||
+          dynAuth.staffDirOwnerEmail === cleanEmail
+        );
+      } catch {
+        return false;
+      }
+    };
+
+    let allowedByLatestSecretHash = false;
+
+    // Reverse check: ensure target NIK is not already bound to a different Google email
+    const nikLookup = await fetchStaffDirectoryByNikInCloud(cleanNik);
+    if (nikLookup.status === 'ALREADY_BOUND') {
+      allowedByLatestSecretHash = await checkAllowedByLatestOwnerHash();
+      if (!allowedByLatestSecretHash) {
+        return {
+          ok: false,
+          reason: 'NIK_BOUND_TO_OTHER_EMAIL',
+          message:
+            'NIK ini sudah terikat dengan akun Google lain. Hubungi Manajer Cabang untuk Reset Email jika ingin mengganti akun.',
+        };
+      }
+    }
+    if (nikLookup.status === 'FOUND') {
+      const existingEmail = String(nikLookup.entry.email || '')
+        .trim()
+        .toLowerCase();
+      if (existingEmail && existingEmail !== cleanEmail) {
+        allowedByLatestSecretHash = await checkAllowedByLatestOwnerHash();
+        if (!allowedByLatestSecretHash) {
+          return {
+            ok: false,
+            reason: 'NIK_BOUND_TO_OTHER_EMAIL',
+            message:
+              'NIK ini sudah terikat dengan akun Google lain. Hubungi Manajer Cabang untuk Reset Email jika ingin mengganti akun.',
+          };
+        }
+      }
+      if (!params.isOwner && nikLookup.entry.isOwner) {
+        return {
+          ok: false,
+          reason: 'EMAIL_USED_BY_OTHER_STAFF',
+          message:
+            'Akun Google ini sudah terdaftar untuk staf lain. Silakan gunakan akun Google pribadi Anda sendiri.',
+        };
+      }
+    }
+
+    if (!alreadyIndexedForSelf) {
+      await setDoc(indexRef, {
+        id: emailHash,
+        staffDirId: targetStaffDirId,
+        boundUid: params.uid.slice(0, 128),
+        isOwner: Boolean(params.isOwner),
+        active: true,
+        adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    return { ok: true };
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: string }).code || '')
+        : '';
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+
+    if (
+      code.includes('permission-denied') ||
+      msg.includes('permission-denied') ||
+      msg.includes('missing or insufficient permissions')
+    ) {
+      try {
+        const recheckSnap = await getDocFreshOrCache(indexRef);
+        if (recheckSnap.exists()) {
+          const data = recheckSnap.data() as CloudGoogleEmailIndexDoc;
+          if (data.staffDirId && data.staffDirId !== targetStaffDirId) {
+            return {
+              ok: false,
+              reason: 'EMAIL_USED_BY_OTHER_STAFF',
+              message:
+                'Akun Google ini sudah terdaftar untuk staf lain. Silakan gunakan akun Google pribadi Anda sendiri.',
+            };
+          }
+          if (data.staffDirId === targetStaffDirId) {
+            return { ok: true };
+          }
+        }
+      } catch {
+        // fall through
+      }
+      if (params.isOwner) {
+        try {
+          const dynAuth = await fetchDynamicManagerAuthFromCloud({
+            nik: cleanNik,
+            email: cleanEmail,
+          });
+          const enteredHash = await getOwnerEmailHash(cleanEmail);
+          if (
+            dynAuth.secretOwnerEmailHash === enteredHash ||
+            dynAuth.statusOwnerEmailHash === enteredHash ||
+            dynAuth.staffDirOwnerEmail === cleanEmail
+          ) {
+            return { ok: true };
+          }
+        } catch {
+          // fall through
+        }
+      }
+      return {
+        ok: false,
+        reason: 'NIK_BOUND_TO_OTHER_EMAIL',
+        message:
+          'NIK ini sudah terikat dengan akun Google lain. Hubungi Manajer Cabang untuk Reset Email jika ingin mengganti akun.',
+      };
+    }
+
+    if (
+      code.includes('unavailable') ||
+      msg.includes('offline') ||
+      (typeof navigator !== 'undefined' && !navigator.onLine)
+    ) {
+      return { ok: true, offlineFallback: true };
+    }
+
+    handleFirestoreError(error, OperationType.WRITE, `googleEmailIndex/${emailHash}`);
+  }
+}
+
+export async function resetStaffEmailBindingInCloud(params: {
+  nik: string;
+  emailHints?: Array<string | undefined>;
+  cloudMemberUid?: string;
+}): Promise<void> {
+  const cleanNik = String(params.nik || '').trim();
+  const normNik = normalizeNikText(cleanNik);
+  const dirId = cleanNik ? getStaffDirectoryDocId(cleanNik) : '';
+
+  const emailsToFree = new Set<string>();
+  const uidsToRemove = new Set<string>();
+
+  (params.emailHints || []).forEach((em) => {
+    const clean = String(em || '').trim().toLowerCase();
+    if (clean) emailsToFree.add(clean);
+  });
+  if (params.cloudMemberUid) {
+    uidsToRemove.add(params.cloudMemberUid.trim());
+  }
+
+  if (dirId) {
+    const dirRef = doc(db, 'staffDirectory', dirId);
+    try {
+      const dirSnap = await getDoc(dirRef);
+      if (dirSnap.exists()) {
+        const dirData = dirSnap.data() as CloudStaffDirectoryDoc;
+        if (dirData.isOwner) {
+          throw new Error('Akun email pemilik/manajer utama tidak dapat direset di sini.');
+        }
+        if (dirData.email) {
+          emailsToFree.add(String(dirData.email).trim().toLowerCase());
+        }
+        if (dirData.boundUid) {
+          uidsToRemove.add(String(dirData.boundUid).trim());
+        }
+        await updateDoc(dirRef, {
+          email: '',
+          boundUid: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `staffDirectory/${dirId}`);
+    }
+  }
+
+  if (normNik) {
+    try {
+      const membersSnap = await getDocs(
+        query(
+          collection(db, 'approvedMembers'),
+          where('adminEmail', '==', BOOTSTRAP_ADMIN_EMAIL)
+        )
+      );
+      membersSnap.docs.forEach((d) => {
+        const data = d.data() as CloudApprovedMemberDoc;
+        if (normalizeNikText(data.nik) === normNik) {
+          uidsToRemove.add(d.id);
+          if (data.email) {
+            emailsToFree.add(String(data.email).trim().toLowerCase());
+          }
+        }
+      });
+    } catch (error) {
+      console.warn('Gagal memeriksa approvedMembers saat reset email:', error);
+    }
+  }
+
+  if (dirId) {
+    try {
+      const claimsSnap = await getDocs(
+        query(
+          collection(db, 'staffEmailClaims'),
+          where('adminEmail', '==', BOOTSTRAP_ADMIN_EMAIL)
+        )
+      );
+      for (const claimDoc of claimsSnap.docs) {
+        const claimData = claimDoc.data() as CloudStaffEmailClaimDoc;
+        if (claimData.staffDirId === dirId) {
+          if (claimData.email) {
+            emailsToFree.add(String(claimData.email).trim().toLowerCase());
+          }
+          await deleteDoc(doc(db, 'staffEmailClaims', claimDoc.id));
+        }
+      }
+    } catch (error) {
+      console.warn('Gagal membersihkan staffEmailClaims saat reset email:', error);
+    }
+  }
+
+  for (const uid of uidsToRemove) {
+    if (!uid) continue;
+    try {
+      await deleteApprovedMemberInCloud(uid);
+    } catch (error) {
+      console.warn('Gagal menghapus approvedMember saat reset email:', error);
+    }
+  }
+
+  for (const em of emailsToFree) {
+    await deleteGoogleEmailIndexByEmail(em);
+  }
+}
+
+export async function reclaimBootstrapOwnerEmailInCloud(params: {
+  uid: string;
+  email: string;
+  nik: string;
+  name: string;
+  accessCode?: string;
+  staffDirId?: string;
+}): Promise<void> {
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+  const cleanNik = String(params.nik || '').trim();
+  const cleanName = String(params.name || '').trim().toUpperCase();
+  if (
+    !params.uid ||
+    cleanEmail !== BOOTSTRAP_ADMIN_EMAIL.toLowerCase() ||
+    !cleanNik ||
+    !cleanName
+  ) {
+    throw new Error(
+      'Hanya akun Google Admin Utama terverifikasi yang dapat mereset ikatan email Manajer.'
+    );
+  }
+
+  const targetDirId = (
+    params.staffDirId || getStaffDirectoryDocId(cleanNik)
+  ).trim();
+
+  // 1. Free any forgotten old email previously bound to the owner staffDirectory doc
+  try {
+    const ownerDirSnap = await getDocFreshOrCache(
+      doc(db, 'staffDirectory', targetDirId)
+    );
+    if (ownerDirSnap.exists()) {
+      const prevEmail = String(ownerDirSnap.data()?.email || '')
+        .trim()
+        .toLowerCase();
+      if (prevEmail && prevEmail !== cleanEmail) {
+        await deleteGoogleEmailIndexByEmail(prevEmail);
+      }
+    }
+  } catch (err) {
+    console.warn('Lewati pemeriksaan email lama staffDirectory pemilik:', err);
+  }
+
+  // 2. Clear any stale non-owner staffDirectory doc that might have bound cleanEmail
+  try {
+    const conflictingDir = await findStaffDirectoryByEmailInCloud(cleanEmail);
+    if (conflictingDir && conflictingDir.id !== targetDirId) {
+      await updateDoc(doc(db, 'staffDirectory', conflictingDir.id), {
+        email: '',
+        boundUid: '',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.warn('Lewati pembersihan duplikasi staffDirectory:', err);
+  }
+
+  // 3. Upsert owner staffDirectory + staffLoginIndex with cleanEmail as ownerEmailHash
+  await upsertStaffDirectoryInCloud({
+    nik: cleanNik,
+    name: cleanName,
+    position: 'MANAGER CABANG',
+    accessMode: 'FULL',
+    assignedStaff: 'ALL',
+    savedSession: true,
+    isOwner: true,
+    email: cleanEmail,
+    boundUid: params.uid.slice(0, 128),
+    ownerEmail: cleanEmail,
+  });
+
+  // 4. Rebind googleEmailIndex for cleanEmail to the owner staffDirId
+  const emailHash = await getGoogleEmailIndexId(cleanEmail);
+  const indexRef = doc(db, 'googleEmailIndex', emailHash);
+  try {
+    const existingIndexSnap = await getDocFreshOrCache(indexRef);
+    if (existingIndexSnap.exists()) {
+      await updateDoc(indexRef, {
+        staffDirId: targetDirId,
+        boundUid: params.uid.slice(0, 128),
+        isOwner: true,
+        active: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(indexRef, {
+        id: emailHash,
+        staffDirId: targetDirId,
+        boundUid: params.uid.slice(0, 128),
+        isOwner: true,
+        active: true,
+        adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `googleEmailIndex/${emailHash}`
+    );
+  }
+
+  // 5. Ensure branchAccess/secret, branchAccess/status, and accessCodeIndex exist and have latest ownerEmailHash
+  try {
+    const ownerEmailHash = await getOwnerEmailHash(cleanEmail);
+    const secretRef = doc(db, 'branchAccess', 'secret');
+    const statusRef = doc(db, 'branchAccess', 'status');
+    const [secretSnap, statusSnap] = await Promise.all([
+      getDocFreshOrCache(secretRef),
+      getDocFreshOrCache(statusRef),
+    ]);
+
+    if (!secretSnap.exists() || !statusSnap.exists()) {
+      const existingAccessCode = secretSnap.exists()
+        ? String(secretSnap.data()?.accessCode || '')
+        : '';
+      const fallbackCode = normalizeAccessCode(
+        params.accessCode || existingAccessCode || DEFAULT_ACCESS_CODE
+      );
+      await saveAccessCodeToCloud({
+        uid: params.uid,
+        nextCode:
+          fallbackCode.length >= 3 ? fallbackCode : DEFAULT_ACCESS_CODE,
+        ownerEmail: cleanEmail,
+      });
+    } else {
+      const existingCodeHash = String(secretSnap.data()?.codeHash || '').trim();
+      let codeIndexExists = false;
+      if (existingCodeHash) {
+        try {
+          const idxSnap = await getDocFreshOrCache(
+            doc(db, 'accessCodeIndex', existingCodeHash)
+          );
+          codeIndexExists = idxSnap.exists() && idxSnap.data()?.active === true;
+        } catch {
+          codeIndexExists = false;
+        }
+      }
+      if (!codeIndexExists) {
+        const existingAccessCode = String(
+          secretSnap.data()?.accessCode || ''
+        );
+        const fallbackCode = normalizeAccessCode(
+          params.accessCode || existingAccessCode || DEFAULT_ACCESS_CODE
+        );
+        await saveAccessCodeToCloud({
+          uid: params.uid,
+          nextCode:
+            fallbackCode.length >= 3 ? fallbackCode : DEFAULT_ACCESS_CODE,
+          ownerEmail: cleanEmail,
+        });
+      } else {
+        await updateDoc(secretRef, {
+          ownerEmailHash,
+          updatedByUid: params.uid,
+          updatedAt: serverTimestamp(),
+        });
+        await updateDoc(statusRef, {
+          ownerEmailHash,
+          updatedByUid: params.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('Lewati pembaruan ownerEmailHash pada branchAccess:', err);
+  }
+}
+
+export async function registerStaffWithDirectoryInCloud(params: {
+  uid: string;
+  email: string;
+  dirEntry: CloudStaffDirectoryDoc;
+  lastLoginLabel: string;
+  deviceLabel: string;
+}): Promise<void> {
+  const path = `staffDirectory/${params.dirEntry.id}`;
+  const cleanEmail = params.email.trim().toLowerCase().slice(0, 200);
+  const dirRef = doc(db, 'staffDirectory', params.dirEntry.id);
+  const memberRef = doc(db, 'approvedMembers', params.uid);
+
+  try {
+    const batch = writeBatch(db);
+    const alreadyBoundToSelf =
+      params.dirEntry.email.trim().toLowerCase() === cleanEmail.toLowerCase() &&
+      params.dirEntry.boundUid === params.uid;
+    if (!alreadyBoundToSelf) {
+      batch.update(dirRef, {
+        email: cleanEmail,
+        boundUid: params.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.set(memberRef, {
+      uid: params.uid,
+      email: cleanEmail,
+      name: params.dirEntry.name.slice(0, 120),
+      nik: params.dirEntry.nik.slice(0, 64),
+      position: (params.dirEntry.position || 'STAF LAPANG').slice(0, 64),
+      accessMode: params.dirEntry.accessMode || 'SELECTED',
+      assignedStaff:
+        params.dirEntry.accessMode === 'FULL'
+          ? 'ALL'
+          : (params.dirEntry.assignedStaff || params.dirEntry.name).slice(0, 120),
+      savedSession: params.dirEntry.savedSession !== false,
+      device: params.deviceLabel.slice(0, 160),
+      lastLogin: params.lastLoginLabel.slice(0, 120),
+      passwordResetAt: '-',
+      active: true,
+      directoryId: params.dirEntry.id,
+      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function checkGoogleEmailIndexInCloud(
+  email: string
+): Promise<CloudGoogleEmailIndexDoc | null> {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return null;
+  try {
+    const emailHash = await getGoogleEmailIndexId(cleanEmail);
+    const snap = await getDocFreshOrCache(doc(db, 'googleEmailIndex', emailHash));
+    if (!snap.exists()) return null;
+    const data = snap.data() as CloudGoogleEmailIndexDoc;
+    return data.active === false ? null : data;
+  } catch {
+    return null;
+  }
+}
+
+export interface RebuildLoginIndexesResult {
+  ownerEmail: string;
+  ownerNik: string;
+  ownerName: string;
+  accessCode: string;
+  accessCodeIndexCount: number;
+  staffLoginIndexCount: number;
+  googleEmailIndexCount: number;
+  directoryCount: number;
+}
+
+export async function rebuildLoginIndexesInCloud(params: {
+  uid: string;
+  ownerNikFallback: string;
+  ownerNameFallback: string;
+  accessCodeFallback: string;
+  localStaffList?: Array<{
+    nik: string;
+    name: string;
+    position?: string;
+    accessMode?: 'FULL' | 'SELECTED';
+    assignedStaff?: string;
+    savedSession?: boolean;
+    isOwner?: boolean;
+    email?: string;
+  }>;
+}): Promise<RebuildLoginIndexesResult> {
+  const canonicalOwnerEmail = BOOTSTRAP_ADMIN_EMAIL.trim().toLowerCase();
+  const canonicalOwnerEmailHash = await getOwnerEmailHash(canonicalOwnerEmail);
+
+  // 1. Read branchConfig/main, branchAccess/secret, and branchAccess/status without deleting anything
+  const [configRes, secretRes, statusRes] = await Promise.allSettled([
+    getDocFreshOrCache(doc(db, 'branchConfig', 'main')),
+    getDocFreshOrCache(doc(db, 'branchAccess', 'secret')),
+    getDocFreshOrCache(doc(db, 'branchAccess', 'status')),
+  ]);
+
+  let cfgOwnerName = '';
+  let cfgOwnerNik = '';
+  if (configRes.status === 'fulfilled' && configRes.value?.exists()) {
+    const cfgData = configRes.value.data();
+    cfgOwnerName = String(cfgData?.name || '').trim().toUpperCase();
+    const rawIdTitle = String(cfgData?.idTitle || '').trim();
+    if (rawIdTitle.includes('·')) {
+      const nikPart = rawIdTitle.split('·')[0].trim();
+      if (nikPart && !nikPart.toUpperCase().includes('MANAGER')) {
+        cfgOwnerNik = nikPart;
+      }
+    }
+  }
+
+  let secretAccessCode = '';
+  if (secretRes.status === 'fulfilled' && secretRes.value?.exists()) {
+    secretAccessCode = normalizeAccessCode(
+      String(secretRes.value.data()?.accessCode || '')
+    );
+  }
+  const fallbackAccessCode = normalizeAccessCode(params.accessCodeFallback);
+  const resolvedAccessCode =
+    secretAccessCode.length >= 3
+      ? secretAccessCode
+      : fallbackAccessCode.length >= 3
+      ? fallbackAccessCode
+      : DEFAULT_ACCESS_CODE;
+  const activeCodeHash = await getAccessCodeIndexId(resolvedAccessCode);
+
+  // 2. Ensure branchAccess/secret, branchAccess/status, and accessCodeIndex/{activeCodeHash}
+  //    have the unified ownerEmailHash and active access code (additive, no deletes).
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'branchAccess', 'secret'), {
+      id: 'secret',
+      accessCode: resolvedAccessCode.slice(0, 32),
+      codeHash: activeCodeHash,
+      ownerEmailHash: canonicalOwnerEmailHash,
+      updatedByUid: params.uid,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'branchAccess', 'status'), {
+      id: 'status',
+      initialized: true,
+      ownerEmailHash: canonicalOwnerEmailHash,
+      updatedByUid: params.uid,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'accessCodeIndex', activeCodeHash), {
+      id: activeCodeHash,
+      active: true,
+      updatedByUid: params.uid,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'branchAccess/secret');
+  }
+
+  let accessCodeIndexCount = 1;
+  if (secretRes.status === 'fulfilled' && secretRes.value?.exists()) {
+    const prevSecretCodeHash = String(secretRes.value.data()?.codeHash || '').trim();
+    if (
+      prevSecretCodeHash &&
+      prevSecretCodeHash !== activeCodeHash &&
+      /^[a-f0-9]+$/.test(prevSecretCodeHash)
+    ) {
+      // Preserve existing document if it belonged to a valid hash; ensure active codeIndex is present
+      accessCodeIndexCount = 1;
+    }
+  }
+
+  // 3. Collect all staffDirectory documents (all docs + explicit NIK lookups + approvedMembers enrichment)
+  const dirMap = new Map<string, CloudStaffDirectoryDoc>();
+  try {
+    const allDirSnap = await getDocs(collection(db, 'staffDirectory'));
+    allDirSnap.docs.forEach((d) => {
+      const data = d.data() as CloudStaffDirectoryDoc;
+      if (data?.nik) {
+        dirMap.set(d.id, { ...data, id: data.id || d.id });
+      }
+    });
+  } catch {
+    try {
+      const scopedDirSnap = await getDocs(
+        query(
+          collection(db, 'staffDirectory'),
+          where('adminEmail', '==', BOOTSTRAP_ADMIN_EMAIL)
+        )
+      );
+      scopedDirSnap.docs.forEach((d) => {
+        const data = d.data() as CloudStaffDirectoryDoc;
+        if (data?.nik) {
+          dirMap.set(d.id, { ...data, id: data.id || d.id });
+        }
+      });
+    } catch (err) {
+      console.warn('Gagal membaca koleksi staffDirectory:', err);
+    }
+  }
+
+  const candidateNiks = new Set<string>();
+  if (cfgOwnerNik) candidateNiks.add(cfgOwnerNik);
+  if (params.ownerNikFallback.trim()) candidateNiks.add(params.ownerNikFallback.trim());
+  (params.localStaffList || []).forEach((st) => {
+    if (st.nik?.trim()) candidateNiks.add(st.nik.trim());
+  });
+
+  await Promise.allSettled(
+    Array.from(candidateNiks).map(async (nikCandidate) => {
+      const docId = getStaffDirectoryDocId(nikCandidate);
+      if (dirMap.has(docId)) return;
+      const snap = await getDocFreshOrCache(doc(db, 'staffDirectory', docId));
+      if (snap.exists()) {
+        const data = snap.data() as CloudStaffDirectoryDoc;
+        if (data?.nik) {
+          dirMap.set(snap.id, { ...data, id: data.id || snap.id });
+        }
+      }
+    })
+  );
+
+  const approvedByNik = new Map<string, CloudApprovedMemberDoc>();
+  try {
+    const membersSnap = await getDocs(
+      query(
+        collection(db, 'approvedMembers'),
+        where('adminEmail', '==', BOOTSTRAP_ADMIN_EMAIL)
+      )
+    );
+    membersSnap.docs.forEach((d) => {
+      const m = d.data() as CloudApprovedMemberDoc;
+      const norm = normalizeNikText(m.nik);
+      if (norm && m.active !== false) {
+        approvedByNik.set(norm, m);
+      }
+    });
+  } catch {
+    // ignore approvedMembers enrichment failure
+  }
+
+  // 4. Identify or reconstruct the canonical Owner entry in staffDirectory
+  const existingOwnerCandidates = Array.from(dirMap.values()).filter((d) => d.isOwner);
+  const preferredOwnerNikNorm = normalizeNikText(
+    cfgOwnerNik || params.ownerNikFallback
+  );
+  const existingOwnerDir =
+    existingOwnerCandidates.find(
+      (d) => normalizeNikText(d.nik) === preferredOwnerNikNorm
+    ) ||
+    existingOwnerCandidates[0] ||
+    Array.from(dirMap.values()).find(
+      (d) => normalizeNikText(d.nik) === preferredOwnerNikNorm
+    );
+
+  const resolvedOwnerNik = (
+    existingOwnerDir?.nik ||
+    cfgOwnerNik ||
+    params.ownerNikFallback ||
+    '002446/2016'
+  ).trim();
+  const resolvedOwnerName = (
+    existingOwnerDir?.name ||
+    cfgOwnerName ||
+    params.ownerNameFallback ||
+    'INDRA RAMADHAN'
+  )
+    .trim()
+    .toUpperCase();
+  const ownerDirId = getStaffDirectoryDocId(resolvedOwnerNik);
+  const ownerDirRef = doc(db, 'staffDirectory', ownerDirId);
+
+  try {
+    const ownerDirSnap = await getDocFreshOrCache(ownerDirRef);
+    const prevOwner = ownerDirSnap.exists()
+      ? (ownerDirSnap.data() as Partial<CloudStaffDirectoryDoc>)
+      : null;
+    const ownerPayload = {
+      id: ownerDirId,
+      nik: resolvedOwnerNik.slice(0, 64),
+      normalizedNik: normalizeNikText(resolvedOwnerNik).slice(0, 64),
+      name: resolvedOwnerName.slice(0, 120),
+      normalizedName: normalizeIdentityText(resolvedOwnerName).slice(0, 120),
+      position: 'MANAGER CABANG',
+      accessMode: 'FULL' as const,
+      assignedStaff: 'ALL',
+      savedSession: prevOwner?.savedSession ?? true,
+      email: canonicalOwnerEmail.slice(0, 200),
+      boundUid: params.uid.slice(0, 128),
+      isOwner: true,
+      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      updatedAt: serverTimestamp(),
+    };
+    if (ownerDirSnap.exists()) {
+      await updateDoc(ownerDirRef, ownerPayload);
+    } else {
+      await setDoc(ownerDirRef, {
+        ...ownerPayload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    dirMap.set(ownerDirId, {
+      ...ownerPayload,
+      id: ownerDirId,
+      createdAt: undefined,
+      updatedAt: undefined,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `staffDirectory/${ownerDirId}`);
+  }
+
+  // Add any local non-owner staff missing from staffDirectory (never deleting existing entries)
+  for (const st of params.localStaffList || []) {
+    const cleanNik = String(st.nik || '').trim();
+    const cleanName = String(st.name || '').trim().toUpperCase();
+    if (!cleanNik || !cleanName) continue;
+    const stDirId = getStaffDirectoryDocId(cleanNik);
+    if (stDirId === ownerDirId || st.isOwner || dirMap.has(stDirId)) continue;
+    const stPos = (st.position || 'STAF LAPANG').slice(0, 64);
+    const stAccessMode: 'FULL' | 'SELECTED' = isMsaOrFsaPosition(stPos)
+      ? 'FULL'
+      : ((st.accessMode || 'SELECTED') as 'FULL' | 'SELECTED');
+    const stPayload = {
+      id: stDirId,
+      nik: cleanNik.slice(0, 64),
+      normalizedNik: normalizeNikText(cleanNik).slice(0, 64),
+      name: cleanName.slice(0, 120),
+      normalizedName: normalizeIdentityText(cleanName).slice(0, 120),
+      position: stPos,
+      accessMode: stAccessMode,
+      assignedStaff:
+        stAccessMode === 'FULL'
+          ? 'ALL'
+          : (st.assignedStaff || cleanName).slice(0, 120),
+      savedSession: st.savedSession !== false,
+      email:
+        st.email && st.email.trim().toLowerCase() !== canonicalOwnerEmail
+          ? st.email.trim().toLowerCase().slice(0, 200)
+          : '',
+      boundUid: '',
+      isOwner: false,
+      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(doc(db, 'staffDirectory', stDirId), stPayload);
+      dirMap.set(stDirId, {
+        ...stPayload,
+        createdAt: undefined,
+        updatedAt: undefined,
+      });
+    } catch (err) {
+      console.warn(`Lewati penambahan staffDirectory lokal ${cleanNik}:`, err);
+    }
+  }
+
+  // 5. Rebuild staffLoginIndex and googleEmailIndex for every entry in staffDirectory
+  let staffLoginIndexCount = 0;
+  let googleEmailIndexCount = 0;
+  const indexedEmails = new Set<string>();
+
+  for (const dir of dirMap.values()) {
+    const cleanNik = String(dir.nik || '').trim();
+    const cleanName = String(dir.name || '').trim().toUpperCase();
+    if (!cleanNik || !cleanName) continue;
+
+    const isOwnerEntry = dir.id === ownerDirId || Boolean(dir.isOwner);
+    const normNik = normalizeNikText(cleanNik);
+    const normName = normalizeIdentityText(cleanName);
+    const approvedMatch = !isOwnerEntry ? approvedByNik.get(normNik) : undefined;
+
+    let resolvedEmail = isOwnerEntry
+      ? canonicalOwnerEmail
+      : String(dir.email || '').trim().toLowerCase();
+    let resolvedBoundUid = isOwnerEntry
+      ? params.uid.slice(0, 128)
+      : String(dir.boundUid || '').trim();
+
+    if (
+      !isOwnerEntry &&
+      !resolvedEmail &&
+      approvedMatch?.email &&
+      approvedMatch.email.trim().toLowerCase() !== canonicalOwnerEmail
+    ) {
+      resolvedEmail = approvedMatch.email.trim().toLowerCase();
+    }
+    if (!isOwnerEntry && !resolvedBoundUid && approvedMatch?.uid) {
+      resolvedBoundUid = approvedMatch.uid.trim();
+    }
+
+    const needsDirSync =
+      dir.adminEmail !== BOOTSTRAP_ADMIN_EMAIL ||
+      dir.normalizedNik !== normNik ||
+      dir.normalizedName !== normName ||
+      (isOwnerEntry && dir.email !== canonicalOwnerEmail) ||
+      (!isOwnerEntry && resolvedEmail !== String(dir.email || '').trim().toLowerCase()) ||
+      (!isOwnerEntry && resolvedBoundUid !== String(dir.boundUid || '').trim());
+
+    if (needsDirSync && dir.id !== ownerDirId) {
+      try {
+        await updateDoc(doc(db, 'staffDirectory', dir.id), {
+          normalizedNik: normNik.slice(0, 64),
+          normalizedName: normName.slice(0, 120),
+          email: resolvedEmail.slice(0, 200),
+          boundUid: resolvedBoundUid.slice(0, 128),
+          adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        console.warn(`Gagal menyelaraskan staffDirectory/${dir.id}:`, err);
+      }
+    }
+
+    // Rebuild staffLoginIndex/{loginHash}
+    const loginHash = await getStaffLoginIndexId(cleanNik, cleanName);
+    const resolvedPos = isOwnerEntry
+      ? 'MANAGER CABANG'
+      : (dir.position || 'STAF LAPANG').slice(0, 64);
+    const resolvedAccess =
+      isOwnerEntry || isMsaOrFsaPosition(resolvedPos)
+        ? 'FULL'
+        : dir.accessMode || 'SELECTED';
+
+    try {
+      await setDoc(doc(db, 'staffLoginIndex', loginHash), {
+        id: loginHash,
+        staffDirId: dir.id,
+        position: resolvedPos,
+        accessMode: resolvedAccess,
+        savedSession: dir.savedSession !== false,
+        isOwner: isOwnerEntry,
+        ownerEmailHash: canonicalOwnerEmailHash,
+        active: true,
+        adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+        updatedAt: serverTimestamp(),
+      });
+      staffLoginIndexCount += 1;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `staffLoginIndex/${loginHash}`
+      );
+    }
+
+    // Rebuild googleEmailIndex/{emailHash} for non-owner staff with bound email
+    if (!isOwnerEntry && resolvedEmail && resolvedEmail !== canonicalOwnerEmail) {
+      const emailHash = await getGoogleEmailIndexId(resolvedEmail);
+      const idxRef = doc(db, 'googleEmailIndex', emailHash);
+      try {
+        const existingIdxSnap = await getDocFreshOrCache(idxRef);
+        const existingBoundUid = existingIdxSnap.exists()
+          ? String(existingIdxSnap.data()?.boundUid || '').trim()
+          : '';
+        const safeBoundUid = (
+          resolvedBoundUid ||
+          existingBoundUid ||
+          `dir_${dir.id}`
+        )
+          .replace(/[^a-zA-Z0-9_-]/g, '_')
+          .slice(0, 128);
+
+        if (existingIdxSnap.exists()) {
+          await updateDoc(idxRef, {
+            staffDirId: dir.id,
+            boundUid: safeBoundUid,
+            isOwner: false,
+            active: true,
+            adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(idxRef, {
+            id: emailHash,
+            staffDirId: dir.id,
+            boundUid: safeBoundUid,
+            isOwner: false,
+            active: true,
+            adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        indexedEmails.add(resolvedEmail);
+        googleEmailIndexCount += 1;
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          OperationType.WRITE,
+          `googleEmailIndex/${emailHash}`
+        );
+      }
+    }
+  }
+
+  // 6. Guarantee googleEmailIndex for the canonical owner email points to ownerDirId
+  if (!indexedEmails.has(canonicalOwnerEmail)) {
+    const ownerEmailHashId = await getGoogleEmailIndexId(canonicalOwnerEmail);
+    const ownerIdxRef = doc(db, 'googleEmailIndex', ownerEmailHashId);
+    try {
+      const existingOwnerIdxSnap = await getDocFreshOrCache(ownerIdxRef);
+      if (existingOwnerIdxSnap.exists()) {
+        await updateDoc(ownerIdxRef, {
+          staffDirId: ownerDirId,
+          boundUid: params.uid.slice(0, 128),
+          isOwner: true,
+          active: true,
+          adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ownerIdxRef, {
+          id: ownerEmailHashId,
+          staffDirId: ownerDirId,
+          boundUid: params.uid.slice(0, 128),
+          isOwner: true,
+          active: true,
+          adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      googleEmailIndexCount += 1;
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `googleEmailIndex/${ownerEmailHashId}`
+      );
+    }
+  }
+
+  return {
+    ownerEmail: canonicalOwnerEmail,
+    ownerNik: resolvedOwnerNik,
+    ownerName: resolvedOwnerName,
+    accessCode: resolvedAccessCode,
+    accessCodeIndexCount,
+    staffLoginIndexCount,
+    googleEmailIndexCount,
+    directoryCount: dirMap.size,
+  };
+}
+
+
+

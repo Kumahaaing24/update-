@@ -1,0 +1,464 @@
+{
+  "entities": {
+    "BranchConfig": {
+      "title": "BranchConfig",
+      "description": "Shared branch display text, branch notes, loan margin tables, and active Excel upload metadata.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "idTitle": { "type": "string", "maxLength": 160 },
+        "motivation": { "type": "string", "maxLength": 1000 },
+        "lastUpdate": { "type": "string", "maxLength": 120 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "uploadedAt": { "type": "string", "maxLength": 120 },
+        "branchNotes": { "type": "array", "description": "Bounded list of up to 100 branch announcements." },
+        "marginTables": { "type": "object", "description": "Loan margin matrix by category, product, and tenor." },
+        "notificationSound": { "type": "string", "enum": ["chime", "bell", "alert", "soft", "silent"], "description": "Shared notification sound preset synced across installed devices." },
+        "shareRevision": { "type": "integer", "description": "Monotonic timestamp revision incremented when Manager uploads or broadcasts branch results." },
+        "sharedAtLabel": { "type": "string", "maxLength": 120, "description": "Human-readable timestamp when branch results were last shared to all staff." },
+        "sharedByName": { "type": "string", "maxLength": 120, "description": "Display name of the Manager who shared the latest results." },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "name",
+        "idTitle",
+        "motivation",
+        "lastUpdate",
+        "fileName",
+        "uploadedAt",
+        "branchNotes",
+        "marginTables",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "BranchSheet": {
+      "title": "BranchSheet",
+      "description": "Normalized rows from one sheet of the uploaded FORMAT LAPORAN workbook.",
+      "type": "object",
+      "properties": {
+        "sheetKey": { "type": "string", "maxLength": 64 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "uploadedAtLabel": { "type": "string", "maxLength": 120 },
+        "rowCount": { "type": "integer" },
+        "rows": { "type": "array", "description": "Bounded array of row maps (up to 2000 rows)." },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sheetKey",
+        "fileName",
+        "uploadedAtLabel",
+        "rowCount",
+        "rows",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "AdmChecklistState": {
+      "title": "AdmChecklistState",
+      "description": "Shared ADM and Monitoring completion checklist map and manual notes.",
+      "type": "object",
+      "properties": {
+        "items": { "type": "object" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["items", "updatedByUid", "updatedAt"]
+    },
+    "ApprovedMember": {
+      "title": "ApprovedMember",
+      "description": "Approved internal branch staff member with assigned access mode and profile metadata.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 120 },
+        "nik": { "type": "string", "maxLength": 64 },
+        "position": { "type": "string", "maxLength": 64 },
+        "accessMode": { "type": "string", "enum": ["FULL", "SELECTED"] },
+        "assignedStaff": { "type": "string", "maxLength": 120 },
+        "savedSession": { "type": "boolean" },
+        "device": { "type": "string", "maxLength": 160 },
+        "lastLogin": { "type": "string", "maxLength": 120 },
+        "passwordResetAt": { "type": "string", "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "directoryId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "name",
+        "nik",
+        "position",
+        "accessMode",
+        "assignedStaff",
+        "savedSession",
+        "device",
+        "lastLogin",
+        "passwordResetAt",
+        "active",
+        "adminEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Staff onboarding request awaiting approval from the branch manager/admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 120 },
+        "nik": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "name",
+        "nik",
+        "status",
+        "adminEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompletionLog": {
+      "title": "CompletionLog",
+      "description": "Real-time completion log emitted when a staff member completes an ADM or Monitoring item.",
+      "type": "object",
+      "properties": {
+        "rowKey": { "type": "string", "maxLength": 180 },
+        "category": { "type": "string", "maxLength": 64 },
+        "anggota": { "type": "string", "maxLength": 120 },
+        "center": { "type": "string", "maxLength": 40 },
+        "staffName": { "type": "string", "maxLength": 120 },
+        "checkedBy": { "type": "string", "maxLength": 120 },
+        "systemNote": { "type": "string", "maxLength": 300 },
+        "manualNote": { "type": "string", "maxLength": 300 },
+        "time": { "type": "string", "maxLength": 64 },
+        "readByAdmin": { "type": "boolean" },
+        "createdByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "rowKey",
+        "category",
+        "anggota",
+        "center",
+        "staffName",
+        "checkedBy",
+        "systemNote",
+        "manualNote",
+        "time",
+        "readByAdmin",
+        "createdByUid",
+        "adminEmail",
+        "createdAt"
+      ]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Explicit admin role grant document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 200 },
+        "grantedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedByUid", "createdAt"]
+    },
+    "StaffTargetReport": {
+      "title": "StaffTargetReport",
+      "description": "Staff operational target report (AM, AK, Monitoring, TPK, Rencana/Keterangan) sent automatically upon save.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "staffNik": { "type": "string", "maxLength": 64 },
+        "am": { "type": "string", "maxLength": 120 },
+        "ak": { "type": "string", "maxLength": 120 },
+        "monitoring": { "type": "string", "maxLength": 200 },
+        "tpk": { "type": "string", "maxLength": 120 },
+        "parNaikAgt": { "type": "string", "maxLength": 64 },
+        "parNaikOs": { "type": "string", "maxLength": 64 },
+        "parNaikItems": { "type": "array", "description": "Bounded list of up to 50 PAR increase estimation entries." },
+        "parTurunAgt": { "type": "string", "maxLength": 64 },
+        "parTurunOs": { "type": "string", "maxLength": 64 },
+        "parTurunItems": { "type": "array", "description": "Bounded list of up to 50 PAR decrease estimation entries." },
+        "netParAgt": { "type": "string", "maxLength": 64 },
+        "netParOs": { "type": "string", "maxLength": 64 },
+        "rencanaTarget": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["DRAFT", "SENT"] },
+        "sentAtLabel": { "type": "string", "maxLength": 64 },
+        "sentToAdminEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "createdByUid",
+        "staffName",
+        "staffNik",
+        "am",
+        "ak",
+        "monitoring",
+        "tpk",
+        "rencanaTarget",
+        "status",
+        "sentAtLabel",
+        "sentToAdminEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffMissionBoard": {
+      "title": "StaffMissionBoard",
+      "description": "Manager-assigned special missions and staff completion checkboxes stored per staff name.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "missions": { "type": "array", "description": "Bounded list of up to 100 missions assigned to this staff member." },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "staffName", "missions", "updatedByUid", "updatedAt"]
+    },
+    "StaffDirectoryEntry": {
+      "title": "StaffDirectoryEntry",
+      "description": "Official branch staff registry created by the Manager (NIK and Name), with email left empty until the staff member binds their Google account.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nik": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "normalizedNik": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "normalizedName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "position": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "accessMode": { "type": "string", "enum": ["FULL", "SELECTED"] },
+        "assignedStaff": { "type": "string", "maxLength": 120 },
+        "savedSession": { "type": "boolean" },
+        "email": { "type": "string", "maxLength": 200 },
+        "boundUid": { "type": "string", "maxLength": 128 },
+        "isOwner": { "type": "boolean" },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "nik",
+        "normalizedNik",
+        "name",
+        "normalizedName",
+        "position",
+        "accessMode",
+        "assignedStaff",
+        "savedSession",
+        "email",
+        "boundUid",
+        "isOwner",
+        "adminEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BranchAccessSecret": {
+      "title": "BranchAccessSecret",
+      "description": "Manager-only active login access code configuration stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accessCode": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "codeHash": { "type": "string", "maxLength": 128, "pattern": "^[a-f0-9]+$" },
+        "ownerEmailHash": { "type": "string", "maxLength": 128 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "accessCode", "codeHash", "ownerEmailHash", "updatedByUid", "updatedAt"]
+    },
+    "BranchAccessStatus": {
+      "title": "BranchAccessStatus",
+      "description": "Non-secret flag indicating whether the Manager has initialized a cloud access code.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "initialized": { "type": "boolean" },
+        "ownerEmailHash": { "type": "string", "maxLength": 128 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "initialized", "updatedByUid", "updatedAt"]
+    },
+    "AccessCodeIndex": {
+      "title": "AccessCodeIndex",
+      "description": "Hash-keyed verification lookup document for the active branch access code (contains zero plaintext code).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-f0-9]+$" },
+        "active": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "active", "updatedByUid", "updatedAt"]
+    },
+    "StaffLoginIndex": {
+      "title": "StaffLoginIndex",
+      "description": "Zero-PII hash-keyed lookup document matching normalized NIK + Name for direct access-code login.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-f0-9]+$" },
+        "staffDirId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "position": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "accessMode": { "type": "string", "enum": ["FULL", "SELECTED"] },
+        "savedSession": { "type": "boolean" },
+        "isOwner": { "type": "boolean" },
+        "ownerEmailHash": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "staffDirId",
+        "position",
+        "accessMode",
+        "savedSession",
+        "isOwner",
+        "ownerEmailHash",
+        "active",
+        "adminEmail",
+        "updatedAt"
+      ]
+    },
+    "StaffEmailClaim": {
+      "title": "StaffEmailClaim",
+      "description": "Email submission claim recorded upon verified NIK+Name+AccessCode login for syncing into the Manager staff directory.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "loginHash": { "type": "string", "maxLength": 128, "pattern": "^[a-f0-9]+$" },
+        "codeHash": { "type": "string", "maxLength": 128, "pattern": "^[a-f0-9]+$" },
+        "staffDirId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "device": { "type": "string", "maxLength": 160 },
+        "lastLogin": { "type": "string", "maxLength": 120 },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "loginHash",
+        "codeHash",
+        "staffDirId",
+        "email",
+        "device",
+        "lastLogin",
+        "adminEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GoogleEmailIndex": {
+      "title": "GoogleEmailIndex",
+      "description": "Zero-PII SHA-256 email hash lookup enforcing a strict 1 Google account = 1 NIK/staff binding.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-f0-9]+$" },
+        "staffDirId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "boundUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isOwner": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "staffDirId",
+        "boundUid",
+        "isOwner",
+        "active",
+        "adminEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/branchConfig/{docId}": {
+      "schema": { "$ref": "#/entities/BranchConfig" },
+      "description": "Shared branch config document (main) readable by approved members and writable by admins."
+    },
+    "/branchSheets/{sheetId}": {
+      "schema": { "$ref": "#/entities/BranchSheet" },
+      "description": "Excel sheet documents (BULANAN, TAHUNAN, DETAIL_PAR, DETAIL_MONITORING, DETAIL_PENCAIRAN, ADM, LAIN_LAIN)."
+    },
+    "/admState/{stateId}": {
+      "schema": { "$ref": "#/entities/AdmChecklistState" },
+      "description": "Shared ADM & Monitoring checklist state (checklist)."
+    },
+    "/approvedMembers/{uid}": {
+      "schema": { "$ref": "#/entities/ApprovedMember" },
+      "description": "Approved internal staff accounts and their access scoping."
+    },
+    "/accessRequests/{uid}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Pending staff onboarding requests awaiting admin approval."
+    },
+    "/completionLogs/{logId}": {
+      "schema": { "$ref": "#/entities/CompletionLog" },
+      "description": "Real-time completion notifications from staff to branch manager/admin."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Admin role grants managed by the bootstrapped branch manager."
+    },
+    "/staffTargets/{targetId}": {
+      "schema": { "$ref": "#/entities/StaffTargetReport" },
+      "description": "Staff target drafts and sent target reports for AM, AK, Monitoring, and Rencana Mencapai Target."
+    },
+    "/staffMissions/{missionId}": {
+      "schema": { "$ref": "#/entities/StaffMissionBoard" },
+      "description": "Manager special missions & completion status keyed per staff member."
+    },
+    "/staffDirectory/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffDirectoryEntry" },
+      "description": "Official Manager-registered staff NIK & Name directory used for verification and email storage."
+    },
+    "/branchAccess/{docId}": {
+      "schema": { "$ref": "#/entities/BranchAccessSecret" },
+      "description": "Manager access code secret (secret) and public non-secret status flag (status)."
+    },
+    "/accessCodeIndex/{codeHash}": {
+      "schema": { "$ref": "#/entities/AccessCodeIndex" },
+      "description": "Zero-plaintext SHA-256 hash lookup for validating the branch access code."
+    },
+    "/staffLoginIndex/{loginHash}": {
+      "schema": { "$ref": "#/entities/StaffLoginIndex" },
+      "description": "Zero-PII SHA-256 hash lookup for validating NIK and Name during direct login."
+    },
+    "/staffEmailClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/StaffEmailClaim" },
+      "description": "Email claims submitted during verified access-code login and merged into staffDirectory by Manager."
+    },
+    "/googleEmailIndex/{emailHash}": {
+      "schema": { "$ref": "#/entities/GoogleEmailIndex" },
+      "description": "Zero-PII SHA-256 hash index mapping each Google email exclusively to a single staff directory NIK."
+    }
+  }
+}

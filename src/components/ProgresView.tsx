@@ -1,0 +1,1983 @@
+import { useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Award,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Circle,
+  Crown,
+  Flame,
+  Lock,
+  Maximize2,
+  ShieldCheck,
+  Star,
+  Target,
+  Trash2,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { REKAP_COL_MAP } from '../constants/loanMargins';
+import { getStaffMissionDocId } from '../services/branchSync';
+import type {
+  ExcelSheetsMap,
+  ProgresChartMetric,
+  ProgresPeriod,
+  RekapRow,
+  StaffMissionBoard,
+  UserProfile,
+} from '../types/branch';
+import { formatNumberID, formatRupiah, parseNumericValue } from '../utils/formatters';
+import {
+  getAccessibleRekapRows,
+  getRekapCell,
+  getStaffAccessFilter,
+  isManagerOrAdminProfile,
+  isSummaryRow,
+  matchesStaffFilter,
+  normalizeRekapSheetRows,
+} from '../utils/excelParser';
+import { TahunanOpsBulananSection } from './TahunanOpsBulananSection';
+
+interface ProgresViewProps {
+  sheets: ExcelSheetsMap;
+  profile: UserProfile;
+  isManagerOrAdmin?: boolean;
+  fullscreen?: boolean;
+  onSetFullscreen?: (open: boolean) => void;
+  staffMissions?: Record<string, StaffMissionBoard>;
+  onAddStaffMission?: (staffName: string, text: string) => void | Promise<void>;
+  onDeleteStaffMission?: (staffName: string, missionId: string) => void | Promise<void>;
+  onToggleStaffMission?: (staffName: string, missionId: string) => void | Promise<void>;
+}
+
+interface TahunanStaffData {
+  key: string;
+  name: string;
+  center: string;
+  group: string;
+  jumlahMember: number;
+  anggotaTidakBayar: number;
+  disburse: number;
+  os: number;
+  parAmount: number;
+  parPct: number;
+  seharusnya: number;
+  riilDibayar: number;
+  simpananWajib: number;
+  simpananSukarela: number;
+  simpananHariRaya: number;
+  saver: number;
+  totalSimpanan: number;
+}
+
+const TAHUNAN_COL = {
+  nama: 26, // AA
+  center: 27, // AB
+  group: 28, // AC
+  jumlahMember: 29, // AD
+  anggotaTidakBayar: 37, // AL
+  disburse: 40, // AO
+  os: 41, // AP
+  parAmount: 42, // AQ
+  seharusnya: 44, // AS
+  riilDibayar: 45, // AT
+  simpananWajib: 46, // AU
+  simpananSukarela: 47, // AV
+  simpananHariRaya: 52, // BA
+  saver: 57, // BF
+} as const;
+
+function isTahunanNonStaffName(val: unknown): boolean {
+  const s = String(val || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  if (!s || s === '-' || isSummaryRow(s)) return true;
+  if (
+    s === 'NAMA' ||
+    s === 'NAMA STAF' ||
+    s === 'NAMA OFFICER' ||
+    s === 'OFFICER' ||
+    s === 'OFFICER NAME' ||
+    s === 'STAF' ||
+    s === 'NO' ||
+    s === 'NO.' ||
+    s === 'CABANG' ||
+    s === 'TOTAL CABANG'
+  ) {
+    return true;
+  }
+  return (
+    s.startsWith('TOTAL ') ||
+    s.startsWith('SUBTOTAL ') ||
+    s.startsWith('GRAND TOTAL') ||
+    s.startsWith('JUMLAH ')
+  );
+}
+
+interface ActiveColumn {
+  index: number;
+  label: string;
+  isText: boolean;
+  isPercent: boolean;
+  isFlexible?: boolean;
+  widthPx: number;
+  thClass: string;
+  tdClass: string;
+}
+
+function shouldHideProgresColumn(headerText: string, colIdx: number): boolean {
+  const upper = String(headerText || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  if (
+    colIdx === 1 ||
+    colIdx === REKAP_COL_MAP.team ||
+    colIdx === 6 ||
+    colIdx === REKAP_COL_MAP.bagian1 ||
+    colIdx === REKAP_COL_MAP.bagian2
+  ) {
+    return true;
+  }
+  return (
+    upper === 'TEAM' ||
+    upper === 'TIM' ||
+    upper.startsWith('TEAM ') ||
+    upper.startsWith('TIM ') ||
+    upper === 'BAGIAN 1' ||
+    upper === 'BAGIAN1' ||
+    upper === 'BAGIAN 2' ||
+    upper === 'BAGIAN2' ||
+    upper === 'KOLOM 7' ||
+    upper === 'KOLOM_7'
+  );
+}
+
+function computeProgresColumnMeta(
+  headerText: string,
+  colIdx: number,
+  rowsData: RekapRow[]
+): Omit<ActiveColumn, 'index' | 'label'> {
+  const upper = String(headerText || '').trim().toUpperCase();
+  const longestHeaderWord = String(headerText || '')
+    .trim()
+    .split(/\s+/)
+    .reduce((max, w) => Math.max(max, w.length), 0);
+
+  if (colIdx === 0 || upper.includes('NAMA')) {
+    return {
+      isText: true,
+      isPercent: false,
+      isFlexible: true,
+      widthPx: 128,
+      thClass: 'px-2.5 text-left leading-[1.15]',
+      tdClass: 'px-2.5 text-left font-bold text-slate-900 truncate max-w-[180px]',
+    };
+  }
+
+  if (colIdx === 1 || upper === 'TEAM' || upper === 'TIM') {
+    let maxTeamLen = 2;
+    rowsData.forEach((r) => {
+      const val = String(Array.isArray(r._cols) ? r._cols[colIdx] || '' : '').trim();
+      if (val.length > maxTeamLen) maxTeamLen = val.length;
+    });
+    const widthPx = Math.max(44, Math.min(64, Math.round(maxTeamLen * 7 + 16)));
+    return {
+      isText: true,
+      isPercent: false,
+      widthPx,
+      thClass: 'px-1.5 text-center leading-[1.15]',
+      tdClass: 'px-1.5 text-center text-slate-500 font-semibold whitespace-nowrap',
+    };
+  }
+
+  if (upper.includes('%')) {
+    let maxPctLen = 5;
+    let sumPct = 0;
+    rowsData.forEach((r) => {
+      const raw = Array.isArray(r._cols) ? r._cols[colIdx] : '';
+      if (raw !== '' && raw !== null && raw !== undefined) {
+        const num = parseNumericValue(raw);
+        sumPct += num;
+        const formattedLen = `${formatNumberID(num, 2)}%`.length;
+        if (formattedLen > maxPctLen) maxPctLen = formattedLen;
+      }
+    });
+    const totalPctLen = `${formatNumberID(sumPct, 2)}%`.length;
+    if (totalPctLen > maxPctLen) maxPctLen = totalPctLen;
+
+    const widthPx = Math.max(54, Math.min(78, Math.round(maxPctLen * 6.8 + 14)));
+    return {
+      isText: false,
+      isPercent: true,
+      widthPx,
+      thClass: 'px-1.5 text-right leading-[1.15]',
+      tdClass: 'px-1.5 text-right font-mono tabular-nums whitespace-nowrap',
+    };
+  }
+
+  let maxDigits = 1;
+  let sumVal = 0;
+  const hasPlusPrefix =
+    colIdx === REKAP_COL_MAP.osPerubahan || colIdx === REKAP_COL_MAP.agt;
+
+  rowsData.forEach((r) => {
+    const raw = Array.isArray(r._cols) ? r._cols[colIdx] : '';
+    if (raw !== '' && raw !== null && raw !== undefined) {
+      const num = parseNumericValue(raw);
+      if (!Number.isNaN(num)) {
+        sumVal += num;
+        const formattedLen =
+          formatNumberID(num).length + (hasPlusPrefix && num > 0 ? 1 : 0);
+        if (formattedLen > maxDigits) maxDigits = formattedLen;
+      }
+    }
+  });
+
+  const totalLen =
+    formatNumberID(sumVal).length + (hasPlusPrefix && sumVal > 0 ? 1 : 0);
+  if (totalLen > maxDigits) maxDigits = totalLen;
+
+  let widthPx: number;
+  if (maxDigits <= 2) {
+    widthPx = Math.max(
+      44,
+      Math.min(
+        60,
+        Math.round(
+          Math.max(maxDigits * 7.5 + 14, Math.min(longestHeaderWord, 8) * 5.6 + 10)
+        )
+      )
+    );
+  } else if (maxDigits <= 4) {
+    widthPx = Math.max(
+      56,
+      Math.min(
+        76,
+        Math.round(
+          Math.max(maxDigits * 7.5 + 16, Math.min(longestHeaderWord, 9) * 5.8 + 12)
+        )
+      )
+    );
+  } else if (maxDigits <= 7) {
+    widthPx = Math.max(76, Math.min(98, Math.round(maxDigits * 7.5 + 18)));
+  } else {
+    widthPx = Math.max(98, Math.min(144, Math.round(maxDigits * 7.4 + 22)));
+  }
+
+  const padCls = widthPx <= 72 ? 'px-1.5' : 'px-2.5';
+  return {
+    isText: false,
+    isPercent: false,
+    widthPx,
+    thClass: `${padCls} text-right leading-[1.15]`,
+    tdClass: `${padCls} text-right font-mono tabular-nums whitespace-nowrap`,
+  };
+}
+
+function formatCompactAxisID(value: number, isCurrency: boolean): string {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? '-' : '';
+  if (abs >= 1_000_000_000) {
+    return `${sign}${(abs / 1_000_000_000).toFixed(1).replace('.', ',')} M`;
+  }
+  if (abs >= 1_000_000) {
+    return `${sign}${(abs / 1_000_000).toFixed(1).replace('.', ',')} Jt`;
+  }
+  if (abs >= 1_000 && isCurrency) {
+    return `${sign}${(abs / 1_000).toFixed(0)} Rb`;
+  }
+  return `${sign}${formatNumberID(abs)}`;
+}
+
+interface ChartDatum {
+  nama: string;
+  shortName: string;
+  capaian: number;
+  isPositiveStyle: boolean;
+}
+
+export function ProgresView({
+  sheets,
+  profile,
+  isManagerOrAdmin,
+  fullscreen: controlledFullscreen,
+  onSetFullscreen,
+  staffMissions = {},
+  onAddStaffMission,
+  onDeleteStaffMission,
+  onToggleStaffMission,
+}: ProgresViewProps) {
+  const [period, setPeriod] = useState<ProgresPeriod>('BULANAN');
+  const [chartMetric, setChartMetric] = useState<ProgresChartMetric>('POIN');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [localFullscreen, setLocalFullscreen] = useState<boolean>(false);
+  const [selectedTahunanStaff, setSelectedTahunanStaff] =
+    useState<TahunanStaffData | null>(null);
+  const [missionDraft, setMissionDraft] = useState<string>('');
+
+  const isManagerRole =
+    isManagerOrAdmin ?? isManagerOrAdminProfile(profile);
+
+  const tahunanData = useMemo(() => {
+    const rawRows = sheets.TAHUNAN || [];
+    const staffList: TahunanStaffData[] = [];
+
+    rawRows.forEach((r, idx) => {
+      const cols = Array.isArray(r._cols) ? r._cols : [];
+      const rawAA = String(cols[TAHUNAN_COL.nama] ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (!rawAA || isTahunanNonStaffName(rawAA)) return;
+
+      const rawOsCell = String(cols[TAHUNAN_COL.os] ?? '').trim();
+      if (rawOsCell && /[A-Za-z]{2,}/.test(rawOsCell) && !/^Rp/i.test(rawOsCell)) {
+        return;
+      }
+
+      const os = parseNumericValue(cols[TAHUNAN_COL.os]);
+      const parAmount = parseNumericValue(cols[TAHUNAN_COL.parAmount]);
+      const disburse = parseNumericValue(cols[TAHUNAN_COL.disburse]);
+      const seharusnya = parseNumericValue(cols[TAHUNAN_COL.seharusnya]);
+      const riilDibayar = parseNumericValue(cols[TAHUNAN_COL.riilDibayar]);
+      const simpananWajib = parseNumericValue(cols[TAHUNAN_COL.simpananWajib]);
+      const simpananSukarela = parseNumericValue(cols[TAHUNAN_COL.simpananSukarela]);
+      const simpananHariRaya = parseNumericValue(cols[TAHUNAN_COL.simpananHariRaya]);
+      const saver = parseNumericValue(cols[TAHUNAN_COL.saver]);
+      const totalSimpanan = simpananWajib + simpananSukarela + simpananHariRaya;
+      const parPct = os > 0 ? (parAmount / os) * 100 : 0;
+
+      staffList.push({
+        key: `${idx}_${rawAA}`,
+        name: rawAA,
+        center: String(cols[TAHUNAN_COL.center] ?? '').trim() || '-',
+        group: String(cols[TAHUNAN_COL.group] ?? '').trim() || '-',
+        jumlahMember: parseNumericValue(cols[TAHUNAN_COL.jumlahMember]),
+        anggotaTidakBayar: parseNumericValue(cols[TAHUNAN_COL.anggotaTidakBayar]),
+        disburse,
+        os,
+        parAmount,
+        parPct,
+        seharusnya,
+        riilDibayar,
+        simpananWajib,
+        simpananSukarela,
+        simpananHariRaya,
+        saver,
+        totalSimpanan,
+      });
+    });
+
+    staffList.sort((a, b) => b.os - a.os);
+
+    const totalOS = staffList.reduce((sum, s) => sum + s.os, 0);
+    const totalPAR = staffList.reduce((sum, s) => sum + s.parAmount, 0);
+    const totalDisburse = staffList.reduce((sum, s) => sum + s.disburse, 0);
+    const totalSimpanan = staffList.reduce((sum, s) => sum + s.totalSimpanan, 0);
+    const parCabangPct = totalOS > 0 ? (totalPAR / totalOS) * 100 : 0;
+    const maxOS = staffList.reduce((m, s) => Math.max(m, s.os), 0);
+
+    return {
+      staffList,
+      totalOS,
+      totalPAR,
+      totalDisburse,
+      totalSimpanan,
+      parCabangPct,
+      maxOS,
+    };
+  }, [sheets.TAHUNAN]);
+
+  const fullscreen =
+    controlledFullscreen !== undefined ? controlledFullscreen : localFullscreen;
+  const setFullscreen = (open: boolean) => {
+    if (onSetFullscreen) {
+      onSetFullscreen(open);
+    } else {
+      setLocalFullscreen(open);
+    }
+  };
+
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const fsScrollRef = useRef<HTMLDivElement>(null);
+
+  const staffFilterName = useMemo(() => getStaffAccessFilter(profile), [profile]);
+  const isStaffMode = Boolean(staffFilterName);
+
+  const scopedRows = useMemo(
+    () => getAccessibleRekapRows(sheets, period, profile),
+    [sheets, period, profile]
+  );
+
+  const allBranchRows = useMemo(() => {
+    const rawRows = sheets[period] || [];
+    const normalized = normalizeRekapSheetRows(rawRows, period);
+    return normalized.filter((r) => {
+      const nama =
+        Array.isArray(r._cols) && r._cols.length > 0
+          ? String(r._cols[REKAP_COL_MAP.namaStaf] ?? '').trim()
+          : String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '').trim();
+      return !isSummaryRow(nama);
+    });
+  }, [sheets, period]);
+
+  const baseRekapRows = isStaffMode ? scopedRows : allBranchRows;
+
+  const tableFiltered = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return baseRekapRows.filter((r) => {
+      const nama = String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '').toLowerCase();
+      return nama.includes(q);
+    });
+  }, [baseRekapRows, searchQuery]);
+
+  const tahunanSummary = useMemo(() => {
+    if (!isStaffMode) {
+      return {
+        totalOS: tahunanData.totalOS,
+        totalPAR: tahunanData.totalPAR,
+        totalDisburse: tahunanData.totalDisburse,
+        totalSimpanan: tahunanData.totalSimpanan,
+        parCabangPct: tahunanData.parCabangPct,
+      };
+    }
+    const ownList = tahunanData.staffList.filter((s) =>
+      matchesStaffFilter(s.name, staffFilterName)
+    );
+    const totalOS = ownList.reduce((sum, s) => sum + s.os, 0);
+    const totalPAR = ownList.reduce((sum, s) => sum + s.parAmount, 0);
+    const totalDisburse = ownList.reduce((sum, s) => sum + s.disburse, 0);
+    const totalSimpanan = ownList.reduce((sum, s) => sum + s.totalSimpanan, 0);
+    const parCabangPct = totalOS > 0 ? (totalPAR / totalOS) * 100 : 0;
+    return {
+      totalOS,
+      totalPAR,
+      totalDisburse,
+      totalSimpanan,
+      parCabangPct,
+    };
+  }, [isStaffMode, staffFilterName, tahunanData]);
+
+  const bulananNameSet = useMemo(() => {
+    const rawBulanan = sheets['BULANAN'] || [];
+    const normalizedBulanan = normalizeRekapSheetRows(rawBulanan, 'BULANAN');
+    return new Set(
+      normalizedBulanan
+        .filter((r) => {
+          const nama = String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '').trim();
+          return !isSummaryRow(nama);
+        })
+        .map((r) =>
+          String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '')
+            .trim()
+            .toUpperCase()
+        )
+        .filter(Boolean)
+    );
+  }, [sheets]);
+
+  const chartRows = useMemo(() => {
+    if (period === 'TAHUNAN') {
+      return tableFiltered.filter((r) => {
+        const namaUpper = String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '')
+          .trim()
+          .toUpperCase();
+        return bulananNameSet.has(namaUpper);
+      });
+    }
+    return tableFiltered;
+  }, [tableFiltered, period, bulananNameSet]);
+
+  const summaryRows = isStaffMode ? scopedRows : tableFiltered;
+
+  const sumPoin = useMemo(
+    () =>
+      summaryRows.reduce(
+        (s, r) => s + parseNumericValue(getRekapCell(r, REKAP_COL_MAP.totalPoinStaf)),
+        0
+      ),
+    [summaryRows]
+  );
+  const sumOsPerubahan = useMemo(
+    () =>
+      summaryRows.reduce(
+        (s, r) => s + parseNumericValue(getRekapCell(r, REKAP_COL_MAP.osPerubahan)),
+        0
+      ),
+    [summaryRows]
+  );
+  const sumAgt = useMemo(
+    () =>
+      summaryRows.reduce(
+        (s, r) => s + parseNumericValue(getRekapCell(r, REKAP_COL_MAP.agt)),
+        0
+      ),
+    [summaryRows]
+  );
+  const sumOsTpk = useMemo(
+    () =>
+      summaryRows.reduce(
+        (s, r) => s + parseNumericValue(getRekapCell(r, REKAP_COL_MAP.osPokokTpk)),
+        0
+      ),
+    [summaryRows]
+  );
+
+  const activeCols = useMemo<ActiveColumn[]>(() => {
+    if (tableFiltered.length === 0) return [];
+    const sampleCols = Array.isArray(tableFiltered[0]._cols)
+      ? tableFiltered[0]._cols
+      : [];
+    const rawColHeaders = Array.isArray(tableFiltered[0]._colHeaders)
+      ? tableFiltered[0]._colHeaders
+      : [];
+    const rawMaxCols = Math.max(sampleCols.length, rawColHeaders.length, 19);
+    const maxCols = period === 'TAHUNAN' ? Math.min(rawMaxCols, 25) : rawMaxCols;
+
+    const cols: ActiveColumn[] = [];
+    for (let c = 0; c < maxCols; c++) {
+      const hRaw = rawColHeaders[c] ? String(rawColHeaders[c]).trim() : '';
+      if (shouldHideProgresColumn(hRaw, c)) continue;
+
+      const hasNamedHeader = hRaw !== '' && !hRaw.startsWith('KOLOM_');
+      const hasAnyData = tableFiltered.some((r) => {
+        const v = Array.isArray(r._cols) ? r._cols[c] : '';
+        return v !== undefined && v !== null && String(v).trim() !== '';
+      });
+
+      if (hasNamedHeader || hasAnyData) {
+        const label = hasNamedHeader ? hRaw : `KOLOM ${c + 1}`;
+        if (shouldHideProgresColumn(label, c)) continue;
+        cols.push({
+          index: c,
+          label,
+          ...computeProgresColumnMeta(label, c, tableFiltered),
+        });
+      }
+    }
+    return cols;
+  }, [tableFiltered, period]);
+
+  const columnTotals = useMemo(() => {
+    const totals: Record<number, number> = {};
+    activeCols.forEach((col) => {
+      totals[col.index] = 0;
+    });
+    tableFiltered.forEach((r) => {
+      const cols = Array.isArray(r._cols) ? r._cols : [];
+      activeCols.forEach((col) => {
+        const rawVal = cols[col.index];
+        if (!col.isText && rawVal !== '' && rawVal !== null && rawVal !== undefined) {
+          const numVal = parseNumericValue(rawVal);
+          if (!Number.isNaN(numVal)) totals[col.index] += numVal;
+        }
+      });
+    });
+    return totals;
+  }, [tableFiltered, activeCols]);
+
+  const chartItems = useMemo<ChartDatum[]>(() => {
+    const colMap: Record<ProgresChartMetric, number> = {
+      POIN: REKAP_COL_MAP.totalPoinStaf,
+      AGT: REKAP_COL_MAP.agt,
+      OS_PERUBAHAN: REKAP_COL_MAP.osPerubahan,
+      PAR_KASUS: REKAP_COL_MAP.parSelesai,
+      TPK: REKAP_COL_MAP.osPokokTpk,
+    };
+    const actualColIdx = colMap[chartMetric];
+
+    return chartRows.map((r) => {
+      const nama = String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '-').trim();
+      const shortName = nama.length > 12 ? `${nama.slice(0, 11)}…` : nama;
+      const capaian = parseNumericValue(getRekapCell(r, actualColIdx));
+      const isPositiveStyle =
+        chartMetric === 'OS_PERUBAHAN' ? capaian <= 0 : capaian >= 0;
+
+      return {
+        nama,
+        shortName,
+        capaian,
+        isPositiveStyle,
+      };
+    });
+  }, [chartRows, chartMetric]);
+
+  const isCurrencyMetric =
+    chartMetric === 'OS_PERUBAHAN' || chartMetric === 'TPK';
+
+  const formatChartValue = (val: number) => {
+    if (chartMetric === 'POIN') return `${formatNumberID(val)} poin`;
+    if (chartMetric === 'PAR_KASUS') return `${formatNumberID(val)} kasus`;
+    if (chartMetric === 'AGT')
+      return `${val > 0 ? '+' : ''}${formatNumberID(val)} Agt`;
+    if (chartMetric === 'OS_PERUBAHAN')
+      return `${val > 0 ? '+' : ''}${formatRupiah(val)}`;
+    return formatRupiah(val);
+  };
+
+  const chartMetricLabels: Record<
+    ProgresChartMetric,
+    { label: string }
+  > = {
+    POIN: {
+      label: 'Total Poin Staf',
+    },
+    AGT: {
+      label: 'Net Anggota',
+    },
+    OS_PERUBAHAN: {
+      label: 'OS Perubahan PAR',
+    },
+    PAR_KASUS: {
+      label: 'PAR Selesai',
+    },
+    TPK: {
+      label: 'OS Pokok TPK',
+    },
+  };
+
+  const activeMetricInfo = chartMetricLabels[chartMetric];
+
+  const getColWidthStyle = (col: ActiveColumn) =>
+    col.isFlexible
+      ? { minWidth: col.widthPx }
+      : { width: col.widthPx, minWidth: col.widthPx, maxWidth: col.widthPx };
+
+  const renderTableRows = (rowsData: RekapRow[]) => {
+    return rowsData.map((r, rowIdx) => {
+      const cols = Array.isArray(r._cols) ? r._cols : [];
+      return (
+        <tr
+          key={`${rowIdx}_${String(cols[0] || '')}`}
+          className="hover:bg-teal-50/40 transition-colors"
+        >
+          {activeCols.map((col) => {
+            const rawVal =
+              cols[col.index] !== undefined && cols[col.index] !== null
+                ? cols[col.index]
+                : '';
+            const colStyle = getColWidthStyle(col);
+
+            if (col.isText) {
+              const textVal = String(rawVal || '-');
+              const stickyCls =
+                col.index === 0
+                  ? 'sticky left-0 z-10 bg-white shadow-[1px_0_0_#e2e8f0]'
+                  : '';
+              return (
+                <td
+                  key={col.index}
+                  style={colStyle}
+                  className={`py-2 ${col.tdClass} ${stickyCls}`}
+                  title={textVal}
+                >
+                  {textVal}
+                </td>
+              );
+            }
+
+            if (rawVal === '' || rawVal === null || rawVal === undefined) {
+              return (
+                <td
+                  key={col.index}
+                  style={colStyle}
+                  className={`py-2 ${col.tdClass} text-slate-300`}
+                >
+                  -
+                </td>
+              );
+            }
+
+            const numVal = parseNumericValue(rawVal);
+
+            if (col.isPercent) {
+              const pctColor =
+                numVal < 0
+                  ? 'text-rose-600 font-bold'
+                  : numVal > 0
+                  ? 'text-teal-700 font-bold'
+                  : 'text-slate-600';
+              return (
+                <td
+                  key={col.index}
+                  style={colStyle}
+                  className={`py-2 ${col.tdClass} ${pctColor}`}
+                >
+                  {formatNumberID(numVal, 2)}%
+                </td>
+              );
+            }
+
+            let colorCls = 'text-slate-700';
+            if (col.index === REKAP_COL_MAP.osPerubahan) {
+              colorCls =
+                numVal > 0
+                  ? 'text-rose-600 font-extrabold'
+                  : numVal < 0
+                  ? 'text-teal-700 font-bold'
+                  : 'text-slate-600';
+            } else if (col.index === REKAP_COL_MAP.agt) {
+              colorCls =
+                numVal > 0
+                  ? 'text-teal-700 font-extrabold'
+                  : numVal < 0
+                  ? 'text-rose-600 font-bold'
+                  : 'text-slate-600';
+            } else if (col.index === REKAP_COL_MAP.totalPoinStaf) {
+              colorCls = 'text-[#0f5c63] font-extrabold';
+            }
+
+            const prefixPlus =
+              (col.index === REKAP_COL_MAP.osPerubahan ||
+                col.index === REKAP_COL_MAP.agt) &&
+              numVal > 0
+                ? '+'
+                : '';
+
+            return (
+              <td
+                key={col.index}
+                style={colStyle}
+                className={`py-2 ${col.tdClass} ${colorCls}`}
+              >
+                {prefixPlus}
+                {formatNumberID(numVal)}
+              </td>
+            );
+          })}
+        </tr>
+      );
+    });
+  };
+
+  return (
+    <section className="animate-view space-y-5">
+      {/* Header & Period Switch */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+            Progres Capaian Staf
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            Rekapitulasi kinerja bulanan dan tahunan staf
+          </p>
+        </div>
+        <div className="inline-flex rounded-xl bg-slate-200/80 p-1 self-start">
+          {(['BULANAN', 'TAHUNAN'] as ProgresPeriod[]).map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => {
+                setPeriod(p);
+                if (p === 'BULANAN') {
+                  setSelectedTahunanStaff(null);
+                }
+              }}
+              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                period === p
+                  ? p === 'TAHUNAN'
+                    ? 'bg-[#004d4d] text-white'
+                    : 'bg-[#0f5c63] text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {p === 'BULANAN' ? 'Bulanan' : 'Tahunan'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 1. 4 Kartu Ringkasan Evaluasi (Total Poin, OS Perubahan, Net Anggota, OS Pokok TPK) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-white p-4 rounded-2xl border border-slate-200/80">
+          <div className="text-xs text-slate-500">Total Poin</div>
+          <div className="text-xl font-extrabold font-mono tabular-nums text-[#0f5c63] mt-1">
+            {formatNumberID(sumPoin)}
+          </div>
+        </div>
+        <div className="bg-white p-4 rounded-2xl border border-slate-200/80">
+          <div className="text-xs text-slate-500">OS Perubahan</div>
+          <div
+            className={`text-lg font-extrabold font-mono tabular-nums mt-1 ${
+              sumOsPerubahan > 0 ? 'text-rose-600' : 'text-teal-700'
+            }`}
+          >
+            {sumOsPerubahan > 0 ? '+' : ''}
+            {formatRupiah(sumOsPerubahan)}
+          </div>
+        </div>
+        <div className="bg-white p-4 rounded-2xl border border-slate-200/80">
+          <div className="text-xs text-slate-500">Net Anggota</div>
+          <div
+            className={`text-xl font-extrabold font-mono tabular-nums mt-1 ${
+              sumAgt > 0
+                ? 'text-teal-700'
+                : sumAgt < 0
+                ? 'text-rose-600'
+                : 'text-slate-900'
+            }`}
+          >
+            {sumAgt > 0 ? '+' : ''}
+            {formatNumberID(sumAgt)} Agt
+          </div>
+        </div>
+        <div className="bg-white p-4 rounded-2xl border border-slate-200/80">
+          <div className="text-xs text-slate-500">OS Pokok TPK</div>
+          <div className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-1">
+            {formatRupiah(sumOsTpk)}
+          </div>
+        </div>
+      </div>
+
+      {period === 'TAHUNAN' && (
+        <div className="space-y-5">
+          {tahunanData.staffList.length === 0 ? (
+            <div className="rounded-2xl bg-[#004d4d] text-white p-8 text-center space-y-2 shadow-sm">
+              <div className="text-base font-extrabold">
+                Posisi Akhir Cabang
+              </div>
+              <p className="text-xs sm:text-sm text-teal-100/90 max-w-md mx-auto">
+                Belum ada data laporan tahunan yang terbaca. Silakan unggah file Excel laporan cabang pada menu Pengaturan.
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* 1. Posisi Akhir Cabang / Posisi Akhir Saya */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-base sm:text-lg font-extrabold text-[#004d4d] tracking-tight">
+                    {isStaffMode
+                      ? `Posisi Akhir Anda (${staffFilterName})`
+                      : 'Posisi Akhir Cabang'}
+                  </h2>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+                  {/* Kartu 1: Total Outstanding (OS) + Mini Donut Chart */}
+                  {(() => {
+                    const parRatio =
+                      tahunanSummary.totalOS > 0
+                        ? Math.max(
+                            0,
+                            Math.min(
+                              100,
+                              (tahunanSummary.totalPAR / tahunanSummary.totalOS) *
+                                100
+                            )
+                          )
+                        : 0;
+                    const lancarRatio = Math.max(0, 100 - parRatio);
+                    const radius = 16;
+                    const circumference = 2 * Math.PI * radius;
+                    const lancarDash = (lancarRatio / 100) * circumference;
+
+                    return (
+                      <div className="rounded-2xl bg-[#004d4d] text-white p-4 sm:p-5 shadow-sm flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-teal-100/90">
+                            Total Outstanding (OS)
+                          </div>
+                          <div className="text-lg sm:text-xl font-extrabold font-mono tabular-nums mt-1.5 truncate">
+                            {formatRupiah(tahunanSummary.totalOS)}
+                          </div>
+                        </div>
+                        <div className="shrink-0 relative w-12 h-12 flex items-center justify-center">
+                          <svg
+                            viewBox="0 0 44 44"
+                            className="w-12 h-12 -rotate-90"
+                            aria-hidden="true"
+                          >
+                            <circle
+                              cx="22"
+                              cy="22"
+                              r={radius}
+                              fill="none"
+                              stroke="rgba(255,255,255,0.2)"
+                              strokeWidth="6"
+                            />
+                            <circle
+                              cx="22"
+                              cy="22"
+                              r={radius}
+                              fill="none"
+                              stroke="#5eead4"
+                              strokeWidth="6"
+                              strokeDasharray={`${lancarDash} ${circumference}`}
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                          <span className="absolute text-[9px] font-extrabold text-teal-50 tabular-nums">
+                            {Math.round(lancarRatio)}%
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Kartu 2: PAR Cabang / PAR Anda */}
+                  {(() => {
+                    const isParHigh = tahunanSummary.parCabangPct > 5;
+                    return (
+                      <div
+                        className={`rounded-2xl p-4 sm:p-5 border transition-colors ${
+                          isParHigh
+                            ? 'bg-gradient-to-br from-orange-50 to-rose-50 border-rose-300 text-rose-900'
+                            : 'bg-white border-teal-900/15 text-slate-900'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div
+                            className={`text-xs font-semibold ${
+                              isParHigh ? 'text-orange-800' : 'text-slate-500'
+                            }`}
+                          >
+                            {isStaffMode ? 'PAR Anda' : 'PAR Cabang'}
+                          </div>
+                          {isParHigh && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-orange-500 to-rose-600 text-white text-[10px] font-extrabold shadow-xs">
+                              <Flame className="w-3 h-3" />
+                              <span>Awas PAR!</span>
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={`text-xl sm:text-2xl font-extrabold font-mono tabular-nums mt-1.5 ${
+                            isParHigh ? 'text-rose-600' : 'text-[#004d4d]'
+                          }`}
+                        >
+                          {formatNumberID(tahunanSummary.parCabangPct, 2)}%
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Kartu 3: Total Pencairan (Disburse) */}
+                  <div className="rounded-2xl bg-white p-4 sm:p-5 border border-teal-900/15">
+                    <div className="text-xs font-semibold text-slate-500">
+                      Total Pencairan (Disburse)
+                    </div>
+                    <div className="text-lg sm:text-xl font-extrabold font-mono tabular-nums text-[#004d4d] mt-1.5 truncate">
+                      {formatRupiah(tahunanSummary.totalDisburse)}
+                    </div>
+                  </div>
+
+                  {/* Kartu 4: Total Simpanan */}
+                  <div className="rounded-2xl bg-white p-4 sm:p-5 border border-teal-900/15">
+                    <div className="text-xs font-semibold text-slate-500">
+                      Total Simpanan
+                    </div>
+                    <div className="text-lg sm:text-xl font-extrabold font-mono tabular-nums text-[#004d4d] mt-1.5 truncate">
+                      {formatRupiah(tahunanSummary.totalSimpanan)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Klasemen */}
+              <div className="bg-white rounded-2xl border border-teal-900/15 overflow-hidden shadow-xs">
+                <div className="px-4 sm:px-5 py-3.5 bg-[#004d4d] text-white flex items-center justify-between gap-2">
+                  <h2 className="text-sm sm:text-base font-extrabold tracking-tight">
+                    Klasemen
+                  </h2>
+                  <span className="text-[11px] font-bold text-teal-100/90 tabular-nums">
+                    {isStaffMode ? 'Peringkat · Detail Khusus Anda' : 'OS | PAR %'}
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-100">
+                  {tahunanData.staffList.map((staff, idx) => {
+                    const rank = idx + 1;
+                    const progressPct =
+                      tahunanData.maxOS > 0
+                        ? Math.max(4, Math.min(100, (staff.os / tahunanData.maxOS) * 100))
+                        : 0;
+                    const isPenjagaPar = staff.os > 0 && staff.parPct < 1;
+                    const isSelf =
+                      !isStaffMode ||
+                      matchesStaffFilter(staff.name, staffFilterName);
+
+                    const rowContent = (
+                      <>
+                        {/* Kiri: Peringkat & Nama Staf */}
+                        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 w-[38%] sm:w-[34%]">
+                          {rank === 1 ? (
+                            <span className="w-7 h-7 rounded-lg bg-amber-100 border border-amber-300 text-amber-600 flex items-center justify-center shrink-0">
+                              <Crown className="w-4 h-4" />
+                            </span>
+                          ) : rank === 2 ? (
+                            <span className="w-7 h-7 rounded-lg bg-slate-100 border border-slate-300 text-slate-600 flex items-center justify-center shrink-0">
+                              <Star className="w-4 h-4" />
+                            </span>
+                          ) : rank === 3 ? (
+                            <span className="w-7 h-7 rounded-lg bg-orange-100 border border-orange-300 text-orange-700 flex items-center justify-center shrink-0">
+                              <Award className="w-4 h-4" />
+                            </span>
+                          ) : (
+                            <span className="w-7 h-7 rounded-lg bg-teal-50 border border-teal-200 text-[#004d4d] text-[11px] font-extrabold flex items-center justify-center shrink-0 tabular-nums">
+                              #{rank}
+                            </span>
+                          )}
+
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate flex items-center gap-1.5">
+                              <span className="truncate">{staff.name}</span>
+                              {isStaffMode && isSelf && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#0f5c63] text-white text-[9px] font-extrabold shrink-0">
+                                  Anda
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              {rank === 1 && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-extrabold">
+                                  Mastah OS
+                                </span>
+                              )}
+                              {rank === 2 && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 text-[9px] font-extrabold">
+                                  Pejuang OS
+                                </span>
+                              )}
+                              {rank === 3 && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 text-[9px] font-extrabold">
+                                  Satset
+                                </span>
+                              )}
+                              {isPenjagaPar && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold">
+                                  <ShieldCheck className="w-2.5 h-2.5" />
+                                  <span>Penjaga PAR</span>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Tengah: Progress Bar Visual */}
+                        <div className="flex-1 min-w-[44px]">
+                          <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${
+                                isSelf
+                                  ? 'bg-gradient-to-r from-[#004d4d] to-teal-500'
+                                  : 'bg-slate-300'
+                              }`}
+                              style={{ width: `${progressPct}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        {/* Kanan: Nominal OS | Persentase PAR (Terkunci untuk Staf Lain) */}
+                        <div className="flex items-center gap-1.5 shrink-0 text-right">
+                          {isSelf ? (
+                            <>
+                              <div className="text-[11px] sm:text-xs font-mono tabular-nums font-extrabold text-slate-900 whitespace-nowrap">
+                                <span>{formatRupiah(staff.os)}</span>
+                                <span className="text-slate-300 mx-1">|</span>
+                                <span
+                                  className={
+                                    staff.parPct > 5
+                                      ? 'text-rose-600'
+                                      : staff.parPct < 1
+                                      ? 'text-emerald-700'
+                                      : 'text-[#004d4d]'
+                                  }
+                                >
+                                  {formatNumberID(staff.parPct, 2)}%
+                                </span>
+                              </div>
+                              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                            </>
+                          ) : (
+                            <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-400 whitespace-nowrap">
+                              <Lock className="w-3.5 h-3.5 shrink-0" />
+                              <span>Peringkat #{rank}</span>
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    );
+
+                    if (!isSelf) {
+                      return (
+                        <div
+                          key={staff.key}
+                          className="w-full text-left px-3.5 sm:px-5 py-3 bg-slate-50/40 flex items-center gap-2.5 sm:gap-4 select-none"
+                        >
+                          {rowContent}
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <button
+                        key={staff.key}
+                        type="button"
+                        onClick={() => {
+                          setMissionDraft('');
+                          setSelectedTahunanStaff(staff);
+                        }}
+                        className={`w-full text-left px-3.5 sm:px-5 py-3 transition-colors flex items-center gap-2.5 sm:gap-4 cursor-pointer ${
+                          isStaffMode
+                            ? 'bg-teal-50/70 hover:bg-teal-100/70'
+                            : 'hover:bg-teal-50/60 active:bg-teal-100/60'
+                        }`}
+                      >
+                        {rowContent}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* 3. Pop-Up Detail Staf */}
+          {selectedTahunanStaff &&
+            (!isStaffMode ||
+              matchesStaffFilter(selectedTahunanStaff.name, staffFilterName)) &&
+            (() => {
+            const staff = selectedTahunanStaff;
+            const staffRank =
+              tahunanData.staffList.findIndex((s) => s.key === staff.key) + 1;
+            const rawSmoothPct =
+              staff.seharusnya > 0
+                ? (staff.riilDibayar / staff.seharusnya) * 100
+                : 0;
+            const clampedGaugePct = Math.max(0, Math.min(100, rawSmoothPct));
+            const arcRadius = 70;
+            const halfCircumference = Math.PI * arcRadius;
+            const filledArc = (clampedGaugePct / 100) * halfCircumference;
+            const gaugeColor =
+              rawSmoothPct >= 95
+                ? '#0d9488'
+                : rawSmoothPct >= 80
+                ? '#f59e0b'
+                : '#e11d48';
+
+            const missionDocId = getStaffMissionDocId(staff.name);
+            const staffMissionList = staffMissions[missionDocId]?.missions || [];
+
+            return (
+              <div
+                className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+                onClick={() => setSelectedTahunanStaff(null)}
+              >
+                <div
+                  className="bg-[#F4F6F7] w-full sm:max-w-xl rounded-t-3xl sm:rounded-3xl max-h-[90vh] overflow-y-auto shadow-2xl border border-teal-900/15 animate-view"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {/* Modal Header */}
+                  <div className="sticky top-0 z-10 bg-[#004d4d] text-white px-5 py-4 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-base sm:text-lg font-extrabold truncate">
+                          {staff.name}
+                        </h3>
+                        {staffRank === 1 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-extrabold">
+                            <Crown className="w-3 h-3" />
+                            <span>Mastah OS</span>
+                          </span>
+                        )}
+                        {staffRank === 2 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200 text-slate-900 text-[10px] font-extrabold">
+                            <Star className="w-3 h-3" />
+                            <span>Pejuang OS</span>
+                          </span>
+                        )}
+                        {staffRank === 3 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-300 text-slate-950 text-[10px] font-extrabold">
+                            <Award className="w-3 h-3" />
+                            <span>Satset</span>
+                          </span>
+                        )}
+                        {staff.os > 0 && staff.parPct < 1 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-400 text-slate-950 text-[10px] font-extrabold">
+                            <ShieldCheck className="w-3 h-3" />
+                            <span>Penjaga PAR</span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-teal-100/90 mt-0.5 font-mono tabular-nums">
+                        OS: {formatRupiah(staff.os)} · PAR: {formatNumberID(staff.parPct, 2)}%
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTahunanStaff(null)}
+                      className="p-2 rounded-xl bg-white/15 hover:bg-white/25 text-white transition-colors cursor-pointer shrink-0"
+                      aria-label="Tutup detail staf"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  <div className="p-4 sm:p-5 space-y-4">
+                    {/* 1. Kualitas Angsuran */}
+                    <div className="bg-white rounded-2xl p-4 border border-slate-200/80 space-y-3">
+                      <h4 className="text-sm font-extrabold text-[#004d4d]">
+                        Kualitas Angsuran
+                      </h4>
+
+                      {/* Gauge Meter Setengah Lingkaran */}
+                      <div className="flex flex-col items-center">
+                        <div className="relative w-48 h-28 flex items-end justify-center">
+                          <svg
+                            viewBox="0 0 180 100"
+                            className="w-48 h-28 overflow-visible"
+                            aria-hidden="true"
+                          >
+                            <path
+                              d="M 20 88 A 70 70 0 0 1 160 88"
+                              fill="none"
+                              stroke="#e2e8f0"
+                              strokeWidth="14"
+                              strokeLinecap="round"
+                            />
+                            <path
+                              d="M 20 88 A 70 70 0 0 1 160 88"
+                              fill="none"
+                              stroke={gaugeColor}
+                              strokeWidth="14"
+                              strokeLinecap="round"
+                              strokeDasharray={`${filledArc} ${halfCircumference}`}
+                            />
+                          </svg>
+                          <div className="absolute bottom-1 text-center">
+                            <div
+                              className="text-2xl font-extrabold font-mono tabular-nums leading-none"
+                              style={{ color: gaugeColor }}
+                            >
+                              {formatNumberID(rawSmoothPct, 1)}%
+                            </div>
+                            <div className="text-[11px] font-semibold text-slate-500 mt-1">
+                              Kelancaran Angsuran
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="rounded-xl bg-slate-50 p-3 border border-slate-200/70">
+                          <div className="text-[11px] font-semibold text-slate-500">
+                            Seharusnya
+                          </div>
+                          <div className="text-sm font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
+                            {formatRupiah(staff.seharusnya)}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-teal-50/70 p-3 border border-teal-200/70">
+                          <div className="text-[11px] font-semibold text-[#004d4d]">
+                            Riil di Bayar
+                          </div>
+                          <div className="text-sm font-extrabold font-mono tabular-nums text-[#004d4d] mt-0.5">
+                            {formatRupiah(staff.riilDibayar)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className={`rounded-xl p-3 border flex items-center justify-between gap-2 ${
+                          staff.anggotaTidakBayar > 0
+                            ? 'bg-amber-50 border-amber-300 text-amber-950'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 text-xs font-bold">
+                          <AlertTriangle
+                            className={`w-4 h-4 shrink-0 ${
+                              staff.anggotaTidakBayar > 0
+                                ? 'text-amber-600'
+                                : 'text-emerald-600'
+                            }`}
+                          />
+                          <span>Anggota Tidak Bayar</span>
+                        </div>
+                        <span className="text-sm font-extrabold font-mono tabular-nums">
+                          {formatNumberID(staff.anggotaTidakBayar)} Anggota
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* 2. Wilayah & Keanggotaan */}
+                    <div className="bg-white rounded-2xl p-4 border border-slate-200/80 space-y-3">
+                      <div className="flex items-center gap-2">
+                        <Users className="w-4 h-4 text-[#004d4d]" />
+                        <h4 className="text-sm font-extrabold text-[#004d4d]">
+                          Wilayah & Keanggotaan
+                        </h4>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="rounded-xl bg-slate-50 p-3 border border-slate-200/70">
+                          <div className="text-[11px] font-semibold text-slate-500">
+                            Center / Group
+                          </div>
+                          <div className="text-sm font-extrabold text-slate-900 mt-0.5 truncate">
+                            {staff.center} / {staff.group}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-slate-50 p-3 border border-slate-200/70">
+                          <div className="text-[11px] font-semibold text-slate-500">
+                            Jumlah Member
+                          </div>
+                          <div className="text-sm font-extrabold font-mono tabular-nums text-[#004d4d] mt-0.5">
+                            {formatNumberID(staff.jumlahMember)}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 3. Gaya Saver */}
+                    <div className="bg-white rounded-2xl p-4 border border-slate-200/80 space-y-3">
+                      <div className="flex items-center gap-2">
+                        <Wallet className="w-4 h-4 text-[#004d4d]" />
+                        <h4 className="text-sm font-extrabold text-[#004d4d]">
+                          Gaya Saver
+                        </h4>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="rounded-xl bg-slate-50 p-3 border border-slate-200/70 space-y-1.5">
+                          <div className="text-[11px] font-bold text-[#004d4d]">
+                            Simpanan Wajib & Sukarela
+                          </div>
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-slate-500">Simpanan Wajib</span>
+                            <span className="font-mono font-bold text-slate-900">
+                              {formatRupiah(staff.simpananWajib)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-slate-500">Simpanan Sukarela</span>
+                            <span className="font-mono font-bold text-slate-900">
+                              {formatRupiah(staff.simpananSukarela)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl bg-slate-50 p-3 border border-slate-200/70 space-y-1.5">
+                          <div className="text-[11px] font-bold text-[#004d4d]">
+                            {staff.saver > 0
+                              ? 'Simpanan Hari Raya & Saver'
+                              : 'Simpanan Hari Raya'}
+                          </div>
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-slate-500">Simpanan Hari Raya</span>
+                            <span className="font-mono font-bold text-slate-900">
+                              {formatRupiah(staff.simpananHariRaya)}
+                            </span>
+                          </div>
+                          {staff.saver > 0 && (
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-slate-500">Saver</span>
+                              <span className="font-mono font-bold text-[#004d4d]">
+                                {formatRupiah(staff.saver)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 4. Misi & Arahan Khusus Manajer */}
+                    <div className="bg-white rounded-2xl p-4 border border-slate-200/80 space-y-3">
+                      <div className="flex items-center gap-2">
+                        <Target className="w-4 h-4 text-[#004d4d]" />
+                        <h4 className="text-sm font-extrabold text-[#004d4d]">
+                          Misi & Arahan Khusus Manajer
+                        </h4>
+                      </div>
+
+                      {isManagerRole && (
+                        <div className="space-y-2">
+                          <textarea
+                            rows={2}
+                            value={missionDraft}
+                            onChange={(e) => setMissionDraft(e.target.value)}
+                            placeholder="Ketik misi/tantangan khusus untuk staf ini..."
+                            className="w-full text-xs sm:text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#004d4d] outline-none bg-slate-50 resize-none"
+                          />
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!missionDraft.trim() || !onAddStaffMission) return;
+                                void onAddStaffMission(staff.name, missionDraft);
+                                setMissionDraft('');
+                              }}
+                              disabled={!missionDraft.trim()}
+                              className="px-4 py-2 rounded-xl bg-[#004d4d] hover:bg-[#003b3b] disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer"
+                            >
+                              Simpan Misi
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {staffMissionList.length === 0 ? (
+                        <div className="text-xs text-slate-400 text-center py-3 bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                          Belum ada misi atau arahan khusus untuk staf ini.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {staffMissionList.map((mission) => (
+                            <div
+                              key={mission.id}
+                              className={`rounded-xl p-3 border flex items-start justify-between gap-2.5 ${
+                                mission.completed
+                                  ? 'bg-emerald-50/70 border-emerald-200'
+                                  : 'bg-slate-50 border-slate-200'
+                              }`}
+                            >
+                              {isManagerRole ? (
+                                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                  {mission.completed ? (
+                                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                                  ) : (
+                                    <Circle className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <div
+                                      className={`text-xs sm:text-sm font-semibold leading-snug break-words ${
+                                        mission.completed
+                                          ? 'line-through text-slate-500'
+                                          : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {mission.text}
+                                    </div>
+                                    <div className="text-[10px] text-slate-400 mt-1">
+                                      {mission.completed ? 'Selesai dikerjakan' : 'Aktif'} ·{' '}
+                                      {mission.createdAtLabel}
+                                    </div>
+                                  </div>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onToggleStaffMission?.(staff.name, mission.id)
+                                  }
+                                  className="flex items-start gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                                >
+                                  {mission.completed ? (
+                                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                                  ) : (
+                                    <Circle className="w-4 h-4 text-[#004d4d] shrink-0 mt-0.5" />
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <div
+                                      className={`text-xs sm:text-sm font-semibold leading-snug break-words ${
+                                        mission.completed
+                                          ? 'line-through text-slate-500'
+                                          : 'text-slate-900'
+                                      }`}
+                                    >
+                                      {mission.text}
+                                    </div>
+                                    <div className="text-[10px] text-slate-400 mt-1">
+                                      {mission.createdAtLabel}
+                                    </div>
+                                  </div>
+                                </button>
+                              )}
+
+                              {isManagerRole && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onDeleteStaffMission?.(staff.name, mission.id)
+                                  }
+                                  className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-100 transition-colors cursor-pointer shrink-0"
+                                  aria-label="Hapus misi"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* 4. Grafik Batang Recharts — Seluruh Staf */}
+      <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+              {isStaffMode ? 'Grafik Capaian Saya' : 'Grafik Capaian Cabang'}
+            </h2>
+          </div>
+          <div className="inline-flex flex-wrap rounded-xl bg-slate-100 p-1 gap-1 self-start lg:self-auto">
+            {(
+              [
+                { id: 'POIN', label: 'Total Poin' },
+                { id: 'AGT', label: 'Net Anggota' },
+                { id: 'OS_PERUBAHAN', label: 'OS Perubahan PAR' },
+                { id: 'PAR_KASUS', label: 'PAR Selesai' },
+                { id: 'TPK', label: 'OS TPK' },
+              ] as { id: ProgresChartMetric; label: string }[]
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setChartMetric(m.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                  chartMetric === m.id
+                    ? 'bg-[#0f5c63] text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {chartItems.length === 0 ? (
+          <div className="py-10 text-center text-xs text-slate-400">
+            Belum ada data grafik untuk ditampilkan pada periode {period}.
+          </div>
+        ) : (
+          <div className="w-full overflow-x-auto pb-1">
+            <div
+              style={{
+                minWidth:
+                  chartItems.length > 5
+                    ? `${chartItems.length * 80}px`
+                    : '100%',
+                height: 320,
+              }}
+            >
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={chartItems}
+                  margin={{ top: 12, right: 16, left: 4, bottom: 20 }}
+                  barCategoryGap="26%"
+                >
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    vertical={false}
+                    stroke="#e2e8f0"
+                  />
+                  <XAxis
+                    dataKey="shortName"
+                    tick={{ fontSize: 11, fill: '#334155', fontWeight: 600 }}
+                    axisLine={{ stroke: '#cbd5e1' }}
+                    tickLine={false}
+                    interval={0}
+                  />
+                  <YAxis
+                    width={68}
+                    tickFormatter={(val: number) =>
+                      formatCompactAxisID(val, isCurrencyMetric)
+                    }
+                    tick={{ fontSize: 11, fill: '#64748b' }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <ReferenceLine y={0} stroke="#64748b" strokeWidth={1.2} />
+                  <Tooltip
+                    cursor={{ fill: '#f1f5f9', opacity: 0.7 }}
+                    content={({ active, payload }) => {
+                      if (!active || !payload || payload.length === 0) {
+                        return null;
+                      }
+                      const datum = payload[0]?.payload as ChartDatum | undefined;
+                      if (!datum) return null;
+
+                      return (
+                        <div className="rounded-xl bg-white border border-slate-200 shadow-lg p-3 text-xs space-y-1 min-w-[190px]">
+                          <div className="font-extrabold text-slate-900 border-b border-slate-100 pb-1">
+                            {datum.nama}
+                          </div>
+                          <div className="flex items-center justify-between gap-4">
+                            <span className="text-slate-600 font-semibold">
+                              {activeMetricInfo.label}:
+                            </span>
+                            <span
+                              className={`font-mono font-extrabold ${
+                                datum.isPositiveStyle
+                                  ? 'text-[#0f5c63]'
+                                  : 'text-rose-600'
+                              }`}
+                            >
+                              {formatChartValue(datum.capaian)}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  />
+                  <Bar
+                    dataKey="capaian"
+                    name={activeMetricInfo.label}
+                    radius={[4, 4, 0, 0]}
+                    maxBarSize={36}
+                  >
+                    {chartItems.map((entry, idx) => (
+                      <Cell
+                        key={`cell-${entry.nama}-${idx}`}
+                        fill={entry.isPositiveStyle ? '#0f5c63' : '#e11d48'}
+                      />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Tabel Rekap Kinerja Staf */}
+      <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+              Rekap Kinerja Staf
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            {!isStaffMode && (
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari nama staf..."
+                className="text-xs px-3 py-2 rounded-xl border border-slate-200 focus:border-teal-700 outline-none flex-1 sm:w-48 min-h-[38px]"
+              />
+            )}
+            <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  tableScrollRef.current?.scrollBy({ left: -240, behavior: 'smooth' })
+                }
+                className="px-2.5 py-2 text-slate-700 hover:bg-teal-100 hover:text-teal-900 transition-colors cursor-pointer"
+                aria-label="Geser tabel ke kiri"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="text-[11px] font-semibold text-slate-500 px-1.5 select-none">
+                Geser
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  tableScrollRef.current?.scrollBy({ left: 240, behavior: 'smooth' })
+                }
+                className="px-2.5 py-2 text-slate-700 hover:bg-teal-100 hover:text-teal-900 transition-colors cursor-pointer"
+                aria-label="Geser tabel ke kanan"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFullscreen(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200/80 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px]"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span>Layar Penuh</span>
+            </button>
+          </div>
+        </div>
+
+        <div
+          ref={tableScrollRef}
+          className="table-scroll-x rounded-xl border border-slate-200 max-h-[520px]"
+        >
+          <table className="w-max min-w-full text-left border-collapse text-[11px] sm:text-xs">
+            {activeCols.length > 0 && (
+              <colgroup>
+                {activeCols.map((col) => (
+                  <col key={col.index} style={getColWidthStyle(col)} />
+                ))}
+              </colgroup>
+            )}
+            <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
+              {activeCols.length === 0 ? (
+                <tr>
+                  <th className="py-2 px-2.5 font-bold">Nama Staf</th>
+                </tr>
+              ) : (
+                <tr>
+                  {activeCols.map((col) => (
+                    <th
+                      key={col.index}
+                      style={getColWidthStyle(col)}
+                      className={`py-2 font-bold text-[11px] ${col.thClass} ${
+                        col.index === 0
+                          ? 'sticky left-0 z-30 bg-[#0f5c63] shadow-[1px_0_0_rgba(255,255,255,0.15)]'
+                          : ''
+                      }`}
+                    >
+                      {col.label}
+                    </th>
+                  ))}
+                </tr>
+              )}
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-slate-700">
+              {tableFiltered.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={Math.max(activeCols.length, 1)}
+                    className="py-8 text-center text-slate-400"
+                  >
+                    Belum ada data sheet {period}. Silakan unggah file Excel laporan atau muat
+                    contoh data.
+                  </td>
+                </tr>
+              ) : (
+                renderTableRows(tableFiltered)
+              )}
+            </tbody>
+            {tableFiltered.length > 0 && activeCols.length > 0 && (
+              <tfoot className="bg-[#08383d] text-white font-extrabold border-t-2 border-cyan-700 sticky bottom-0 z-20">
+                <tr>
+                  {activeCols.map((col, idx) => {
+                    const colStyle = getColWidthStyle(col);
+                    if (idx === 0) {
+                      return (
+                        <td
+                          key={col.index}
+                          style={colStyle}
+                          className={`py-2 ${col.tdClass} text-white sticky left-0 z-30 bg-[#08383d] shadow-[1px_0_0_rgba(255,255,255,0.15)]`}
+                        >
+                          TOTAL ({tableFiltered.length})
+                        </td>
+                      );
+                    }
+                    if (col.isText) {
+                      return (
+                        <td
+                          key={col.index}
+                          style={colStyle}
+                          className={`py-2 ${col.tdClass} text-cyan-200`}
+                        >
+                          —
+                        </td>
+                      );
+                    }
+                    const tot = columnTotals[col.index] || 0;
+                    if (col.isPercent) {
+                      return (
+                        <td
+                          key={col.index}
+                          style={colStyle}
+                          className={`py-2 ${col.tdClass} text-cyan-100`}
+                        >
+                          {formatNumberID(tot, 2)}%
+                        </td>
+                      );
+                    }
+                    const prefixPlus =
+                      (col.index === REKAP_COL_MAP.osPerubahan ||
+                        col.index === REKAP_COL_MAP.agt) &&
+                      tot > 0
+                        ? '+'
+                        : '';
+                    return (
+                      <td
+                        key={col.index}
+                        style={colStyle}
+                        className={`py-2 ${col.tdClass} text-white`}
+                      >
+                        {prefixPlus}
+                        {formatNumberID(tot)}
+                      </td>
+                    );
+                  })}
+                </tr>
+              </tfoot>
+            )}
+          </table>
+        </div>
+      </div>
+
+      {period === 'BULANAN' && (
+        <TahunanOpsBulananSection
+          tahunanRows={sheets.TAHUNAN || []}
+          staffFilterName={staffFilterName}
+        />
+      )}
+
+      {/* Modal Layar Penuh Laporan Progres */}
+      {fullscreen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-xs flex flex-col">
+          <div className="bg-[#08383d] text-white px-4 sm:px-6 py-3 flex items-center justify-between border-b border-cyan-800 shrink-0 gap-3">
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold leading-tight">
+                Laporan Lengkap ({tableFiltered.length} Staf)
+              </h3>
+              <p className="text-xs text-cyan-200">
+                Mode layar penuh · Geser horizontal/vertikal untuk melihat seluruh kolom
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="inline-flex rounded-lg bg-[#0f5c63] p-0.5 border border-cyan-700">
+                {(['BULANAN', 'TAHUNAN'] as ProgresPeriod[]).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setPeriod(p)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-bold cursor-pointer ${
+                      period === p
+                        ? 'bg-white text-[#08383d]'
+                        : 'text-cyan-200 hover:text-white'
+                    }`}
+                  >
+                    {p === 'BULANAN' ? 'Bulanan' : 'Tahunan'}
+                  </button>
+                ))}
+              </div>
+              <div className="hidden sm:inline-flex items-center rounded-lg bg-[#0f5c63] border border-cyan-700 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() =>
+                    fsScrollRef.current?.scrollBy({ left: -260, behavior: 'smooth' })
+                  }
+                  className="px-2.5 py-1.5 text-white hover:bg-[#17737b] cursor-pointer"
+                  aria-label="Geser kiri"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    fsScrollRef.current?.scrollBy({ left: 260, behavior: 'smooth' })
+                  }
+                  className="px-2.5 py-1.5 text-white hover:bg-[#17737b] border-l border-cyan-700 cursor-pointer"
+                  aria-label="Geser kanan"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFullscreen(false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <X className="w-4 h-4" />
+                <span>Tutup</span>
+              </button>
+            </div>
+          </div>
+          <div ref={fsScrollRef} className="flex-1 bg-white overflow-auto">
+            <table className="w-max min-w-full text-left border-collapse text-[11px] sm:text-xs">
+              {activeCols.length > 0 && (
+                <colgroup>
+                  {activeCols.map((col) => (
+                    <col key={col.index} style={getColWidthStyle(col)} />
+                  ))}
+                </colgroup>
+              )}
+              <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
+                <tr>
+                  {activeCols.map((col) => (
+                    <th
+                      key={col.index}
+                      style={getColWidthStyle(col)}
+                      className={`py-2.5 font-bold text-[11px] ${col.thClass} ${
+                        col.index === 0
+                          ? 'sticky left-0 z-30 bg-[#0f5c63] shadow-[1px_0_0_rgba(255,255,255,0.15)]'
+                          : ''
+                      }`}
+                    >
+                      {col.label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 text-slate-800">
+                {renderTableRows(tableFiltered)}
+              </tbody>
+              {tableFiltered.length > 0 && activeCols.length > 0 && (
+                <tfoot className="bg-[#08383d] text-white font-extrabold sticky bottom-0 z-20 border-t-2 border-cyan-600">
+                  <tr>
+                    {activeCols.map((col, idx) => {
+                      const colStyle = getColWidthStyle(col);
+                      if (idx === 0) {
+                        return (
+                          <td
+                            key={col.index}
+                            style={colStyle}
+                            className={`py-2.5 ${col.tdClass} text-white sticky left-0 z-30 bg-[#08383d]`}
+                          >
+                            TOTAL ({tableFiltered.length})
+                          </td>
+                        );
+                      }
+                      if (col.isText) {
+                        return (
+                          <td
+                            key={col.index}
+                            style={colStyle}
+                            className={`py-2.5 ${col.tdClass} text-cyan-200`}
+                          >
+                            —
+                          </td>
+                        );
+                      }
+                      const tot = columnTotals[col.index] || 0;
+                      if (col.isPercent) {
+                        return (
+                          <td
+                            key={col.index}
+                            style={colStyle}
+                            className={`py-2.5 ${col.tdClass} text-cyan-100`}
+                          >
+                            {formatNumberID(tot, 2)}%
+                          </td>
+                        );
+                      }
+                      const prefixPlus =
+                        (col.index === REKAP_COL_MAP.osPerubahan ||
+                          col.index === REKAP_COL_MAP.agt) &&
+                        tot > 0
+                          ? '+'
+                          : '';
+                      return (
+                        <td
+                          key={col.index}
+                          style={colStyle}
+                          className={`py-2.5 ${col.tdClass} text-white`}
+                        >
+                          {prefixPlus}
+                          {formatNumberID(tot)}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
