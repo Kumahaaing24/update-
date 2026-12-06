@@ -37,7 +37,37 @@ service cloud.firestore {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.active == true &&
-        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position in ['MSA', 'FSA', 'MSA/FSA'];
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() != 'TAMU' &&
+        (
+          get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() in [
+            'MSA', 'FSA', 'MSA/FSA', 'ASMEN', 'ASISTEN MANAJER', 'ASISTEN MANAGER'
+          ] ||
+          get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper().matches('.*(ASMEN|MSA|FSA|ASISTEN MANAJER|ASISTEN MANAGER).*')
+        );
+    }
+
+    function isTamuMember() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.active == true &&
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() == 'TAMU';
+    }
+
+    function isAsmenMember() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.active == true &&
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() != 'TAMU' &&
+        (
+          get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() in [
+            'ASMEN', 'ASISTEN MANAJER', 'ASISTEN MANAGER'
+          ] ||
+          get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper().matches('.*(ASMEN|ASISTEN MANAJER|ASISTEN MANAGER).*')
+        );
+    }
+
+    function isManagerOrAsmen() {
+      return isAdmin() || isAsmenMember();
     }
 
     function isManagerOrDelegate() {
@@ -56,6 +86,166 @@ service cloud.firestore {
       );
     }
 
+    function isWriteCapableMember() {
+      return isAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.active == true &&
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() != 'TAMU'
+      );
+    }
+
+    function isValidLainLainRange(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll(['startCol', 'endCol', 'headerRow', 'dataStartRow', 'dataEndRow'])
+        && cfg.keys().hasOnly(['startCol', 'endCol', 'headerRow', 'dataStartRow', 'dataEndRow'])
+        && cfg.startCol is string && cfg.startCol.size() >= 1 && cfg.startCol.size() <= 3 && cfg.startCol.matches('^[A-Z]+$')
+        && cfg.endCol is string && cfg.endCol.size() >= 1 && cfg.endCol.size() <= 3 && cfg.endCol.matches('^[A-Z]+$')
+        && cfg.headerRow is int && cfg.headerRow >= 1 && cfg.headerRow <= 1000
+        && cfg.dataStartRow is int && cfg.dataStartRow >= 1 && cfg.dataStartRow <= 5000
+        && cfg.dataEndRow is int && cfg.dataEndRow >= 0 && cfg.dataEndRow <= 5000;
+    }
+
+    function isValidMonitoringColumns(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll([
+          'center', 'namaAnggota', 'jenisPinjaman', 'tanggalPencairan',
+          'namaStaf', 'poin', 'catatanAdmin', 'statusMonitoring'
+        ])
+        && cfg.keys().hasOnly([
+          'center', 'namaAnggota', 'jenisPinjaman', 'tanggalPencairan',
+          'namaStaf', 'poin', 'catatanAdmin', 'statusMonitoring'
+        ])
+        && cfg.center is string && cfg.center.size() >= 1 && cfg.center.size() <= 3 && cfg.center.matches('^[A-Z]+$')
+        && cfg.namaAnggota is string && cfg.namaAnggota.size() >= 1 && cfg.namaAnggota.size() <= 3 && cfg.namaAnggota.matches('^[A-Z]+$')
+        && cfg.jenisPinjaman is string && cfg.jenisPinjaman.size() >= 1 && cfg.jenisPinjaman.size() <= 3 && cfg.jenisPinjaman.matches('^[A-Z]+$')
+        && cfg.tanggalPencairan is string && cfg.tanggalPencairan.size() >= 1 && cfg.tanggalPencairan.size() <= 3 && cfg.tanggalPencairan.matches('^[A-Z]+$')
+        && cfg.namaStaf is string && cfg.namaStaf.size() >= 1 && cfg.namaStaf.size() <= 3 && cfg.namaStaf.matches('^[A-Z]+$')
+        && cfg.poin is string && cfg.poin.size() >= 1 && cfg.poin.size() <= 3 && cfg.poin.matches('^[A-Z]+$')
+        && cfg.catatanAdmin is string && cfg.catatanAdmin.size() >= 1 && cfg.catatanAdmin.size() <= 3 && cfg.catatanAdmin.matches('^[A-Z]+$')
+        && cfg.statusMonitoring is string && cfg.statusMonitoring.size() >= 1 && cfg.statusMonitoring.size() <= 3 && cfg.statusMonitoring.matches('^[A-Z]+$');
+    }
+
+    function isValidParColumns(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll([
+          'client', 'center', 'produk', 'tanggalCair', 'loanAmount',
+          'totalBalance', 'ketPar', 'meetingDay', 'officerName', 'poin'
+        ])
+        && cfg.keys().hasOnly([
+          'client', 'center', 'produk', 'tanggalCair', 'loanAmount',
+          'totalBalance', 'ketPar', 'meetingDay', 'officerName', 'poin',
+          'tanggal', 'alasanPar'
+        ])
+        && cfg.client is string && cfg.client.size() >= 1 && cfg.client.size() <= 3 && cfg.client.matches('^[A-Z]+$')
+        && cfg.center is string && cfg.center.size() >= 1 && cfg.center.size() <= 3 && cfg.center.matches('^[A-Z]+$')
+        && cfg.produk is string && cfg.produk.size() >= 1 && cfg.produk.size() <= 3 && cfg.produk.matches('^[A-Z]+$')
+        && cfg.tanggalCair is string && cfg.tanggalCair.size() >= 1 && cfg.tanggalCair.size() <= 3 && cfg.tanggalCair.matches('^[A-Z]+$')
+        && cfg.loanAmount is string && cfg.loanAmount.size() >= 1 && cfg.loanAmount.size() <= 3 && cfg.loanAmount.matches('^[A-Z]+$')
+        && cfg.totalBalance is string && cfg.totalBalance.size() >= 1 && cfg.totalBalance.size() <= 3 && cfg.totalBalance.matches('^[A-Z]+$')
+        && cfg.ketPar is string && cfg.ketPar.size() >= 1 && cfg.ketPar.size() <= 3 && cfg.ketPar.matches('^[A-Z]+$')
+        && cfg.meetingDay is string && cfg.meetingDay.size() >= 1 && cfg.meetingDay.size() <= 3 && cfg.meetingDay.matches('^[A-Z]+$')
+        && cfg.officerName is string && cfg.officerName.size() >= 1 && cfg.officerName.size() <= 3 && cfg.officerName.matches('^[A-Z]+$')
+        && cfg.poin is string && cfg.poin.size() >= 1 && cfg.poin.size() <= 3 && cfg.poin.matches('^[A-Z]+$')
+        && (!('tanggal' in cfg) || (cfg.tanggal is string && cfg.tanggal.size() >= 1 && cfg.tanggal.size() <= 3 && cfg.tanggal.matches('^[A-Z]+$')))
+        && (!('alasanPar' in cfg) || (cfg.alasanPar is string && cfg.alasanPar.size() >= 1 && cfg.alasanPar.size() <= 3 && cfg.alasanPar.matches('^[A-Z]+$')));
+    }
+
+    function isValidPencairanColumns(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll([
+          'center', 'namaAnggota', 'jenisPinjaman', 'jenisTopUp',
+          'statusPinjaman', 'namaStaf', 'jangkaWaktu', 'tanggalCair',
+          'jumlahPencairan', 'outstandingPokok', 'netDisburse', 'poin'
+        ])
+        && cfg.keys().hasOnly([
+          'center', 'namaAnggota', 'jenisPinjaman', 'jenisTopUp',
+          'statusPinjaman', 'namaStaf', 'jangkaWaktu', 'tanggalCair',
+          'jumlahPencairan', 'outstandingPokok', 'netDisburse', 'poin'
+        ])
+        && cfg.center is string && cfg.center.size() >= 1 && cfg.center.size() <= 3 && cfg.center.matches('^[A-Z]+$')
+        && cfg.namaAnggota is string && cfg.namaAnggota.size() >= 1 && cfg.namaAnggota.size() <= 3 && cfg.namaAnggota.matches('^[A-Z]+$')
+        && cfg.jenisPinjaman is string && cfg.jenisPinjaman.size() >= 1 && cfg.jenisPinjaman.size() <= 3 && cfg.jenisPinjaman.matches('^[A-Z]+$')
+        && cfg.jenisTopUp is string && cfg.jenisTopUp.size() >= 1 && cfg.jenisTopUp.size() <= 3 && cfg.jenisTopUp.matches('^[A-Z]+$')
+        && cfg.statusPinjaman is string && cfg.statusPinjaman.size() >= 1 && cfg.statusPinjaman.size() <= 3 && cfg.statusPinjaman.matches('^[A-Z]+$')
+        && cfg.namaStaf is string && cfg.namaStaf.size() >= 1 && cfg.namaStaf.size() <= 3 && cfg.namaStaf.matches('^[A-Z]+$')
+        && cfg.jangkaWaktu is string && cfg.jangkaWaktu.size() >= 1 && cfg.jangkaWaktu.size() <= 3 && cfg.jangkaWaktu.matches('^[A-Z]+$')
+        && cfg.tanggalCair is string && cfg.tanggalCair.size() >= 1 && cfg.tanggalCair.size() <= 3 && cfg.tanggalCair.matches('^[A-Z]+$')
+        && cfg.jumlahPencairan is string && cfg.jumlahPencairan.size() >= 1 && cfg.jumlahPencairan.size() <= 3 && cfg.jumlahPencairan.matches('^[A-Z]+$')
+        && cfg.outstandingPokok is string && cfg.outstandingPokok.size() >= 1 && cfg.outstandingPokok.size() <= 3 && cfg.outstandingPokok.matches('^[A-Z]+$')
+        && cfg.netDisburse is string && cfg.netDisburse.size() >= 1 && cfg.netDisburse.size() <= 3 && cfg.netDisburse.matches('^[A-Z]+$')
+        && cfg.poin is string && cfg.poin.size() >= 1 && cfg.poin.size() <= 3 && cfg.poin.matches('^[A-Z]+$');
+    }
+
+    function isValidBulananColumns(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll([
+          'namaStaf', 'parBaru', 'osBerkurang', 'parSelesai', 'osPerubahan',
+          'nonUmum', 'tpk', 'osPokokTpk', 'netAnggota', 'jumlahMonitoring',
+          'transParTab', 'totalPoinStaf', 'pctOutstandingPar', 'targetPar',
+          'outstandingPar', 'pctOutstandingLoan', 'totalOutstanding',
+          'targetAgt', 'keterangan', 'clien', 'outstanding'
+        ])
+        && cfg.keys().hasOnly([
+          'namaStaf', 'parBaru', 'osBerkurang', 'parSelesai', 'osPerubahan',
+          'nonUmum', 'tpk', 'osPokokTpk', 'netAnggota', 'jumlahMonitoring',
+          'transParTab', 'totalPoinStaf', 'pctOutstandingPar', 'targetPar',
+          'outstandingPar', 'pctOutstandingLoan', 'totalOutstanding',
+          'targetAgt', 'keterangan', 'clien', 'outstanding'
+        ])
+        && cfg.namaStaf is string && cfg.namaStaf.size() >= 1 && cfg.namaStaf.size() <= 3 && cfg.namaStaf.matches('^[A-Z]+$')
+        && cfg.parBaru is string && cfg.parBaru.size() >= 1 && cfg.parBaru.size() <= 3 && cfg.parBaru.matches('^[A-Z]+$')
+        && cfg.osBerkurang is string && cfg.osBerkurang.size() >= 1 && cfg.osBerkurang.size() <= 3 && cfg.osBerkurang.matches('^[A-Z]+$')
+        && cfg.parSelesai is string && cfg.parSelesai.size() >= 1 && cfg.parSelesai.size() <= 3 && cfg.parSelesai.matches('^[A-Z]+$')
+        && cfg.osPerubahan is string && cfg.osPerubahan.size() >= 1 && cfg.osPerubahan.size() <= 3 && cfg.osPerubahan.matches('^[A-Z]+$')
+        && cfg.nonUmum is string && cfg.nonUmum.size() >= 1 && cfg.nonUmum.size() <= 3 && cfg.nonUmum.matches('^[A-Z]+$')
+        && cfg.tpk is string && cfg.tpk.size() >= 1 && cfg.tpk.size() <= 3 && cfg.tpk.matches('^[A-Z]+$')
+        && cfg.osPokokTpk is string && cfg.osPokokTpk.size() >= 1 && cfg.osPokokTpk.size() <= 3 && cfg.osPokokTpk.matches('^[A-Z]+$')
+        && cfg.netAnggota is string && cfg.netAnggota.size() >= 1 && cfg.netAnggota.size() <= 3 && cfg.netAnggota.matches('^[A-Z]+$')
+        && cfg.jumlahMonitoring is string && cfg.jumlahMonitoring.size() >= 1 && cfg.jumlahMonitoring.size() <= 3 && cfg.jumlahMonitoring.matches('^[A-Z]+$')
+        && cfg.transParTab is string && cfg.transParTab.size() >= 1 && cfg.transParTab.size() <= 3 && cfg.transParTab.matches('^[A-Z]+$')
+        && cfg.totalPoinStaf is string && cfg.totalPoinStaf.size() >= 1 && cfg.totalPoinStaf.size() <= 3 && cfg.totalPoinStaf.matches('^[A-Z]+$')
+        && cfg.pctOutstandingPar is string && cfg.pctOutstandingPar.size() >= 1 && cfg.pctOutstandingPar.size() <= 3 && cfg.pctOutstandingPar.matches('^[A-Z]+$')
+        && cfg.targetPar is string && cfg.targetPar.size() >= 1 && cfg.targetPar.size() <= 3 && cfg.targetPar.matches('^[A-Z]+$')
+        && cfg.outstandingPar is string && cfg.outstandingPar.size() >= 1 && cfg.outstandingPar.size() <= 3 && cfg.outstandingPar.matches('^[A-Z]+$')
+        && cfg.pctOutstandingLoan is string && cfg.pctOutstandingLoan.size() >= 1 && cfg.pctOutstandingLoan.size() <= 3 && cfg.pctOutstandingLoan.matches('^[A-Z]+$')
+        && cfg.totalOutstanding is string && cfg.totalOutstanding.size() >= 1 && cfg.totalOutstanding.size() <= 3 && cfg.totalOutstanding.matches('^[A-Z]+$')
+        && cfg.targetAgt is string && cfg.targetAgt.size() >= 1 && cfg.targetAgt.size() <= 3 && cfg.targetAgt.matches('^[A-Z]+$')
+        && cfg.keterangan is string && cfg.keterangan.size() >= 1 && cfg.keterangan.size() <= 3 && cfg.keterangan.matches('^[A-Z]+$')
+        && cfg.clien is string && cfg.clien.size() >= 1 && cfg.clien.size() <= 3 && cfg.clien.matches('^[A-Z]+$')
+        && cfg.outstanding is string && cfg.outstanding.size() >= 1 && cfg.outstanding.size() <= 3 && cfg.outstanding.matches('^[A-Z]+$');
+    }
+
+    function isValidRekapSheetConfig(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll([
+          'startCol', 'endCol', 'headerRow', 'dataStartRow',
+          'namaStaf', 'parSelesai', 'osPerubahan', 'osPokokTpk', 'netAnggota', 'totalPoin'
+        ])
+        && cfg.keys().hasOnly([
+          'startCol', 'endCol', 'headerRow', 'dataStartRow',
+          'namaStaf', 'parSelesai', 'osPerubahan', 'osPokokTpk', 'netAnggota', 'totalPoin'
+        ])
+        && cfg.startCol is string && cfg.startCol.size() >= 1 && cfg.startCol.size() <= 3 && cfg.startCol.matches('^[A-Z]+$')
+        && cfg.endCol is string && cfg.endCol.size() >= 1 && cfg.endCol.size() <= 3 && cfg.endCol.matches('^[A-Z]+$')
+        && cfg.headerRow is int && cfg.headerRow >= 1 && cfg.headerRow <= 1000
+        && cfg.dataStartRow is int && cfg.dataStartRow >= 1 && cfg.dataStartRow <= 5000
+        && cfg.namaStaf is string && cfg.namaStaf.size() >= 1 && cfg.namaStaf.size() <= 3 && cfg.namaStaf.matches('^[A-Z]+$')
+        && cfg.parSelesai is string && cfg.parSelesai.size() >= 1 && cfg.parSelesai.size() <= 3 && cfg.parSelesai.matches('^[A-Z]+$')
+        && cfg.osPerubahan is string && cfg.osPerubahan.size() >= 1 && cfg.osPerubahan.size() <= 3 && cfg.osPerubahan.matches('^[A-Z]+$')
+        && cfg.osPokokTpk is string && cfg.osPokokTpk.size() >= 1 && cfg.osPokokTpk.size() <= 3 && cfg.osPokokTpk.matches('^[A-Z]+$')
+        && cfg.netAnggota is string && cfg.netAnggota.size() >= 1 && cfg.netAnggota.size() <= 3 && cfg.netAnggota.matches('^[A-Z]+$')
+        && cfg.totalPoin is string && cfg.totalPoin.size() >= 1 && cfg.totalPoin.size() <= 3 && cfg.totalPoin.matches('^[A-Z]+$');
+    }
+
+    function isValidParThresholds(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll(['sehatMax', 'waspadaMax'])
+        && cfg.keys().hasOnly(['sehatMax', 'waspadaMax'])
+        && cfg.sehatMax is number && cfg.sehatMax > 0 && cfg.sehatMax < 100
+        && cfg.waspadaMax is number && cfg.waspadaMax > cfg.sehatMax && cfg.waspadaMax <= 100;
+    }
+
     function isValidBranchConfig(data) {
       return data.keys().hasAll([
         'name', 'idTitle', 'motivation', 'lastUpdate', 'fileName',
@@ -64,7 +254,10 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'name', 'idTitle', 'motivation', 'lastUpdate', 'fileName',
         'uploadedAt', 'branchNotes', 'marginTables', 'notificationSound',
-        'shareRevision', 'sharedAtLabel', 'sharedByName', 'updatedByUid', 'updatedAt'
+        'shareRevision', 'sharedAtLabel', 'sharedByName', 'lainLainRange',
+        'monitoringColumns', 'parColumns', 'pencairanColumns', 'bulananColumns',
+        'bulananConfig', 'tahunanConfig', 'parThresholds',
+        'updatedByUid', 'updatedAt'
       ])
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
       && data.idTitle is string && data.idTitle.size() <= 160
@@ -79,6 +272,14 @@ service cloud.firestore {
       && (!('shareRevision' in data) || (data.shareRevision is int && data.shareRevision >= 0))
       && (!('sharedAtLabel' in data) || (data.sharedAtLabel is string && data.sharedAtLabel.size() <= 120))
       && (!('sharedByName' in data) || (data.sharedByName is string && data.sharedByName.size() <= 120))
+      && (!('lainLainRange' in data) || isValidLainLainRange(data.lainLainRange))
+      && (!('monitoringColumns' in data) || isValidMonitoringColumns(data.monitoringColumns))
+      && (!('parColumns' in data) || isValidParColumns(data.parColumns))
+      && (!('pencairanColumns' in data) || isValidPencairanColumns(data.pencairanColumns))
+      && (!('bulananColumns' in data) || isValidBulananColumns(data.bulananColumns))
+      && (!('bulananConfig' in data) || isValidRekapSheetConfig(data.bulananConfig))
+      && (!('tahunanConfig' in data) || isValidRekapSheetConfig(data.tahunanConfig))
+      && (!('parThresholds' in data) || isValidParThresholds(data.parThresholds))
       && data.updatedByUid is string && data.updatedByUid == request.auth.uid
       && data.updatedAt == request.time;
     }
@@ -233,10 +434,10 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'id', 'createdByUid', 'staffName', 'staffNik',
-        'am', 'ak', 'monitoring', 'tpk',
+        'am', 'ak', 'monitoring', 'tpk', 'tpkOs',
         'parNaikAgt', 'parNaikOs', 'parNaikItems',
         'parTurunAgt', 'parTurunOs', 'parTurunItems',
-        'netParAgt', 'netParOs',
+        'netParAgt', 'netParOs', 'hiddenFromStaff',
         'rencanaTarget', 'status', 'sentAtLabel', 'sentToAdminEmail', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.id)
@@ -247,6 +448,7 @@ service cloud.firestore {
       && data.ak is string && data.ak.size() <= 120
       && data.monitoring is string && data.monitoring.size() <= 200
       && (!('tpk' in data) || (data.tpk is string && data.tpk.size() <= 120))
+      && (!('tpkOs' in data) || (data.tpkOs is string && data.tpkOs.size() <= 120))
       && (!('parNaikAgt' in data) || (data.parNaikAgt is string && data.parNaikAgt.size() <= 64))
       && (!('parNaikOs' in data) || (data.parNaikOs is string && data.parNaikOs.size() <= 64))
       && (!('parNaikItems' in data) || isValidParEstimationArray(data.parNaikItems))
@@ -255,6 +457,7 @@ service cloud.firestore {
       && (!('parTurunItems' in data) || isValidParEstimationArray(data.parTurunItems))
       && (!('netParAgt' in data) || (data.netParAgt is string && data.netParAgt.size() <= 64))
       && (!('netParOs' in data) || (data.netParOs is string && data.netParOs.size() <= 64))
+      && (!('hiddenFromStaff' in data) || data.hiddenFromStaff is bool)
       && data.rencanaTarget is string && data.rencanaTarget.size() >= 1 && data.rencanaTarget.size() <= 1000
       && data.status in ['DRAFT', 'SENT']
       && data.sentAtLabel is string && data.sentAtLabel.size() <= 64
@@ -264,6 +467,44 @@ service cloud.firestore {
         (data.status == 'SENT' && data.sentToAdminEmail == 'aing.kumah4@gmail.com' && data.sentAtLabel.size() >= 1)
       )
       && data.createdAt is timestamp
+      && data.updatedAt == request.time;
+    }
+
+    function isAssignedTargetOwner(data) {
+      return isWriteCapableMember() &&
+        exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
+        data.normalizedNik == get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.nik.trim().upper();
+    }
+
+    function isValidManagerAssignedTarget(data) {
+      return data.keys().hasAll([
+        'id', 'staffName', 'staffNik', 'normalizedNik',
+        'netAnggota', 'monitoring', 'jumlahTpk', 'nominalTpk',
+        'pu', 'outstandingPar', 'assignedBy', 'assignedRole',
+        'assignedByUid', 'adminEmail', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'staffName', 'staffNik', 'normalizedNik',
+        'netAnggota', 'monitoring', 'jumlahTpk', 'nominalTpk',
+        'pu', 'outstandingPar', 'assignedBy', 'assignedRole',
+        'assignedByUid', 'updatedAtLabel', 'adminEmail', 'updatedAt'
+      ])
+      && isValidId(data.id)
+      && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 120
+      && data.staffNik is string && data.staffNik.size() >= 1 && data.staffNik.size() <= 64
+      && data.normalizedNik is string && data.normalizedNik.size() >= 1 && data.normalizedNik.size() <= 64
+      && data.netAnggota is int && data.netAnggota >= 0 && data.netAnggota <= 100000000
+      && data.monitoring is int && data.monitoring >= 0 && data.monitoring <= 100000000
+      && data.jumlahTpk is int && data.jumlahTpk >= 0 && data.jumlahTpk <= 100000000
+      && data.nominalTpk is number && data.nominalTpk >= 0 && data.nominalTpk <= 1000000000000
+      && data.pu is int && data.pu >= 0 && data.pu <= 100000000
+      && data.outstandingPar is number && data.outstandingPar >= -1000000000000 && data.outstandingPar <= 0
+      && data.assignedBy is string && data.assignedBy.size() >= 1 && data.assignedBy.size() <= 120
+      && data.assignedRole in ['MANAJER', 'ASMEN']
+      && isValidId(data.assignedByUid)
+      && data.assignedByUid == request.auth.uid
+      && (!('updatedAtLabel' in data) || (data.updatedAtLabel is string && data.updatedAtLabel.size() <= 64))
+      && data.adminEmail is string && data.adminEmail == 'aing.kumah4@gmail.com'
       && data.updatedAt == request.time;
     }
 
@@ -321,8 +562,19 @@ service cloud.firestore {
     match /branchConfig/{docId} {
       allow get: if isValidId(docId) && isApprovedMember();
       allow list: if false;
-      allow create: if isValidId(docId) && isManagerOrDelegate() && isValidBranchConfig(incoming());
-      allow update: if isValidId(docId) && isManagerOrDelegate() && isValidBranchConfig(incoming());
+      allow create: if isValidId(docId) && isManagerOrDelegate() && isValidBranchConfig(incoming())
+        && (
+          isManagerOrAsmen() ||
+          !('parThresholds' in incoming()) ||
+          (incoming().parThresholds.sehatMax == 5 && incoming().parThresholds.waspadaMax == 10)
+        );
+      allow update: if isValidId(docId) && isManagerOrDelegate() && isValidBranchConfig(incoming())
+        && (
+          isManagerOrAsmen() ||
+          !('parThresholds' in incoming()) ||
+          ('parThresholds' in existing() && incoming().parThresholds == existing().parThresholds) ||
+          (!('parThresholds' in existing()) && incoming().parThresholds.sehatMax == 5 && incoming().parThresholds.waspadaMax == 10)
+        );
       allow delete: if false;
     }
 
@@ -337,8 +589,8 @@ service cloud.firestore {
     match /admState/{stateId} {
       allow get: if isValidId(stateId) && isApprovedMember();
       allow list: if false;
-      allow create: if isValidId(stateId) && isApprovedMember() && isValidAdmState(incoming());
-      allow update: if isValidId(stateId) && isApprovedMember() && isValidAdmState(incoming())
+      allow create: if isValidId(stateId) && isWriteCapableMember() && isValidAdmState(incoming());
+      allow update: if isValidId(stateId) && isWriteCapableMember() && isValidAdmState(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedByUid', 'updatedAt']);
       allow delete: if false;
     }
@@ -450,7 +702,7 @@ service cloud.firestore {
         existing().adminEmail == request.auth.token.email ||
         (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com')
       );
-      allow create: if isValidId(logId) && isApprovedMember()
+      allow create: if isValidId(logId) && isWriteCapableMember()
         && isValidCompletionLog(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().readByAdmin == false
@@ -476,22 +728,23 @@ service cloud.firestore {
     match /staffTargets/{targetId} {
       allow get: if isValidId(targetId) && (
         (isSignedIn() && existing().createdByUid == request.auth.uid) ||
-        (isManagerOrDelegate() && existing().status == 'SENT')
+        ((isManagerOrDelegate() || isTamuMember()) && existing().status == 'SENT')
       );
       allow list: if isSignedIn() && (
         existing().createdByUid == request.auth.uid ||
         existing().sentToAdminEmail == request.auth.token.email ||
-        (isMsaFsaDelegate() && existing().sentToAdminEmail == 'aing.kumah4@gmail.com')
+        ((isMsaFsaDelegate() || isTamuMember()) && existing().sentToAdminEmail == 'aing.kumah4@gmail.com')
       );
       allow create: if isValidId(targetId)
-        && isApprovedMember()
+        && isWriteCapableMember()
         && isValidStaffTarget(incoming())
         && incoming().id == targetId
         && incoming().createdByUid == request.auth.uid
         && incoming().status in ['DRAFT', 'SENT']
+        && (!('hiddenFromStaff' in incoming()) || incoming().hiddenFromStaff == false)
         && incoming().createdAt == request.time;
       allow update: if isValidId(targetId)
-        && isApprovedMember()
+        && isWriteCapableMember()
         && isValidStaffTarget(incoming())
         && incoming().id == existing().id
         && incoming().createdByUid == existing().createdByUid
@@ -499,13 +752,22 @@ service cloud.firestore {
         && (
           isManagerOrDelegate() ||
           (
+            isOwner(existing().createdByUid) &&
+            existing().status == 'SENT' &&
+            incoming().status == 'SENT' &&
+            incoming().sentAtLabel == existing().sentAtLabel &&
+            incoming().sentToAdminEmail == existing().sentToAdminEmail &&
+            incoming().hiddenFromStaff == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['hiddenFromStaff', 'updatedAt'])
+          ) ||
+          (
             existing().status == 'DRAFT' &&
             isOwner(existing().createdByUid) &&
             (
               (
                 incoming().status == 'DRAFT' &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
-                  'am', 'ak', 'monitoring', 'tpk',
+                  'am', 'ak', 'monitoring', 'tpk', 'tpkOs',
                   'parNaikAgt', 'parNaikOs', 'parNaikItems',
                   'parTurunAgt', 'parTurunOs', 'parTurunItems',
                   'netParAgt', 'netParOs',
@@ -523,8 +785,26 @@ service cloud.firestore {
         );
       allow delete: if isValidId(targetId) && (
         isManagerOrDelegate() ||
-        isOwner(existing().createdByUid)
+        (isWriteCapableMember() && isOwner(existing().createdByUid) && existing().status == 'DRAFT')
       );
+    }
+
+    match /managerAssignedTargets/{targetId} {
+      allow get: if isValidId(targetId) && (
+        isManagerOrDelegate() ||
+        isAssignedTargetOwner(existing())
+      );
+      allow list: if isSignedIn() && (
+        existing().adminEmail == request.auth.token.email ||
+        (isAdmin() && existing().adminEmail == 'aing.kumah4@gmail.com') ||
+        (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com') ||
+        isAssignedTargetOwner(existing())
+      );
+      allow create, update: if isValidId(targetId)
+        && isManagerOrDelegate()
+        && isValidManagerAssignedTarget(incoming())
+        && incoming().id == targetId;
+      allow delete: if isValidId(targetId) && isManagerOrDelegate();
     }
 
     match /staffMissions/{missionId} {
@@ -540,7 +820,7 @@ service cloud.firestore {
         && (
           isManagerOrDelegate() ||
           (
-            isApprovedMember()
+            isWriteCapableMember()
             && incoming().missions.size() == existing().missions.size()
             && incoming().diff(existing()).affectedKeys().hasOnly(['missions', 'updatedByUid', 'updatedAt'])
           )

@@ -1,19 +1,26 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Award,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Circle,
   Crown,
   Flame,
   Lock,
   Maximize2,
+  RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Star,
   Target,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   Users,
   Wallet,
   X,
@@ -29,38 +36,52 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { REKAP_COL_MAP } from '../constants/loanMargins';
 import { getStaffMissionDocId } from '../services/branchSync';
 import type {
   ExcelSheetsMap,
+  GenericSheetRow,
+  LainLainRangeConfig,
   ProgresChartMetric,
   ProgresPeriod,
   RekapRow,
+  RekapSheetConfig,
   StaffMissionBoard,
   UserProfile,
 } from '../types/branch';
 import { formatNumberID, formatRupiah, parseNumericValue } from '../utils/formatters';
 import {
-  getAccessibleRekapRows,
-  getRekapCell,
-  getStaffAccessFilter,
-  isManagerOrAdminProfile,
+  createGlobalStaffSessionFilter,
+  DEFAULT_REKAP_SHEET_CONFIG,
+  excelColLetterToIndex,
+  extractRekapSheetData,
+  getRekapCellByCol,
+  getSheetRowsCaseInsensitive,
   isSummaryRow,
-  matchesStaffFilter,
-  normalizeRekapSheetRows,
+  sanitizeRekapSheetConfig,
 } from '../utils/excelParser';
+import { LainLainDynamicSection } from './LainLainDynamicSection';
 import { TahunanOpsBulananSection } from './TahunanOpsBulananSection';
 
 interface ProgresViewProps {
   sheets: ExcelSheetsMap;
   profile: UserProfile;
   isManagerOrAdmin?: boolean;
+  readOnly?: boolean;
   fullscreen?: boolean;
   onSetFullscreen?: (open: boolean) => void;
   staffMissions?: Record<string, StaffMissionBoard>;
   onAddStaffMission?: (staffName: string, text: string) => void | Promise<void>;
   onDeleteStaffMission?: (staffName: string, missionId: string) => void | Promise<void>;
   onToggleStaffMission?: (staffName: string, missionId: string) => void | Promise<void>;
+  lainLainRange?: LainLainRangeConfig;
+  onApplyLainLainRange?: (nextRange: LainLainRangeConfig) => void | Promise<void>;
+  onResetLainLainRange?: () => void | Promise<void>;
+  bulananConfig?: RekapSheetConfig;
+  onApplyBulananConfig?: (nextCfg: RekapSheetConfig) => void | Promise<void>;
+  onResetBulananConfig?: () => void | Promise<void>;
+  tahunanConfig?: RekapSheetConfig;
+  onApplyTahunanConfig?: (nextCfg: RekapSheetConfig) => void | Promise<void>;
+  onResetTahunanConfig?: () => void | Promise<void>;
 }
 
 interface TahunanStaffData {
@@ -83,25 +104,100 @@ interface TahunanStaffData {
   totalSimpanan: number;
 }
 
-const TAHUNAN_COL = {
-  nama: 26, // AA
-  center: 27, // AB
-  group: 28, // AC
-  jumlahMember: 29, // AD
-  anggotaTidakBayar: 37, // AL
-  disburse: 40, // AO
-  os: 41, // AP
-  parAmount: 42, // AQ
-  seharusnya: 44, // AS
-  riilDibayar: 45, // AT
-  simpananWajib: 46, // AU
-  simpananSukarela: 47, // AV
-  simpananHariRaya: 52, // BA
-  saver: 57, // BF
+// Pemetaan kolom sheet SPL (rentang kolom A=0 sampai AG=32, Baris 1 Header, Baris 2+ Data Staf)
+const SPL_MAX_COL_COUNT = 33; // A (0) .. AG (32)
+
+const SPL_TAHUNAN_COL = {
+  nama: 0, // A - Dusun Name (Nama Staf Lapang)
+  center: 1, // B - Jumlah Center
+  group: 2, // C - Jumlah Group
+  jumlahMember: 3, // D - Jumlah Member
+  anggotaTidakBayar: 11, // L - Anggota Tidak Bayar
+  disburse: 14, // O - Disburse
+  os: 15, // P - Outstanding
+  parAmount: 16, // Q - Outstanding Bermasalah
+  parPct: 17, // R - PAR %
+  seharusnya: 18, // S - Seharusnya
+  riilDibayar: 19, // T - Riil di Bayar
+  simpananStart: 20, // U - Awal rentang Simpanan (U..AA)
+  simpananWajib: 20, // U - Simpanan Wajib
+  simpananSukarela: 21, // V - Simpanan Sukarela
+  simpananHariRaya: 26, // AA - Simpanan Hari Raya
+  simpananEnd: 26, // AA - Akhir rentang Simpanan (U..AA)
+  saver: 31, // AF - Saver
 } as const;
 
-function isTahunanNonStaffName(val: unknown): boolean {
+function normalizeSplHeaderText(val: unknown): string {
+  return String(val ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+function getSplTahunanCell(
+  row: GenericSheetRow,
+  colIndex: number,
+  fallbackHeaders: string[] = []
+): unknown {
+  if (Array.isArray(row._cols) && colIndex < SPL_MAX_COL_COUNT) {
+    const val = row._cols[colIndex];
+    if (val !== undefined && val !== null && val !== '') {
+      return val;
+    }
+    if (colIndex < row._cols.length) {
+      return val ?? '';
+    }
+  }
+
+  if (fallbackHeaders.length > 0) {
+    const normalizedFallbacks = fallbackHeaders.map((h) =>
+      normalizeSplHeaderText(h)
+    );
+    for (const [k, v] of Object.entries(row)) {
+      if (k.startsWith('_')) continue;
+      if (normalizedFallbacks.includes(normalizeSplHeaderText(k))) {
+        return v;
+      }
+    }
+  }
+  return '';
+}
+
+function parseSplParPct(rawVal: unknown, os: number, parAmount: number): number {
+  const computed = os > 0 ? (parAmount / os) * 100 : 0;
+  if (rawVal === null || rawVal === undefined) return computed;
+
+  const str = String(rawVal).trim();
+  if (!str) return computed;
+
+  const hasPercentSymbol = str.includes('%');
+  let num: number;
+  if (typeof rawVal === 'number') {
+    num = rawVal;
+  } else {
+    const normalizedStr =
+      str.includes(',') && !str.includes('.')
+        ? str.replace(',', '.')
+        : str.replace(/,/g, '');
+    const cleaned = normalizedStr.replace(/[^0-9.-]/g, '');
+    num = parseFloat(cleaned);
+  }
+
+  if (!Number.isFinite(num)) return computed;
+  if (hasPercentSymbol) return num;
+
+  if (os > 0) {
+    return Math.abs(num * 100 - computed) <= Math.abs(num - computed)
+      ? num * 100
+      : num;
+  }
+  return num > 0 && num <= 1 ? num * 100 : num;
+}
+
+function isSplNonStaffName(val: unknown): boolean {
   const s = String(val || '')
+    .replace(/[\r\n]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .toUpperCase();
@@ -109,10 +205,15 @@ function isTahunanNonStaffName(val: unknown): boolean {
   if (
     s === 'NAMA' ||
     s === 'NAMA STAF' ||
+    s === 'NAMA STAF LAPANG' ||
     s === 'NAMA OFFICER' ||
     s === 'OFFICER' ||
     s === 'OFFICER NAME' ||
     s === 'STAF' ||
+    s === 'STAF LAPANG' ||
+    s === 'DUSUN' ||
+    s === 'DUSUN NAME' ||
+    s === 'NAMA DUSUN' ||
     s === 'NO' ||
     s === 'NO.' ||
     s === 'CABANG' ||
@@ -128,29 +229,85 @@ function isTahunanNonStaffName(val: unknown): boolean {
   );
 }
 
+interface RekapSheetConfigDraft {
+  startCol: string;
+  endCol: string;
+  headerRow: string;
+  dataStartRow: string;
+  namaStaf: string;
+  parSelesai: string;
+  osPerubahan: string;
+  osPokokTpk: string;
+  netAnggota: string;
+  totalPoin: string;
+}
+
+function toRekapConfigDraft(cfg: RekapSheetConfig): RekapSheetConfigDraft {
+  return {
+    startCol: cfg.startCol,
+    endCol: cfg.endCol,
+    headerRow: String(cfg.headerRow),
+    dataStartRow: String(cfg.dataStartRow),
+    namaStaf: cfg.namaStaf,
+    parSelesai: cfg.parSelesai,
+    osPerubahan: cfg.osPerubahan,
+    osPokokTpk: cfg.osPokokTpk,
+    netAnggota: cfg.netAnggota,
+    totalPoin: cfg.totalPoin,
+  };
+}
+
+const KEY_COLUMN_FIELDS: ReadonlyArray<{
+  key: keyof Pick<
+    RekapSheetConfig,
+    | 'namaStaf'
+    | 'parSelesai'
+    | 'osPerubahan'
+    | 'osPokokTpk'
+    | 'netAnggota'
+    | 'totalPoin'
+  >;
+  label: string;
+  placeholder: string;
+}> = [
+  { key: 'namaStaf', label: 'Nama Staf', placeholder: 'A' },
+  { key: 'parSelesai', label: 'PAR Selesai', placeholder: 'E' },
+  { key: 'osPerubahan', label: 'OS Perubahan', placeholder: 'F' },
+  { key: 'osPokokTpk', label: 'OS Pokok TPK', placeholder: 'J' },
+  { key: 'netAnggota', label: 'Net Anggota', placeholder: 'L' },
+  { key: 'totalPoin', label: 'Total Poin', placeholder: 'P' },
+];
+
 interface ActiveColumn {
+  key: string;
   index: number;
   label: string;
   isText: boolean;
   isPercent: boolean;
+  isStickyName?: boolean;
+  isOsPerubahan?: boolean;
+  isNetAnggota?: boolean;
+  isPoin?: boolean;
   isFlexible?: boolean;
   widthPx: number;
   thClass: string;
   tdClass: string;
 }
 
-function shouldHideProgresColumn(headerText: string, colIdx: number): boolean {
+function getActiveColRawValue(row: RekapRow, col: ActiveColumn): unknown {
+  const cols = Array.isArray(row._cols) ? row._cols : [];
+  return cols[col.index] !== undefined && cols[col.index] !== null
+    ? cols[col.index]
+    : '';
+}
+
+function shouldSkipAutoHeader(headerText: string): boolean {
   const upper = String(headerText || '')
+    .replace(/[\r\n]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .toUpperCase();
-  if (
-    colIdx === 1 ||
-    colIdx === REKAP_COL_MAP.team ||
-    colIdx === 6 ||
-    colIdx === REKAP_COL_MAP.bagian1 ||
-    colIdx === REKAP_COL_MAP.bagian2
-  ) {
+  if (!upper || /^(KOLOM|COL)[_\s]*\d+$/i.test(upper)) {
     return true;
   }
   return (
@@ -161,52 +318,70 @@ function shouldHideProgresColumn(headerText: string, colIdx: number): boolean {
     upper === 'BAGIAN 1' ||
     upper === 'BAGIAN1' ||
     upper === 'BAGIAN 2' ||
-    upper === 'BAGIAN2' ||
-    upper === 'KOLOM 7' ||
-    upper === 'KOLOM_7'
+    upper === 'BAGIAN2'
   );
 }
 
-function computeProgresColumnMeta(
+function isNumericAutoCell(val: unknown): boolean {
+  if (typeof val === 'number') return Number.isFinite(val);
+  const s = String(val ?? '').trim();
+  if (!s || s === '-' || s === '—') return false;
+  const stripped = s.replace(/%/g, '').replace(/^Rp\.?\s*/i, '').trim();
+  return /^[-+]?[\d.,]+$/.test(stripped);
+}
+
+function computeAutoRekapColumnMeta(
   headerText: string,
   colIdx: number,
-  rowsData: RekapRow[]
-): Omit<ActiveColumn, 'index' | 'label'> {
-  const upper = String(headerText || '').trim().toUpperCase();
-  const longestHeaderWord = String(headerText || '')
-    .trim()
-    .split(/\s+/)
-    .reduce((max, w) => Math.max(max, w.length), 0);
+  rowsData: RekapRow[],
+  keyIndices: {
+    namaStafIdx: number;
+    osPerubahanIdx: number;
+    netAnggotaIdx: number;
+    totalPoinIdx: number;
+  }
+): Omit<ActiveColumn, 'key' | 'index' | 'label'> {
+  const cleanHeader = String(headerText || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const upper = cleanHeader.toUpperCase();
+  const words = cleanHeader.split(/\s+/).filter(Boolean);
+  const longestHeaderWord = words.reduce(
+    (max, w) => Math.max(max, w.length),
+    0
+  );
+  const wrappedHeaderChars = Math.max(
+    longestHeaderWord,
+    Math.ceil(cleanHeader.length / 2)
+  );
+  const headerMinWidth = Math.round(
+    Math.min(wrappedHeaderChars, 18) * 6.8 + 32
+  );
 
-  if (colIdx === 0 || upper.includes('NAMA')) {
+  const isStickyName = colIdx === keyIndices.namaStafIdx;
+  const isOsPerubahan = colIdx === keyIndices.osPerubahanIdx;
+  const isNetAnggota = colIdx === keyIndices.netAnggotaIdx;
+  const isPoin = colIdx === keyIndices.totalPoinIdx;
+
+  if (isStickyName) {
     return {
       isText: true,
       isPercent: false,
+      isStickyName: true,
       isFlexible: true,
-      widthPx: 128,
-      thClass: 'px-2.5 text-left leading-[1.15]',
-      tdClass: 'px-2.5 text-left font-bold text-slate-900 truncate max-w-[180px]',
+      widthPx: Math.max(152, Math.min(200, headerMinWidth)),
+      thClass: 'px-3.5 text-left leading-snug whitespace-normal',
+      tdClass:
+        'px-3.5 text-left font-bold text-slate-900 truncate max-w-[210px]',
     };
   }
 
-  if (colIdx === 1 || upper === 'TEAM' || upper === 'TIM') {
-    let maxTeamLen = 2;
-    rowsData.forEach((r) => {
-      const val = String(Array.isArray(r._cols) ? r._cols[colIdx] || '' : '').trim();
-      if (val.length > maxTeamLen) maxTeamLen = val.length;
-    });
-    const widthPx = Math.max(44, Math.min(64, Math.round(maxTeamLen * 7 + 16)));
-    return {
-      isText: true,
-      isPercent: false,
-      widthPx,
-      thClass: 'px-1.5 text-center leading-[1.15]',
-      tdClass: 'px-1.5 text-center text-slate-500 font-semibold whitespace-nowrap',
-    };
-  }
+  const isPercent =
+    upper.includes('%') || /\b(PERSEN|PERSENTASE)\b/.test(upper);
 
-  if (upper.includes('%')) {
-    let maxPctLen = 5;
+  if (isPercent) {
+    let maxPctLen = 6;
     let sumPct = 0;
     rowsData.forEach((r) => {
       const raw = Array.isArray(r._cols) ? r._cols[colIdx] : '';
@@ -220,31 +395,66 @@ function computeProgresColumnMeta(
     const totalPctLen = `${formatNumberID(sumPct, 2)}%`.length;
     if (totalPctLen > maxPctLen) maxPctLen = totalPctLen;
 
-    const widthPx = Math.max(54, Math.min(78, Math.round(maxPctLen * 6.8 + 14)));
+    const widthPx = Math.max(
+      96,
+      Math.min(156, Math.max(Math.round(maxPctLen * 7.4 + 28), headerMinWidth))
+    );
     return {
       isText: false,
       isPercent: true,
       widthPx,
-      thClass: 'px-1.5 text-right leading-[1.15]',
-      tdClass: 'px-1.5 text-right font-mono tabular-nums whitespace-nowrap',
+      thClass: 'px-3.5 text-right leading-snug whitespace-normal',
+      tdClass: 'px-3.5 text-right font-mono tabular-nums whitespace-nowrap',
+    };
+  }
+
+  const nonEmptyVals: unknown[] = [];
+  rowsData.forEach((r) => {
+    const raw = Array.isArray(r._cols) ? r._cols[colIdx] : '';
+    if (raw !== '' && raw !== null && raw !== undefined && String(raw).trim() !== '') {
+      nonEmptyVals.push(raw);
+    }
+  });
+
+  const numericCount = nonEmptyVals.filter(isNumericAutoCell).length;
+  const isTextByValues =
+    nonEmptyVals.length > 0
+      ? numericCount / nonEmptyVals.length < 0.5
+      : /\b(NAMA|KETERANGAN|CATATAN|STATUS|KET|AREA|WILAYAH|PRODUK|JENIS|HARI|TANGGAL|TGL)\b/.test(
+          upper
+        );
+
+  if (isTextByValues && !isOsPerubahan && !isNetAnggota && !isPoin) {
+    let maxTextLen = cleanHeader.length;
+    nonEmptyVals.forEach((v) => {
+      const len = String(v).trim().length;
+      if (len > maxTextLen) maxTextLen = len;
+    });
+    const widthPx = Math.max(
+      124,
+      Math.min(220, Math.max(Math.round(maxTextLen * 6.8 + 30), headerMinWidth))
+    );
+    return {
+      isText: true,
+      isPercent: false,
+      widthPx,
+      thClass: 'px-3.5 text-left leading-snug whitespace-normal',
+      tdClass:
+        'px-3.5 text-left text-slate-700 font-medium truncate max-w-[220px]',
     };
   }
 
   let maxDigits = 1;
   let sumVal = 0;
-  const hasPlusPrefix =
-    colIdx === REKAP_COL_MAP.osPerubahan || colIdx === REKAP_COL_MAP.agt;
+  const hasPlusPrefix = isOsPerubahan || isNetAnggota;
 
-  rowsData.forEach((r) => {
-    const raw = Array.isArray(r._cols) ? r._cols[colIdx] : '';
-    if (raw !== '' && raw !== null && raw !== undefined) {
-      const num = parseNumericValue(raw);
-      if (!Number.isNaN(num)) {
-        sumVal += num;
-        const formattedLen =
-          formatNumberID(num).length + (hasPlusPrefix && num > 0 ? 1 : 0);
-        if (formattedLen > maxDigits) maxDigits = formattedLen;
-      }
+  nonEmptyVals.forEach((raw) => {
+    const num = parseNumericValue(raw);
+    if (!Number.isNaN(num)) {
+      sumVal += num;
+      const formattedLen =
+        formatNumberID(num).length + (hasPlusPrefix && num > 0 ? 1 : 0);
+      if (formattedLen > maxDigits) maxDigits = formattedLen;
     }
   });
 
@@ -252,40 +462,18 @@ function computeProgresColumnMeta(
     formatNumberID(sumVal).length + (hasPlusPrefix && sumVal > 0 ? 1 : 0);
   if (totalLen > maxDigits) maxDigits = totalLen;
 
-  let widthPx: number;
-  if (maxDigits <= 2) {
-    widthPx = Math.max(
-      44,
-      Math.min(
-        60,
-        Math.round(
-          Math.max(maxDigits * 7.5 + 14, Math.min(longestHeaderWord, 8) * 5.6 + 10)
-        )
-      )
-    );
-  } else if (maxDigits <= 4) {
-    widthPx = Math.max(
-      56,
-      Math.min(
-        76,
-        Math.round(
-          Math.max(maxDigits * 7.5 + 16, Math.min(longestHeaderWord, 9) * 5.8 + 12)
-        )
-      )
-    );
-  } else if (maxDigits <= 7) {
-    widthPx = Math.max(76, Math.min(98, Math.round(maxDigits * 7.5 + 18)));
-  } else {
-    widthPx = Math.max(98, Math.min(144, Math.round(maxDigits * 7.4 + 22)));
-  }
+  const valueWidth = Math.round(maxDigits * 7.8 + 30);
+  const widthPx = Math.max(88, Math.min(176, Math.max(valueWidth, headerMinWidth)));
 
-  const padCls = widthPx <= 72 ? 'px-1.5' : 'px-2.5';
   return {
     isText: false,
     isPercent: false,
+    isOsPerubahan,
+    isNetAnggota,
+    isPoin,
     widthPx,
-    thClass: `${padCls} text-right leading-[1.15]`,
-    tdClass: `${padCls} text-right font-mono tabular-nums whitespace-nowrap`,
+    thClass: 'px-3.5 text-right leading-snug whitespace-normal',
+    tdClass: 'px-3.5 text-right font-mono tabular-nums whitespace-nowrap',
   };
 }
 
@@ -315,12 +503,22 @@ export function ProgresView({
   sheets,
   profile,
   isManagerOrAdmin,
+  readOnly = false,
   fullscreen: controlledFullscreen,
   onSetFullscreen,
   staffMissions = {},
   onAddStaffMission,
   onDeleteStaffMission,
   onToggleStaffMission,
+  lainLainRange,
+  onApplyLainLainRange,
+  onResetLainLainRange,
+  bulananConfig,
+  onApplyBulananConfig,
+  onResetBulananConfig,
+  tahunanConfig,
+  onApplyTahunanConfig,
+  onResetTahunanConfig,
 }: ProgresViewProps) {
   const [period, setPeriod] = useState<ProgresPeriod>('BULANAN');
   const [chartMetric, setChartMetric] = useState<ProgresChartMetric>('POIN');
@@ -329,46 +527,241 @@ export function ProgresView({
   const [selectedTahunanStaff, setSelectedTahunanStaff] =
     useState<TahunanStaffData | null>(null);
   const [missionDraft, setMissionDraft] = useState<string>('');
+  const [bulananPanelOpen, setBulananPanelOpen] = useState<boolean>(false);
+  const [tahunanPanelOpen, setTahunanPanelOpen] = useState<boolean>(false);
+
+  const effectiveBulananConfig = useMemo(
+    () => sanitizeRekapSheetConfig(bulananConfig),
+    [bulananConfig]
+  );
+  const effectiveTahunanConfig = useMemo(
+    () => sanitizeRekapSheetConfig(tahunanConfig),
+    [tahunanConfig]
+  );
+  const activePeriodConfig =
+    period === 'BULANAN' ? effectiveBulananConfig : effectiveTahunanConfig;
+  const activePanelOpen =
+    period === 'BULANAN' ? bulananPanelOpen : tahunanPanelOpen;
+
+  const [draftBulanan, setDraftBulanan] = useState<RekapSheetConfigDraft>(() =>
+    toRekapConfigDraft(effectiveBulananConfig)
+  );
+  const [draftTahunan, setDraftTahunan] = useState<RekapSheetConfigDraft>(() =>
+    toRekapConfigDraft(effectiveTahunanConfig)
+  );
+
+  useEffect(() => {
+    setDraftBulanan(toRekapConfigDraft(effectiveBulananConfig));
+  }, [effectiveBulananConfig]);
+
+  useEffect(() => {
+    setDraftTahunan(toRekapConfigDraft(effectiveTahunanConfig));
+  }, [effectiveTahunanConfig]);
+
+  const activeDraft = period === 'BULANAN' ? draftBulanan : draftTahunan;
+
+  const handleToggleActivePanel = () => {
+    if (period === 'BULANAN') {
+      setBulananPanelOpen((prev) => !prev);
+    } else {
+      setTahunanPanelOpen((prev) => !prev);
+    }
+  };
+
+  const handleDraftColChange = (
+    field: Exclude<keyof RekapSheetConfigDraft, 'headerRow' | 'dataStartRow'>,
+    raw: string
+  ) => {
+    const clean = raw
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '')
+      .slice(0, 3);
+    if (period === 'BULANAN') {
+      setDraftBulanan((prev) => ({ ...prev, [field]: clean }));
+    } else {
+      setDraftTahunan((prev) => ({ ...prev, [field]: clean }));
+    }
+  };
+
+  const handleDraftRowChange = (
+    field: 'headerRow' | 'dataStartRow',
+    raw: string
+  ) => {
+    const clean = raw.replace(/[^0-9]/g, '').slice(0, 4);
+    if (period === 'BULANAN') {
+      setDraftBulanan((prev) => ({ ...prev, [field]: clean }));
+    } else {
+      setDraftTahunan((prev) => ({ ...prev, [field]: clean }));
+    }
+  };
+
+  const handleApplyPeriodConfig = () => {
+    const sanitized = sanitizeRekapSheetConfig({
+      startCol: activeDraft.startCol,
+      endCol: activeDraft.endCol,
+      headerRow: Number(activeDraft.headerRow) || 1,
+      dataStartRow: Number(activeDraft.dataStartRow) || 2,
+      namaStaf: activeDraft.namaStaf,
+      parSelesai: activeDraft.parSelesai,
+      osPerubahan: activeDraft.osPerubahan,
+      osPokokTpk: activeDraft.osPokokTpk,
+      netAnggota: activeDraft.netAnggota,
+      totalPoin: activeDraft.totalPoin,
+    });
+    if (period === 'BULANAN') {
+      setDraftBulanan(toRekapConfigDraft(sanitized));
+      void onApplyBulananConfig?.(sanitized);
+    } else {
+      setDraftTahunan(toRekapConfigDraft(sanitized));
+      void onApplyTahunanConfig?.(sanitized);
+    }
+  };
+
+  const handleResetPeriodConfig = () => {
+    const resetCfg = { ...DEFAULT_REKAP_SHEET_CONFIG };
+    if (period === 'BULANAN') {
+      setDraftBulanan(toRekapConfigDraft(resetCfg));
+      if (onResetBulananConfig) {
+        void onResetBulananConfig();
+      } else {
+        void onApplyBulananConfig?.(resetCfg);
+      }
+    } else {
+      setDraftTahunan(toRekapConfigDraft(resetCfg));
+      if (onResetTahunanConfig) {
+        void onResetTahunanConfig();
+      } else {
+        void onApplyTahunanConfig?.(resetCfg);
+      }
+    }
+  };
+
+  const sessionFilter = useMemo(
+    () => createGlobalStaffSessionFilter(profile),
+    [profile]
+  );
 
   const isManagerRole =
-    isManagerOrAdmin ?? isManagerOrAdminProfile(profile);
+    !readOnly &&
+    !sessionFilter.isReadOnlyGuest &&
+    sessionFilter.canEditBranchConfig &&
+    (isManagerOrAdmin ?? true);
 
   const tahunanData = useMemo(() => {
-    const rawRows = sheets.TAHUNAN || [];
+    const rawRows = getSheetRowsCaseInsensitive(sheets, 'SPL');
     const staffList: TahunanStaffData[] = [];
 
     rawRows.forEach((r, idx) => {
-      const cols = Array.isArray(r._cols) ? r._cols : [];
-      const rawAA = String(cols[TAHUNAN_COL.nama] ?? '')
+      const rawNama = String(
+        getSplTahunanCell(r, SPL_TAHUNAN_COL.nama, [
+          'DUSUN NAME',
+          'NAMA STAF',
+          'NAMA STAF LAPANG',
+        ]) ?? ''
+      )
+        .replace(/[\r\n]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
 
-      if (!rawAA || isTahunanNonStaffName(rawAA)) return;
+      if (!rawNama || isSplNonStaffName(rawNama)) return;
 
-      const rawOsCell = String(cols[TAHUNAN_COL.os] ?? '').trim();
+      const rawOsVal = getSplTahunanCell(r, SPL_TAHUNAN_COL.os, [
+        'OUTSTANDING',
+        'OS',
+      ]);
+      const rawOsCell = String(rawOsVal ?? '').trim();
       if (rawOsCell && /[A-Za-z]{2,}/.test(rawOsCell) && !/^Rp/i.test(rawOsCell)) {
         return;
       }
 
-      const os = parseNumericValue(cols[TAHUNAN_COL.os]);
-      const parAmount = parseNumericValue(cols[TAHUNAN_COL.parAmount]);
-      const disburse = parseNumericValue(cols[TAHUNAN_COL.disburse]);
-      const seharusnya = parseNumericValue(cols[TAHUNAN_COL.seharusnya]);
-      const riilDibayar = parseNumericValue(cols[TAHUNAN_COL.riilDibayar]);
-      const simpananWajib = parseNumericValue(cols[TAHUNAN_COL.simpananWajib]);
-      const simpananSukarela = parseNumericValue(cols[TAHUNAN_COL.simpananSukarela]);
-      const simpananHariRaya = parseNumericValue(cols[TAHUNAN_COL.simpananHariRaya]);
-      const saver = parseNumericValue(cols[TAHUNAN_COL.saver]);
-      const totalSimpanan = simpananWajib + simpananSukarela + simpananHariRaya;
-      const parPct = os > 0 ? (parAmount / os) * 100 : 0;
+      const rawDisburseVal = getSplTahunanCell(r, SPL_TAHUNAN_COL.disburse, [
+        'DISBURSE',
+        'PENCAIRAN',
+      ]);
+      const rawDisburseCell = String(rawDisburseVal ?? '').trim();
+      if (
+        rawDisburseCell &&
+        /[A-Za-z]{2,}/.test(rawDisburseCell) &&
+        !/^Rp/i.test(rawDisburseCell)
+      ) {
+        return;
+      }
+
+      const os = parseNumericValue(rawOsVal);
+      const parAmount = parseNumericValue(
+        getSplTahunanCell(r, SPL_TAHUNAN_COL.parAmount, [
+          'OUTSTANDING BERMASALAH',
+          'OS BERMASALAH',
+          'OS PAR',
+        ])
+      );
+      const rawParPctVal = getSplTahunanCell(r, SPL_TAHUNAN_COL.parPct, [
+        'PAR %',
+        'PAR%',
+        '% PAR',
+        'PAR',
+      ]);
+      const parPct = parseSplParPct(rawParPctVal, os, parAmount);
+      const disburse = parseNumericValue(rawDisburseVal);
+      const seharusnya = parseNumericValue(
+        getSplTahunanCell(r, SPL_TAHUNAN_COL.seharusnya, ['SEHARUSNYA'])
+      );
+      const riilDibayar = parseNumericValue(
+        getSplTahunanCell(r, SPL_TAHUNAN_COL.riilDibayar, [
+          'RIIL DI BAYAR',
+          'RIIL DIBAYAR',
+        ])
+      );
+      const simpananWajib = parseNumericValue(
+        getSplTahunanCell(r, SPL_TAHUNAN_COL.simpananWajib, ['SIMPANAN WAJIB'])
+      );
+      const simpananSukarela = parseNumericValue(
+        getSplTahunanCell(r, SPL_TAHUNAN_COL.simpananSukarela, [
+          'SIMPANAN SUKARELA',
+        ])
+      );
+      const simpananHariRaya = parseNumericValue(
+        getSplTahunanCell(r, SPL_TAHUNAN_COL.simpananHariRaya, [
+          'SIMPANAN HARI RAYA',
+        ])
+      );
+      const saver = parseNumericValue(
+        getSplTahunanCell(r, SPL_TAHUNAN_COL.saver, ['SAVER'])
+      );
+
+      // Total Simpanan: penjumlahan seluruh kolom simpanan (Kolom U sampai AA)
+      let totalSimpanan = 0;
+      for (
+        let c = SPL_TAHUNAN_COL.simpananStart;
+        c <= SPL_TAHUNAN_COL.simpananEnd;
+        c++
+      ) {
+        totalSimpanan += parseNumericValue(getSplTahunanCell(r, c));
+      }
 
       staffList.push({
-        key: `${idx}_${rawAA}`,
-        name: rawAA,
-        center: String(cols[TAHUNAN_COL.center] ?? '').trim() || '-',
-        group: String(cols[TAHUNAN_COL.group] ?? '').trim() || '-',
-        jumlahMember: parseNumericValue(cols[TAHUNAN_COL.jumlahMember]),
-        anggotaTidakBayar: parseNumericValue(cols[TAHUNAN_COL.anggotaTidakBayar]),
+        key: `${idx}_${rawNama}`,
+        name: rawNama,
+        center:
+          String(
+            getSplTahunanCell(r, SPL_TAHUNAN_COL.center, ['JUMLAH CENTER']) ?? ''
+          ).trim() || '-',
+        group:
+          String(
+            getSplTahunanCell(r, SPL_TAHUNAN_COL.group, [
+              'JUMLAH GROUP',
+              'GROUP',
+            ]) ?? ''
+          ).trim() || '-',
+        jumlahMember: parseNumericValue(
+          getSplTahunanCell(r, SPL_TAHUNAN_COL.jumlahMember, ['JUMLAH MEMBER'])
+        ),
+        anggotaTidakBayar: parseNumericValue(
+          getSplTahunanCell(r, SPL_TAHUNAN_COL.anggotaTidakBayar, [
+            'ANGGOTA TIDAK BAYAR',
+            'TIDAK BAYAR',
+          ])
+        ),
         disburse,
         os,
         parAmount,
@@ -389,7 +782,12 @@ export function ProgresView({
     const totalPAR = staffList.reduce((sum, s) => sum + s.parAmount, 0);
     const totalDisburse = staffList.reduce((sum, s) => sum + s.disburse, 0);
     const totalSimpanan = staffList.reduce((sum, s) => sum + s.totalSimpanan, 0);
-    const parCabangPct = totalOS > 0 ? (totalPAR / totalOS) * 100 : 0;
+    const parCabangPct =
+      staffList.length === 1
+        ? staffList[0].parPct
+        : totalOS > 0
+        ? (totalPAR / totalOS) * 100
+        : 0;
     const maxOS = staffList.reduce((m, s) => Math.max(m, s.os), 0);
 
     return {
@@ -401,7 +799,7 @@ export function ProgresView({
       parCabangPct,
       maxOS,
     };
-  }, [sheets.TAHUNAN]);
+  }, [sheets]);
 
   const fullscreen =
     controlledFullscreen !== undefined ? controlledFullscreen : localFullscreen;
@@ -416,35 +814,109 @@ export function ProgresView({
   const tableScrollRef = useRef<HTMLDivElement>(null);
   const fsScrollRef = useRef<HTMLDivElement>(null);
 
-  const staffFilterName = useMemo(() => getStaffAccessFilter(profile), [profile]);
-  const isStaffMode = Boolean(staffFilterName);
+  const staffFilterName = sessionFilter.displayName;
+  const isStaffMode = sessionFilter.isStaffRestricted;
 
-  const scopedRows = useMemo(
-    () => getAccessibleRekapRows(sheets, period, profile),
-    [sheets, period, profile]
-  );
+  const getPeriodRowStaffName = (
+    r: RekapRow,
+    targetPeriod: ProgresPeriod
+  ): string => {
+    const cfg =
+      targetPeriod === 'BULANAN'
+        ? effectiveBulananConfig
+        : effectiveTahunanConfig;
+    return String(
+      getRekapCellByCol(
+        r,
+        cfg.namaStaf,
+        DEFAULT_REKAP_SHEET_CONFIG.namaStaf
+      ) ?? ''
+    ).trim();
+  };
 
-  const allBranchRows = useMemo(() => {
-    const rawRows = sheets[period] || [];
-    const normalized = normalizeRekapSheetRows(rawRows, period);
-    return normalized.filter((r) => {
-      const nama =
-        Array.isArray(r._cols) && r._cols.length > 0
-          ? String(r._cols[REKAP_COL_MAP.namaStaf] ?? '').trim()
-          : String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '').trim();
-      return !isSummaryRow(nama);
+  const getPeriodMetricCell = (
+    r: RekapRow,
+    metric:
+      | 'namaStaf'
+      | 'totalPoinStaf'
+      | 'osPerubahan'
+      | 'agt'
+      | 'osPokokTpk'
+      | 'parSelesai'
+  ): unknown => {
+    const cfg = activePeriodConfig;
+    switch (metric) {
+      case 'namaStaf':
+        return getRekapCellByCol(
+          r,
+          cfg.namaStaf,
+          DEFAULT_REKAP_SHEET_CONFIG.namaStaf
+        );
+      case 'totalPoinStaf':
+        return getRekapCellByCol(
+          r,
+          cfg.totalPoin,
+          DEFAULT_REKAP_SHEET_CONFIG.totalPoin
+        );
+      case 'osPerubahan':
+        return getRekapCellByCol(
+          r,
+          cfg.osPerubahan,
+          DEFAULT_REKAP_SHEET_CONFIG.osPerubahan
+        );
+      case 'agt':
+        return getRekapCellByCol(
+          r,
+          cfg.netAnggota,
+          DEFAULT_REKAP_SHEET_CONFIG.netAnggota
+        );
+      case 'osPokokTpk':
+        return getRekapCellByCol(
+          r,
+          cfg.osPokokTpk,
+          DEFAULT_REKAP_SHEET_CONFIG.osPokokTpk
+        );
+      case 'parSelesai':
+        return getRekapCellByCol(
+          r,
+          cfg.parSelesai,
+          DEFAULT_REKAP_SHEET_CONFIG.parSelesai
+        );
+    }
+  };
+
+  const extractedPeriodSheet = useMemo(() => {
+    const rawRows = getSheetRowsCaseInsensitive(sheets, period);
+    return extractRekapSheetData(rawRows, period, activePeriodConfig);
+  }, [sheets, period, activePeriodConfig]);
+
+  const allBranchRows = extractedPeriodSheet.dataRows;
+
+  const scopedRows = useMemo(() => {
+    if (sessionFilter.isFullBranchAccess) {
+      return allBranchRows;
+    }
+    return allBranchRows.filter((r) => {
+      const nama = String(
+        getRekapCellByCol(
+          r,
+          activePeriodConfig.namaStaf,
+          DEFAULT_REKAP_SHEET_CONFIG.namaStaf
+        ) ?? ''
+      ).trim();
+      return sessionFilter.matches(nama);
     });
-  }, [sheets, period]);
+  }, [allBranchRows, sessionFilter, activePeriodConfig]);
 
   const baseRekapRows = isStaffMode ? scopedRows : allBranchRows;
 
   const tableFiltered = useMemo(() => {
     const q = searchQuery.toLowerCase();
     return baseRekapRows.filter((r) => {
-      const nama = String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '').toLowerCase();
+      const nama = getPeriodRowStaffName(r, period).toLowerCase();
       return nama.includes(q);
     });
-  }, [baseRekapRows, searchQuery]);
+  }, [baseRekapRows, searchQuery, period, activePeriodConfig]);
 
   const tahunanSummary = useMemo(() => {
     if (!isStaffMode) {
@@ -457,13 +929,18 @@ export function ProgresView({
       };
     }
     const ownList = tahunanData.staffList.filter((s) =>
-      matchesStaffFilter(s.name, staffFilterName)
+      sessionFilter.matches(s.name)
     );
     const totalOS = ownList.reduce((sum, s) => sum + s.os, 0);
     const totalPAR = ownList.reduce((sum, s) => sum + s.parAmount, 0);
     const totalDisburse = ownList.reduce((sum, s) => sum + s.disburse, 0);
     const totalSimpanan = ownList.reduce((sum, s) => sum + s.totalSimpanan, 0);
-    const parCabangPct = totalOS > 0 ? (totalPAR / totalOS) * 100 : 0;
+    const parCabangPct =
+      ownList.length === 1
+        ? ownList[0].parPct
+        : totalOS > 0
+        ? (totalPAR / totalOS) * 100
+        : 0;
     return {
       totalOS,
       totalPAR,
@@ -471,120 +948,138 @@ export function ProgresView({
       totalSimpanan,
       parCabangPct,
     };
-  }, [isStaffMode, staffFilterName, tahunanData]);
+  }, [isStaffMode, sessionFilter, tahunanData]);
 
   const bulananNameSet = useMemo(() => {
-    const rawBulanan = sheets['BULANAN'] || [];
-    const normalizedBulanan = normalizeRekapSheetRows(rawBulanan, 'BULANAN');
+    const rawBulanan = getSheetRowsCaseInsensitive(sheets, 'BULANAN');
+    const { dataRows } = extractRekapSheetData(
+      rawBulanan,
+      'BULANAN',
+      effectiveBulananConfig
+    );
     return new Set(
-      normalizedBulanan
-        .filter((r) => {
-          const nama = String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '').trim();
-          return !isSummaryRow(nama);
-        })
+      dataRows
         .map((r) =>
-          String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '')
+          String(
+            getRekapCellByCol(
+              r,
+              effectiveBulananConfig.namaStaf,
+              DEFAULT_REKAP_SHEET_CONFIG.namaStaf
+            ) ?? ''
+          )
+            .replace(/\s+/g, ' ')
             .trim()
             .toUpperCase()
         )
-        .filter(Boolean)
+        .filter((nama) => Boolean(nama) && !isSummaryRow(nama))
     );
-  }, [sheets]);
+  }, [sheets, effectiveBulananConfig]);
 
   const chartRows = useMemo(() => {
-    if (period === 'TAHUNAN') {
-      return tableFiltered.filter((r) => {
-        const namaUpper = String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '')
+    if (isStaffMode) {
+      return tableFiltered;
+    }
+    if (period === 'TAHUNAN' && bulananNameSet.size > 0) {
+      const matched = tableFiltered.filter((r) => {
+        const namaUpper = getPeriodRowStaffName(r, 'TAHUNAN')
+          .replace(/\s+/g, ' ')
           .trim()
           .toUpperCase();
         return bulananNameSet.has(namaUpper);
       });
+      return matched.length > 0 ? matched : tableFiltered;
     }
     return tableFiltered;
-  }, [tableFiltered, period, bulananNameSet]);
+  }, [tableFiltered, period, bulananNameSet, isStaffMode, effectiveTahunanConfig]);
 
   const summaryRows = isStaffMode ? scopedRows : tableFiltered;
 
   const sumPoin = useMemo(
     () =>
       summaryRows.reduce(
-        (s, r) => s + parseNumericValue(getRekapCell(r, REKAP_COL_MAP.totalPoinStaf)),
+        (s, r) => s + parseNumericValue(getPeriodMetricCell(r, 'totalPoinStaf')),
         0
       ),
-    [summaryRows]
+    [summaryRows, activePeriodConfig]
   );
   const sumOsPerubahan = useMemo(
     () =>
       summaryRows.reduce(
-        (s, r) => s + parseNumericValue(getRekapCell(r, REKAP_COL_MAP.osPerubahan)),
+        (s, r) => s + parseNumericValue(getPeriodMetricCell(r, 'osPerubahan')),
         0
       ),
-    [summaryRows]
+    [summaryRows, activePeriodConfig]
   );
   const sumAgt = useMemo(
     () =>
       summaryRows.reduce(
-        (s, r) => s + parseNumericValue(getRekapCell(r, REKAP_COL_MAP.agt)),
+        (s, r) => s + parseNumericValue(getPeriodMetricCell(r, 'agt')),
         0
       ),
-    [summaryRows]
+    [summaryRows, activePeriodConfig]
   );
   const sumOsTpk = useMemo(
     () =>
       summaryRows.reduce(
-        (s, r) => s + parseNumericValue(getRekapCell(r, REKAP_COL_MAP.osPokokTpk)),
+        (s, r) => s + parseNumericValue(getPeriodMetricCell(r, 'osPokokTpk')),
         0
       ),
-    [summaryRows]
+    [summaryRows, activePeriodConfig]
   );
 
   const activeCols = useMemo<ActiveColumn[]>(() => {
-    if (tableFiltered.length === 0) return [];
-    const sampleCols = Array.isArray(tableFiltered[0]._cols)
-      ? tableFiltered[0]._cols
-      : [];
-    const rawColHeaders = Array.isArray(tableFiltered[0]._colHeaders)
-      ? tableFiltered[0]._colHeaders
-      : [];
-    const rawMaxCols = Math.max(sampleCols.length, rawColHeaders.length, 19);
-    const maxCols = period === 'TAHUNAN' ? Math.min(rawMaxCols, 25) : rawMaxCols;
+    const { headerCells } = extractedPeriodSheet;
+    if (headerCells.length === 0 && tableFiltered.length === 0) return [];
+
+    const startIdx = Math.max(
+      0,
+      excelColLetterToIndex(activePeriodConfig.startCol)
+    );
+    const endIdx = Math.max(
+      startIdx,
+      excelColLetterToIndex(activePeriodConfig.endCol)
+    );
+    const keyIndices = {
+      namaStafIdx: Math.max(
+        0,
+        excelColLetterToIndex(activePeriodConfig.namaStaf)
+      ),
+      osPerubahanIdx: excelColLetterToIndex(activePeriodConfig.osPerubahan),
+      netAnggotaIdx: excelColLetterToIndex(activePeriodConfig.netAnggota),
+      totalPoinIdx: excelColLetterToIndex(activePeriodConfig.totalPoin),
+    };
 
     const cols: ActiveColumn[] = [];
-    for (let c = 0; c < maxCols; c++) {
-      const hRaw = rawColHeaders[c] ? String(rawColHeaders[c]).trim() : '';
-      if (shouldHideProgresColumn(hRaw, c)) continue;
+    for (let c = startIdx; c <= endIdx; c++) {
+      const hRaw = headerCells[c] ? String(headerCells[c]).trim() : '';
+      if (shouldSkipAutoHeader(hRaw)) continue;
 
-      const hasNamedHeader = hRaw !== '' && !hRaw.startsWith('KOLOM_');
-      const hasAnyData = tableFiltered.some((r) => {
-        const v = Array.isArray(r._cols) ? r._cols[c] : '';
-        return v !== undefined && v !== null && String(v).trim() !== '';
+      cols.push({
+        key: `${period.toLowerCase()}_col_${c}`,
+        index: c,
+        label: hRaw,
+        ...computeAutoRekapColumnMeta(hRaw, c, tableFiltered, keyIndices),
       });
-
-      if (hasNamedHeader || hasAnyData) {
-        const label = hasNamedHeader ? hRaw : `KOLOM ${c + 1}`;
-        if (shouldHideProgresColumn(label, c)) continue;
-        cols.push({
-          index: c,
-          label,
-          ...computeProgresColumnMeta(label, c, tableFiltered),
-        });
-      }
     }
     return cols;
-  }, [tableFiltered, period]);
+  }, [extractedPeriodSheet, tableFiltered, period, activePeriodConfig]);
+
+  const hasStickyNameCol = useMemo(
+    () => activeCols.some((c) => c.isStickyName),
+    [activeCols]
+  );
 
   const columnTotals = useMemo(() => {
-    const totals: Record<number, number> = {};
+    const totals: Record<string, number> = {};
     activeCols.forEach((col) => {
-      totals[col.index] = 0;
+      totals[col.key] = 0;
     });
     tableFiltered.forEach((r) => {
-      const cols = Array.isArray(r._cols) ? r._cols : [];
       activeCols.forEach((col) => {
-        const rawVal = cols[col.index];
+        const rawVal = getActiveColRawValue(r, col);
         if (!col.isText && rawVal !== '' && rawVal !== null && rawVal !== undefined) {
           const numVal = parseNumericValue(rawVal);
-          if (!Number.isNaN(numVal)) totals[col.index] += numVal;
+          if (!Number.isNaN(numVal)) totals[col.key] += numVal;
         }
       });
     });
@@ -592,19 +1087,22 @@ export function ProgresView({
   }, [tableFiltered, activeCols]);
 
   const chartItems = useMemo<ChartDatum[]>(() => {
-    const colMap: Record<ProgresChartMetric, number> = {
-      POIN: REKAP_COL_MAP.totalPoinStaf,
-      AGT: REKAP_COL_MAP.agt,
-      OS_PERUBAHAN: REKAP_COL_MAP.osPerubahan,
-      PAR_KASUS: REKAP_COL_MAP.parSelesai,
-      TPK: REKAP_COL_MAP.osPokokTpk,
+    const metricMap: Record<
+      ProgresChartMetric,
+      'totalPoinStaf' | 'agt' | 'osPerubahan' | 'parSelesai' | 'osPokokTpk'
+    > = {
+      POIN: 'totalPoinStaf',
+      AGT: 'agt',
+      OS_PERUBAHAN: 'osPerubahan',
+      PAR_KASUS: 'parSelesai',
+      TPK: 'osPokokTpk',
     };
-    const actualColIdx = colMap[chartMetric];
+    const activeMetricKey = metricMap[chartMetric];
 
     return chartRows.map((r) => {
-      const nama = String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '-').trim();
+      const nama = String(getPeriodMetricCell(r, 'namaStaf') || '-').trim();
       const shortName = nama.length > 12 ? `${nama.slice(0, 11)}…` : nama;
-      const capaian = parseNumericValue(getRekapCell(r, actualColIdx));
+      const capaian = parseNumericValue(getPeriodMetricCell(r, activeMetricKey));
       const isPositiveStyle =
         chartMetric === 'OS_PERUBAHAN' ? capaian <= 0 : capaian >= 0;
 
@@ -615,7 +1113,7 @@ export function ProgresView({
         isPositiveStyle,
       };
     });
-  }, [chartRows, chartMetric]);
+  }, [chartRows, chartMetric, activePeriodConfig]);
 
   const isCurrencyMetric =
     chartMetric === 'OS_PERUBAHAN' || chartMetric === 'TPK';
@@ -660,30 +1158,26 @@ export function ProgresView({
 
   const renderTableRows = (rowsData: RekapRow[]) => {
     return rowsData.map((r, rowIdx) => {
-      const cols = Array.isArray(r._cols) ? r._cols : [];
+      const rowKeyName = getPeriodRowStaffName(r, period);
       return (
         <tr
-          key={`${rowIdx}_${String(cols[0] || '')}`}
+          key={`${rowIdx}_${rowKeyName}`}
           className="hover:bg-teal-50/40 transition-colors"
         >
           {activeCols.map((col) => {
-            const rawVal =
-              cols[col.index] !== undefined && cols[col.index] !== null
-                ? cols[col.index]
-                : '';
+            const rawVal = getActiveColRawValue(r, col);
             const colStyle = getColWidthStyle(col);
 
             if (col.isText) {
               const textVal = String(rawVal || '-');
-              const stickyCls =
-                col.index === 0
-                  ? 'sticky left-0 z-10 bg-white shadow-[1px_0_0_#e2e8f0]'
-                  : '';
+              const stickyCls = col.isStickyName
+                ? 'sticky left-0 z-10 bg-white shadow-[1px_0_0_#e2e8f0]'
+                : '';
               return (
                 <td
-                  key={col.index}
+                  key={col.key}
                   style={colStyle}
-                  className={`py-2 ${col.tdClass} ${stickyCls}`}
+                  className={`py-2.5 ${col.tdClass} ${stickyCls}`}
                   title={textVal}
                 >
                   {textVal}
@@ -694,9 +1188,9 @@ export function ProgresView({
             if (rawVal === '' || rawVal === null || rawVal === undefined) {
               return (
                 <td
-                  key={col.index}
+                  key={col.key}
                   style={colStyle}
-                  className={`py-2 ${col.tdClass} text-slate-300`}
+                  className={`py-2.5 ${col.tdClass} text-slate-300`}
                 >
                   -
                 </td>
@@ -714,9 +1208,9 @@ export function ProgresView({
                   : 'text-slate-600';
               return (
                 <td
-                  key={col.index}
+                  key={col.key}
                   style={colStyle}
-                  className={`py-2 ${col.tdClass} ${pctColor}`}
+                  className={`py-2.5 ${col.tdClass} ${pctColor}`}
                 >
                   {formatNumberID(numVal, 2)}%
                 </td>
@@ -724,36 +1218,32 @@ export function ProgresView({
             }
 
             let colorCls = 'text-slate-700';
-            if (col.index === REKAP_COL_MAP.osPerubahan) {
+            if (col.isOsPerubahan) {
               colorCls =
                 numVal > 0
                   ? 'text-rose-600 font-extrabold'
                   : numVal < 0
                   ? 'text-teal-700 font-bold'
                   : 'text-slate-600';
-            } else if (col.index === REKAP_COL_MAP.agt) {
+            } else if (col.isNetAnggota) {
               colorCls =
                 numVal > 0
                   ? 'text-teal-700 font-extrabold'
                   : numVal < 0
                   ? 'text-rose-600 font-bold'
                   : 'text-slate-600';
-            } else if (col.index === REKAP_COL_MAP.totalPoinStaf) {
+            } else if (col.isPoin) {
               colorCls = 'text-[#0f5c63] font-extrabold';
             }
 
             const prefixPlus =
-              (col.index === REKAP_COL_MAP.osPerubahan ||
-                col.index === REKAP_COL_MAP.agt) &&
-              numVal > 0
-                ? '+'
-                : '';
+              (col.isOsPerubahan || col.isNetAnggota) && numVal > 0 ? '+' : '';
 
             return (
               <td
-                key={col.index}
+                key={col.key}
                 style={colStyle}
-                className={`py-2 ${col.tdClass} ${colorCls}`}
+                className={`py-2.5 ${col.tdClass} ${colorCls}`}
               >
                 {prefixPlus}
                 {formatNumberID(numVal)}
@@ -804,42 +1294,117 @@ export function ProgresView({
 
       {/* 1. 4 Kartu Ringkasan Evaluasi (Total Poin, OS Perubahan, Net Anggota, OS Pokok TPK) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white p-4 rounded-2xl border border-slate-200/80">
-          <div className="text-xs text-slate-500">Total Poin</div>
-          <div className="text-xl font-extrabold font-mono tabular-nums text-[#0f5c63] mt-1">
-            {formatNumberID(sumPoin)}
+        {/* Total Poin */}
+        <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-teal-600 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
+              Total Poin
+            </span>
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-teal-50 text-teal-600 flex items-center justify-center shrink-0">
+              <Award className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+            </div>
+          </div>
+          <div>
+            <div className="text-lg sm:text-2xl font-extrabold font-mono tabular-nums text-teal-700 leading-tight break-words">
+              {formatNumberID(sumPoin)}
+            </div>
+            <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
+              Akumulasi poin kinerja
+            </div>
           </div>
         </div>
-        <div className="bg-white p-4 rounded-2xl border border-slate-200/80">
-          <div className="text-xs text-slate-500">OS Perubahan</div>
-          <div
-            className={`text-lg font-extrabold font-mono tabular-nums mt-1 ${
-              sumOsPerubahan > 0 ? 'text-rose-600' : 'text-teal-700'
-            }`}
-          >
-            {sumOsPerubahan > 0 ? '+' : ''}
-            {formatRupiah(sumOsPerubahan)}
+
+        {/* OS Perubahan (Dinamis: Minus/Nol = Emerald + TrendingDown, Positif = Rose + TrendingUp) */}
+        <div
+          className={`bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2 ${
+            sumOsPerubahan > 0 ? 'border-l-rose-500' : 'border-l-emerald-500'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
+              OS Perubahan
+            </span>
+            <div
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                sumOsPerubahan > 0
+                  ? 'bg-rose-50 text-rose-600'
+                  : 'bg-emerald-50 text-emerald-600'
+              }`}
+            >
+              {sumOsPerubahan > 0 ? (
+                <TrendingUp className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              ) : (
+                <TrendingDown className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+              )}
+            </div>
+          </div>
+          <div>
+            <div
+              className={`text-sm sm:text-lg lg:text-xl font-extrabold font-mono tabular-nums leading-tight break-words ${
+                sumOsPerubahan > 0 ? 'text-rose-600' : 'text-emerald-600'
+              }`}
+            >
+              {sumOsPerubahan > 0 ? '+' : ''}
+              {formatRupiah(sumOsPerubahan)}
+            </div>
+            <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
+              {sumOsPerubahan > 0 ? 'PAR naik' : 'PAR turun (positif)'}
+            </div>
           </div>
         </div>
-        <div className="bg-white p-4 rounded-2xl border border-slate-200/80">
-          <div className="text-xs text-slate-500">Net Anggota</div>
-          <div
-            className={`text-xl font-extrabold font-mono tabular-nums mt-1 ${
-              sumAgt > 0
-                ? 'text-teal-700'
-                : sumAgt < 0
-                ? 'text-rose-600'
-                : 'text-slate-900'
-            }`}
-          >
-            {sumAgt > 0 ? '+' : ''}
-            {formatNumberID(sumAgt)} Agt
+
+        {/* Net Anggota (Dinamis: Minus = Rose, Positif/Nol = Emerald) */}
+        <div
+          className={`bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2 ${
+            sumAgt < 0 ? 'border-l-rose-500' : 'border-l-emerald-500'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
+              Net Anggota
+            </span>
+            <div
+              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                sumAgt < 0
+                  ? 'bg-rose-50 text-rose-600'
+                  : 'bg-emerald-50 text-emerald-600'
+              }`}
+            >
+              <Users className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+            </div>
+          </div>
+          <div>
+            <div
+              className={`text-lg sm:text-2xl font-extrabold font-mono tabular-nums leading-tight break-words ${
+                sumAgt < 0 ? 'text-rose-600' : 'text-emerald-600'
+              }`}
+            >
+              {sumAgt > 0 ? '+' : ''}
+              {formatNumberID(sumAgt)} Agt
+            </div>
+            <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
+              Pertumbuhan bersih
+            </div>
           </div>
         </div>
-        <div className="bg-white p-4 rounded-2xl border border-slate-200/80">
-          <div className="text-xs text-slate-500">OS Pokok TPK</div>
-          <div className="text-lg font-extrabold font-mono tabular-nums text-slate-900 mt-1">
-            {formatRupiah(sumOsTpk)}
+
+        {/* OS Pokok TPK */}
+        <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-sky-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
+              OS Pokok TPK
+            </span>
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+              <Wallet className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+            </div>
+          </div>
+          <div>
+            <div className="text-sm sm:text-lg lg:text-xl font-extrabold font-mono tabular-nums text-slate-900 leading-tight break-words">
+              {formatRupiah(sumOsTpk)}
+            </div>
+            <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
+              Saldo pokok berjalan
+            </div>
           </div>
         </div>
       </div>
@@ -852,7 +1417,7 @@ export function ProgresView({
                 Posisi Akhir Cabang
               </div>
               <p className="text-xs sm:text-sm text-teal-100/90 max-w-md mx-auto">
-                Belum ada data laporan tahunan yang terbaca. Silakan unggah file Excel laporan cabang pada menu Pengaturan.
+                Belum ada data Posisi Akhir Cabang pada rentang kolom A–AG dari sheet SPL. Silakan unggah file Excel laporan cabang pada menu Pengaturan.
               </p>
             </div>
           ) : (
@@ -962,6 +1527,13 @@ export function ProgresView({
                         >
                           {formatNumberID(tahunanSummary.parCabangPct, 2)}%
                         </div>
+                        <div
+                          className={`text-xs font-semibold font-mono tabular-nums mt-1 truncate ${
+                            isParHigh ? 'text-rose-800/85' : 'text-slate-500'
+                          }`}
+                        >
+                          OS PAR: {formatRupiah(tahunanSummary.totalPAR)}
+                        </div>
                       </div>
                     );
                   })()}
@@ -1000,16 +1572,33 @@ export function ProgresView({
                 </div>
 
                 <div className="divide-y divide-slate-100">
-                  {tahunanData.staffList.map((staff, idx) => {
-                    const rank = idx + 1;
+                  {(() => {
+                    const rankedList = tahunanData.staffList.map((staff, idx) => ({
+                      staff,
+                      rank: idx + 1,
+                    }));
+                    const visibleRankedList = isStaffMode
+                      ? rankedList.filter(({ staff }) =>
+                          sessionFilter.matches(staff.name)
+                        )
+                      : rankedList;
+
+                    if (visibleRankedList.length === 0) {
+                      return (
+                        <div className="px-4 py-6 text-center text-xs text-slate-400">
+                          Data untuk staf {staffFilterName || 'Anda'} belum ditemukan pada sheet SPL.
+                        </div>
+                      );
+                    }
+
+                    return visibleRankedList.map(({ staff, rank }) => {
                     const progressPct =
                       tahunanData.maxOS > 0
                         ? Math.max(4, Math.min(100, (staff.os / tahunanData.maxOS) * 100))
                         : 0;
                     const isPenjagaPar = staff.os > 0 && staff.parPct < 1;
                     const isSelf =
-                      !isStaffMode ||
-                      matchesStaffFilter(staff.name, staffFilterName);
+                      !isStaffMode || sessionFilter.matches(staff.name);
 
                     const rowContent = (
                       <>
@@ -1141,7 +1730,8 @@ export function ProgresView({
                         {rowContent}
                       </button>
                     );
-                  })}
+                  });
+                  })()}
                 </div>
               </div>
             </>
@@ -1150,7 +1740,7 @@ export function ProgresView({
           {/* 3. Pop-Up Detail Staf */}
           {selectedTahunanStaff &&
             (!isStaffMode ||
-              matchesStaffFilter(selectedTahunanStaff.name, staffFilterName)) &&
+              sessionFilter.matches(selectedTahunanStaff.name)) &&
             (() => {
             const staff = selectedTahunanStaff;
             const staffRank =
@@ -1173,13 +1763,16 @@ export function ProgresView({
             const missionDocId = getStaffMissionDocId(staff.name);
             const staffMissionList = staffMissions[missionDocId]?.missions || [];
 
-            return (
+            return createPortal(
               <div
-                className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+                className="fixed inset-0 z-50 flex items-center justify-center p-3"
+                role="dialog"
+                aria-modal="true"
+                aria-label={`Detail staf ${staff.name}`}
                 onClick={() => setSelectedTahunanStaff(null)}
               >
                 <div
-                  className="bg-[#F4F6F7] w-full sm:max-w-xl rounded-t-3xl sm:rounded-3xl max-h-[90vh] overflow-y-auto shadow-2xl border border-teal-900/15 animate-view"
+                  className="w-full max-w-md max-h-[85vh] overflow-y-auto overflow-x-hidden bg-white border border-slate-200 shadow-2xl rounded-2xl animate-view"
                   onClick={(e) => e.stopPropagation()}
                 >
                   {/* Modal Header */}
@@ -1444,7 +2037,7 @@ export function ProgresView({
                                   : 'bg-slate-50 border-slate-200'
                               }`}
                             >
-                              {isManagerRole ? (
+                              {isManagerRole || readOnly ? (
                                 <div className="flex items-start gap-2.5 min-w-0 flex-1">
                                   {mission.completed ? (
                                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
@@ -1516,7 +2109,8 @@ export function ProgresView({
                     </div>
                   </div>
                 </div>
-              </div>
+              </div>,
+              document.body
             );
           })()}
         </div>
@@ -1669,6 +2263,26 @@ export function ProgresView({
                 className="text-xs px-3 py-2 rounded-xl border border-slate-200 focus:border-teal-700 outline-none flex-1 sm:w-48 min-h-[38px]"
               />
             )}
+            {isManagerRole && (
+              <button
+                type="button"
+                onClick={handleToggleActivePanel}
+                className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px] ${
+                  activePanelOpen
+                    ? 'bg-[#0f5c63] text-white border-[#0f5c63]'
+                    : 'bg-slate-50 hover:bg-teal-50 text-slate-700 hover:text-teal-900 border-slate-200'
+                }`}
+                aria-expanded={activePanelOpen}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span>Atur Rentang</span>
+                {activePanelOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                )}
+              </button>
+            )}
             <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 overflow-hidden shrink-0">
               <button
                 type="button"
@@ -1705,6 +2319,148 @@ export function ProgresView({
           </div>
         </div>
 
+        {/* Panel Pengaturan Auto-Header & Rentang Dinamis Terpisah (BULANAN / TAHUNAN — Khusus Manajer, Asmen, MSA/FSA) */}
+        {isManagerRole && activePanelOpen && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/85 p-3.5 sm:p-4 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#0f5c63] shrink-0" />
+                <span>
+                  Pengaturan Rentang & Kolom Kunci Sheet {period} (Auto-Header)
+                </span>
+              </div>
+              <span className="text-[11px] font-semibold text-[#0f5c63] bg-white border border-teal-200/80 px-2.5 py-0.5 rounded-md tabular-nums">
+                Kolom {activePeriodConfig.startCol}–{activePeriodConfig.endCol} · Header B
+                {activePeriodConfig.headerRow} · Data B
+                {activePeriodConfig.dataStartRow}+
+              </span>
+            </div>
+
+            {/* 1. Rentang Tabel */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-700">
+                Rentang Tabel (Judul Kolom Dibaca Otomatis dari Baris Header)
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <label className="flex flex-col gap-1 min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-600">
+                    Kolom Awal
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={3}
+                    value={activeDraft.startCol}
+                    onChange={(e) =>
+                      handleDraftColChange('startCol', e.target.value)
+                    }
+                    placeholder="A"
+                    className="w-full px-2.5 py-1.5 text-xs font-bold uppercase text-center rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-[#0f5c63] focus:ring-2 focus:ring-[#0f5c63]/20 min-h-[34px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-600">
+                    Kolom Akhir
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={3}
+                    value={activeDraft.endCol}
+                    onChange={(e) =>
+                      handleDraftColChange('endCol', e.target.value)
+                    }
+                    placeholder="Y"
+                    className="w-full px-2.5 py-1.5 text-xs font-bold uppercase text-center rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-[#0f5c63] focus:ring-2 focus:ring-[#0f5c63]/20 min-h-[34px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-600">
+                    Baris Header
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1000}
+                    value={activeDraft.headerRow}
+                    onChange={(e) =>
+                      handleDraftRowChange('headerRow', e.target.value)
+                    }
+                    placeholder="1"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono font-bold text-center rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-[#0f5c63] focus:ring-2 focus:ring-[#0f5c63]/20 min-h-[34px]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 min-w-0">
+                  <span className="text-[10px] font-semibold text-slate-600">
+                    Baris Mulai Data
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={5000}
+                    value={activeDraft.dataStartRow}
+                    onChange={(e) =>
+                      handleDraftRowChange('dataStartRow', e.target.value)
+                    }
+                    placeholder="2"
+                    className="w-full px-2.5 py-1.5 text-xs font-mono font-bold text-center rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-[#0f5c63] focus:ring-2 focus:ring-[#0f5c63]/20 min-h-[34px]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* 2. 6 Kolom Kunci */}
+            <div className="space-y-1.5 pt-1 border-t border-slate-200/80">
+              <div className="text-[11px] font-bold text-slate-700">
+                6 Kolom Kunci (Grafik Capaian, 4 Kartu Ringkasan & Filter Sesi Staf)
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                {KEY_COLUMN_FIELDS.map((field) => (
+                  <label key={field.key} className="flex flex-col gap-1 min-w-0">
+                    <span
+                      className="text-[10px] font-semibold text-slate-600 truncate"
+                      title={field.label}
+                    >
+                      {field.label}
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={3}
+                      value={activeDraft[field.key]}
+                      onChange={(e) =>
+                        handleDraftColChange(field.key, e.target.value)
+                      }
+                      placeholder={field.placeholder}
+                      className="w-full px-2 py-1.5 text-xs font-bold uppercase text-center rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-[#0f5c63] focus:ring-2 focus:ring-[#0f5c63]/20 min-h-[34px]"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/80">
+              <span className="text-[11px] text-slate-500">
+                Pengaturan {period} tersimpan terpisah ke cloud dan menyinkronkan tabel, baris TOTAL, grafik, kartu ringkasan, serta filter staf.
+              </span>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={handleApplyPeriodConfig}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#0f5c63] hover:bg-[#0b474d] text-white font-bold text-xs transition-colors cursor-pointer whitespace-nowrap min-h-[34px]"
+                >
+                  Terapkan
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetPeriodConfig}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs border border-slate-300 transition-colors cursor-pointer whitespace-nowrap min-h-[34px]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset Default</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div
           ref={tableScrollRef}
           className="table-scroll-x rounded-xl border border-slate-200 max-h-[520px]"
@@ -1713,24 +2469,24 @@ export function ProgresView({
             {activeCols.length > 0 && (
               <colgroup>
                 {activeCols.map((col) => (
-                  <col key={col.index} style={getColWidthStyle(col)} />
+                  <col key={col.key} style={getColWidthStyle(col)} />
                 ))}
               </colgroup>
             )}
             <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
               {activeCols.length === 0 ? (
                 <tr>
-                  <th className="py-2 px-2.5 font-bold">Nama Staf</th>
+                  <th className="py-2.5 px-3.5 font-bold">Nama Staf</th>
                 </tr>
               ) : (
                 <tr>
                   {activeCols.map((col) => (
                     <th
-                      key={col.index}
+                      key={col.key}
                       style={getColWidthStyle(col)}
-                      className={`py-2 font-bold text-[11px] ${col.thClass} ${
-                        col.index === 0
-                          ? 'sticky left-0 z-30 bg-[#0f5c63] shadow-[1px_0_0_rgba(255,255,255,0.15)]'
+                      className={`py-2.5 font-bold text-[11px] tracking-[0.01em] border-r border-white/10 last:border-r-0 ${col.thClass} ${
+                        col.isStickyName
+                          ? 'sticky left-0 z-30 bg-[#0f5c63] shadow-[1px_0_0_rgba(255,255,255,0.18)]'
                           : ''
                       }`}
                     >
@@ -1760,12 +2516,12 @@ export function ProgresView({
                 <tr>
                   {activeCols.map((col, idx) => {
                     const colStyle = getColWidthStyle(col);
-                    if (idx === 0) {
+                    if (col.isStickyName || (!hasStickyNameCol && idx === 0)) {
                       return (
                         <td
-                          key={col.index}
+                          key={col.key}
                           style={colStyle}
-                          className={`py-2 ${col.tdClass} text-white sticky left-0 z-30 bg-[#08383d] shadow-[1px_0_0_rgba(255,255,255,0.15)]`}
+                          className={`py-2.5 ${col.tdClass} text-white sticky left-0 z-30 bg-[#08383d] shadow-[1px_0_0_rgba(255,255,255,0.15)]`}
                         >
                           TOTAL ({tableFiltered.length})
                         </td>
@@ -1774,37 +2530,35 @@ export function ProgresView({
                     if (col.isText) {
                       return (
                         <td
-                          key={col.index}
+                          key={col.key}
                           style={colStyle}
-                          className={`py-2 ${col.tdClass} text-cyan-200`}
+                          className={`py-2.5 ${col.tdClass} text-cyan-200`}
                         >
                           —
                         </td>
                       );
                     }
-                    const tot = columnTotals[col.index] || 0;
+                    const tot = columnTotals[col.key] || 0;
                     if (col.isPercent) {
                       return (
                         <td
-                          key={col.index}
+                          key={col.key}
                           style={colStyle}
-                          className={`py-2 ${col.tdClass} text-cyan-100`}
+                          className={`py-2.5 ${col.tdClass} text-cyan-100`}
                         >
                           {formatNumberID(tot, 2)}%
                         </td>
                       );
                     }
                     const prefixPlus =
-                      (col.index === REKAP_COL_MAP.osPerubahan ||
-                        col.index === REKAP_COL_MAP.agt) &&
-                      tot > 0
+                      (col.isOsPerubahan || col.isNetAnggota) && tot > 0
                         ? '+'
                         : '';
                     return (
                       <td
-                        key={col.index}
+                        key={col.key}
                         style={colStyle}
-                        className={`py-2 ${col.tdClass} text-white`}
+                        className={`py-2.5 ${col.tdClass} text-white`}
                       >
                         {prefixPlus}
                         {formatNumberID(tot)}
@@ -1819,15 +2573,32 @@ export function ProgresView({
       </div>
 
       {period === 'BULANAN' && (
-        <TahunanOpsBulananSection
-          tahunanRows={sheets.TAHUNAN || []}
-          staffFilterName={staffFilterName}
-        />
+        <>
+          <TahunanOpsBulananSection
+            splRows={getSheetRowsCaseInsensitive(sheets, 'SPL')}
+            staffFilterName={staffFilterName}
+            staffFilterCandidates={
+              sessionFilter.isStaffRestricted ? sessionFilter.candidates : null
+            }
+          />
+          <LainLainDynamicSection
+            rows={getSheetRowsCaseInsensitive(sheets, 'LAIN-LAIN')}
+            staffFilterName={staffFilterName}
+            staffFilterCandidates={
+              sessionFilter.isStaffRestricted ? sessionFilter.candidates : null
+            }
+            rangeConfig={lainLainRange}
+            canEditRange={isManagerRole}
+            onApplyRange={onApplyLainLainRange}
+            onResetRange={onResetLainLainRange}
+          />
+        </>
       )}
 
       {/* Modal Layar Penuh Laporan Progres */}
-      {fullscreen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-xs flex flex-col">
+      {fullscreen &&
+        createPortal(
+          <div className="fixed inset-0 z-50 bg-white flex flex-col">
           <div className="bg-[#08383d] text-white px-4 sm:px-6 py-3 flex items-center justify-between border-b border-cyan-800 shrink-0 gap-3">
             <div>
               <h3 className="text-sm sm:text-base font-extrabold leading-tight">
@@ -1891,7 +2662,7 @@ export function ProgresView({
               {activeCols.length > 0 && (
                 <colgroup>
                   {activeCols.map((col) => (
-                    <col key={col.index} style={getColWidthStyle(col)} />
+                    <col key={col.key} style={getColWidthStyle(col)} />
                   ))}
                 </colgroup>
               )}
@@ -1899,11 +2670,11 @@ export function ProgresView({
                 <tr>
                   {activeCols.map((col) => (
                     <th
-                      key={col.index}
+                      key={col.key}
                       style={getColWidthStyle(col)}
-                      className={`py-2.5 font-bold text-[11px] ${col.thClass} ${
-                        col.index === 0
-                          ? 'sticky left-0 z-30 bg-[#0f5c63] shadow-[1px_0_0_rgba(255,255,255,0.15)]'
+                      className={`py-2.5 font-bold text-[11px] tracking-[0.01em] border-r border-white/10 last:border-r-0 ${col.thClass} ${
+                        col.isStickyName
+                          ? 'sticky left-0 z-30 bg-[#0f5c63] shadow-[1px_0_0_rgba(255,255,255,0.18)]'
                           : ''
                       }`}
                     >
@@ -1920,10 +2691,10 @@ export function ProgresView({
                   <tr>
                     {activeCols.map((col, idx) => {
                       const colStyle = getColWidthStyle(col);
-                      if (idx === 0) {
+                      if (col.isStickyName || (!hasStickyNameCol && idx === 0)) {
                         return (
                           <td
-                            key={col.index}
+                            key={col.key}
                             style={colStyle}
                             className={`py-2.5 ${col.tdClass} text-white sticky left-0 z-30 bg-[#08383d]`}
                           >
@@ -1934,7 +2705,7 @@ export function ProgresView({
                       if (col.isText) {
                         return (
                           <td
-                            key={col.index}
+                            key={col.key}
                             style={colStyle}
                             className={`py-2.5 ${col.tdClass} text-cyan-200`}
                           >
@@ -1942,11 +2713,11 @@ export function ProgresView({
                           </td>
                         );
                       }
-                      const tot = columnTotals[col.index] || 0;
+                      const tot = columnTotals[col.key] || 0;
                       if (col.isPercent) {
                         return (
                           <td
-                            key={col.index}
+                            key={col.key}
                             style={colStyle}
                             className={`py-2.5 ${col.tdClass} text-cyan-100`}
                           >
@@ -1955,14 +2726,12 @@ export function ProgresView({
                         );
                       }
                       const prefixPlus =
-                        (col.index === REKAP_COL_MAP.osPerubahan ||
-                          col.index === REKAP_COL_MAP.agt) &&
-                        tot > 0
+                        (col.isOsPerubahan || col.isNetAnggota) && tot > 0
                           ? '+'
                           : '';
                       return (
                         <td
-                          key={col.index}
+                          key={col.key}
                           style={colStyle}
                           className={`py-2.5 ${col.tdClass} text-white`}
                         >
@@ -1976,8 +2745,9 @@ export function ProgresView({
               )}
             </table>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </section>
   );
 }

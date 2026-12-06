@@ -1,4 +1,7 @@
+import { useMemo } from 'react';
 import {
+  Activity,
+  ArrowRight,
   Calculator,
   CircleDollarSign,
   ClipboardCheck,
@@ -8,18 +11,28 @@ import {
 } from 'lucide-react';
 import { REKAP_COL_MAP } from '../constants/loanMargins';
 import type {
+  AdmChecklistMap,
   AdminNotification,
   ExcelDataState,
+  ManagerAssignedTarget,
+  MonitoringColumnsConfig,
+  ParColumnsConfig,
+  PencairanColumnsConfig,
   SettingsSection,
   UserProfile,
   ViewId,
 } from '../types/branch';
+import { normalizeNikText } from '../utils/authCrypto';
 import {
+  createGlobalStaffSessionFilter,
   getAccessibleRekapRows,
+  getMonitoringRowFields,
+  getParRowFields,
+  getPencairanRowFields,
   getRekapCell,
-  getStaffAccessFilter,
-  isManagerOrAdminProfile,
-  matchesStaffFilter,
+  getSheetRowsCaseInsensitive,
+  isMonitoringItemCompleted,
+  isSummaryRow,
 } from '../utils/excelParser';
 import {
   formatDisplayUploadLabel,
@@ -31,8 +44,13 @@ import {
 interface HomeViewProps {
   profile: UserProfile;
   excelData: ExcelDataState;
+  admChecklist: AdmChecklistMap;
   adminNotifications: AdminNotification[];
   cloudAccessStatus: 'GUEST' | 'ADMIN' | 'APPROVED' | 'PENDING' | 'REJECTED';
+  managerAssignedTargets?: ManagerAssignedTarget[];
+  monitoringColumns?: MonitoringColumnsConfig;
+  parColumns?: ParColumnsConfig;
+  pencairanColumns?: PencairanColumnsConfig;
   onNavigate: (view: ViewId) => void;
   onOpenSettingsSection: (section: SettingsSection) => void;
 }
@@ -40,57 +58,73 @@ interface HomeViewProps {
 export function HomeView({
   profile,
   excelData,
+  admChecklist,
   adminNotifications,
   cloudAccessStatus,
+  managerAssignedTargets = [],
+  monitoringColumns,
+  parColumns,
+  pencairanColumns,
   onNavigate,
   onOpenSettingsSection,
 }: HomeViewProps) {
   const sheets = excelData.sheets;
-  const staffFilterName = getStaffAccessFilter(profile);
+  const sessionFilter = useMemo(
+    () => createGlobalStaffSessionFilter(profile, cloudAccessStatus),
+    [profile, cloudAccessStatus]
+  );
 
-  const par = (sheets['DETAIL PAR'] || []).filter((r) => {
-    const cols = Array.isArray(r._cols) ? r._cols : [];
-    const client = String(
-      cols[4] !== undefined && cols[4] !== '' ? cols[4] : r['Client Name'] || ''
-    ).trim();
-    if (!client || client.toUpperCase() === 'TOTAL') return false;
-    const officer = String(
-      cols[38] !== undefined && cols[38] !== ''
-        ? cols[38]
-        : r['Officer Name'] || r['OFFICER NAME'] || r['Nama Staf'] || r['NAMA STAF'] || ''
-    ).trim();
-    return matchesStaffFilter(officer, staffFilterName);
+  const par = getSheetRowsCaseInsensitive(sheets, 'DETAIL PAR').filter((r) => {
+    const { clientName: client, officerName: officer } = getParRowFields(
+      r,
+      parColumns
+    );
+    if (isSummaryRow(client)) return false;
+    return sessionFilter.matches(officer);
   });
 
-  const pencairan = (sheets['DETAIL PENCAIRAN DAN TPK'] || []).filter((r) => {
-    const cols = Array.isArray(r._cols) ? r._cols : [];
-    const anggota = String(
-      cols[5] !== undefined && cols[5] !== '' ? cols[5] : r['Nama Anggota'] || ''
-    ).trim();
-    if (!anggota || anggota.toUpperCase() === 'TOTAL') return false;
-    const staf = String(
-      cols[6] !== undefined && cols[6] !== ''
-        ? cols[6]
-        : r['Officer Name'] || r['OFFICER NAME'] || r['Nama Staf'] || r['NAMA STAF'] || ''
-    ).trim();
-    return matchesStaffFilter(staf, staffFilterName);
+  const pencairan = getSheetRowsCaseInsensitive(
+    sheets,
+    'DETAIL PENCAIRAN dan TPK'
+  ).filter((r) => {
+    const { namaAnggota: anggota, namaStaf: staf } = getPencairanRowFields(
+      r,
+      pencairanColumns
+    );
+    if (isSummaryRow(anggota)) return false;
+    return sessionFilter.matches(staf);
   });
 
-  const monitoring = (sheets['DETAIL MONITORING'] || []).filter((r) => {
-    const cols = Array.isArray(r._cols) ? r._cols : [];
-    const anggota = String(
-      cols[4] !== undefined && cols[4] !== '' ? cols[4] : r['Nama Anggota'] || ''
-    ).trim();
-    if (!anggota || anggota.toUpperCase() === 'TOTAL') return false;
-    const staf = String(
-      cols[13] !== undefined && cols[13] !== ''
-        ? cols[13]
-        : r['Nama Staf'] || r['NAMA STAF'] || r['Officer Name'] || ''
-    ).trim();
-    return matchesStaffFilter(staf, staffFilterName);
-  });
+  const monitoring = getSheetRowsCaseInsensitive(sheets, 'DETAIL MONITORING')
+    .map((r, idx) => {
+      const {
+        namaAnggota: anggota,
+        center,
+        namaStaf: staf,
+        statusMonitoring,
+      } = getMonitoringRowFields(r, monitoringColumns);
+      const rowKey = `MON_${idx}_${anggota}_${center}`.replace(
+        /[^a-zA-Z0-9_]/g,
+        '_'
+      );
+      const isDone = isMonitoringItemCompleted(
+        statusMonitoring,
+        admChecklist[rowKey]
+      );
+      return {
+        anggota,
+        staf,
+        isDone,
+      };
+    })
+    .filter(
+      (item) => !isSummaryRow(item.anggota) && sessionFilter.matches(item.staf)
+    );
 
-  const adm = sheets['ADM'] || [];
+  const monitoringOkeCount = monitoring.filter((item) => item.isDone).length;
+  const monitoringRemainingCount = monitoring.length - monitoringOkeCount;
+
+  const adm = getSheetRowsCaseInsensitive(sheets, 'ADM');
 
   const scopedBulanan = getAccessibleRekapRows(sheets, 'BULANAN', profile);
 
@@ -115,7 +149,8 @@ export function HomeView({
     return (
       staf !== '' &&
       anggota !== '' &&
-      matchesStaffFilter(staf, staffFilterName)
+      !isSummaryRow(anggota) &&
+      sessionFilter.matches(staf)
     );
   });
 
@@ -140,7 +175,121 @@ export function HomeView({
     0
   );
 
-  const isManagerOrAdmin = isManagerOrAdminProfile(profile, cloudAccessStatus);
+  const isManagerOrAdmin = sessionFilter.canEditBranchConfig;
+  const isTamuGuest = sessionFilter.isReadOnlyGuest;
+
+  const activeTargetSummary = useMemo(() => {
+    if (isTamuGuest) return null;
+
+    if (isManagerOrAdmin) {
+      if (managerAssignedTargets.length === 0) return null;
+      return managerAssignedTargets.reduce(
+        (acc, item) => ({
+          netAnggota: acc.netAnggota + Math.max(0, Math.round(item.netAnggota || 0)),
+          monitoring: acc.monitoring + Math.max(0, Math.round(item.monitoring || 0)),
+          jumlahTpk: acc.jumlahTpk + Math.max(0, Math.round(item.jumlahTpk || 0)),
+          nominalTpk: acc.nominalTpk + Math.max(0, Math.round(item.nominalTpk || 0)),
+          pu: acc.pu + Math.max(0, Math.round(item.pu || 0)),
+          outstandingPar:
+            acc.outstandingPar - Math.abs(Math.round(item.outstandingPar || 0)),
+        }),
+        {
+          netAnggota: 0,
+          monitoring: 0,
+          jumlahTpk: 0,
+          nominalTpk: 0,
+          pu: 0,
+          outstandingPar: 0,
+        }
+      );
+    }
+
+    const myNormNik = normalizeNikText(profile.nik);
+    const ownTarget = managerAssignedTargets.find(
+      (item) =>
+        (Boolean(myNormNik) &&
+          myNormNik !== '-' &&
+          normalizeNikText(item.staffNik) === myNormNik) ||
+        sessionFilter.matches(item.staffName)
+    );
+    if (!ownTarget) return null;
+
+    return {
+      netAnggota: Math.max(0, Math.round(ownTarget.netAnggota || 0)),
+      monitoring: Math.max(0, Math.round(ownTarget.monitoring || 0)),
+      jumlahTpk: Math.max(0, Math.round(ownTarget.jumlahTpk || 0)),
+      nominalTpk: Math.max(0, Math.round(ownTarget.nominalTpk || 0)),
+      pu: Math.max(0, Math.round(ownTarget.pu || 0)),
+      outstandingPar: -Math.abs(Math.round(ownTarget.outstandingPar || 0)),
+    };
+  }, [
+    isTamuGuest,
+    isManagerOrAdmin,
+    managerAssignedTargets,
+    profile.nik,
+    sessionFilter,
+  ]);
+
+  const delinquencyProgress = useMemo(() => {
+    if (!activeTargetSummary) return null;
+    const targetAbs = Math.abs(activeTargetSummary.outstandingPar);
+    if (osPerubahanBulanan > 0) {
+      return { pct: 100, barClass: 'bg-[#FF6B6B]' };
+    }
+    if (osPerubahanBulanan < 0) {
+      const pct =
+        targetAbs > 0
+          ? Math.min(100, Math.round((Math.abs(osPerubahanBulanan) / targetAbs) * 100))
+          : 100;
+      return { pct: Math.max(6, pct), barClass: 'bg-emerald-400' };
+    }
+    return { pct: 0, barClass: 'bg-emerald-400' };
+  }, [activeTargetSummary, osPerubahanBulanan]);
+
+  const netAnggotaProgress = useMemo(() => {
+    if (!activeTargetSummary) return null;
+    if (netAgt < 0) {
+      return { pct: 100, barClass: 'bg-[#FF6B6B]' };
+    }
+    const targetNet = Math.max(0, activeTargetSummary.netAnggota);
+    if (netAgt > 0) {
+      const pct =
+        targetNet > 0 ? Math.min(100, Math.round((netAgt / targetNet) * 100)) : 100;
+      return { pct: Math.max(6, pct), barClass: 'bg-emerald-400' };
+    }
+    return { pct: 0, barClass: 'bg-emerald-400' };
+  }, [activeTargetSummary, netAgt]);
+
+  const monitoringProgress = useMemo(() => {
+    if (!activeTargetSummary) return null;
+    const targetMon = Math.max(0, activeTargetSummary.monitoring);
+    if (monitoringOkeCount <= 0) {
+      return { pct: 0, barClass: 'bg-emerald-400' };
+    }
+    const pct =
+      targetMon > 0
+        ? Math.min(100, Math.round((monitoringOkeCount / targetMon) * 100))
+        : 100;
+    return { pct: Math.max(6, pct), barClass: 'bg-emerald-400' };
+  }, [activeTargetSummary, monitoringOkeCount]);
+
+  const tpkProgress = useMemo(() => {
+    if (!activeTargetSummary) return null;
+    const targetNom = Math.max(0, activeTargetSummary.nominalTpk);
+    const targetQty = Math.max(0, activeTargetSummary.jumlahTpk);
+    let pct = 0;
+    if (targetNom > 0) {
+      pct = Math.min(100, Math.round((osPokokTpkBulanan / targetNom) * 100));
+    } else if (targetQty > 0) {
+      pct = Math.min(100, Math.round((tpkAgtBulanan / targetQty) * 100));
+    } else if (osPokokTpkBulanan > 0 || tpkAgtBulanan > 0) {
+      pct = 100;
+    }
+    return {
+      pct: pct > 0 ? Math.max(6, pct) : 0,
+      barClass: 'bg-emerald-400',
+    };
+  }, [activeTargetSummary, osPokokTpkBulanan, tpkAgtBulanan]);
 
   const lastUploadText = formatDisplayUploadLabel(excelData.uploadedAt);
 
@@ -163,15 +312,6 @@ export function HomeView({
       subtitleClass: 'text-slate-500',
     },
     {
-      id: 'pencairan',
-      title: 'Detail Pencairan',
-      subtitle: 'Rincian realisasi pencairan & TPK',
-      icon: CircleDollarSign,
-      iconBoxClass: 'bg-cyan-50 text-[#0891b2]',
-      cardClass: 'border-slate-200/80 hover:border-cyan-300',
-      subtitleClass: 'text-slate-500',
-    },
-    {
       id: 'par',
       title: 'Detail PAR',
       subtitle: 'Lihat rincian PAR & perubahan',
@@ -181,13 +321,13 @@ export function HomeView({
       subtitleClass: 'text-slate-500',
     },
     {
-      id: 'kalkulator',
-      title: 'Kalkulator Pinjaman',
-      subtitle: 'Lihat angsuran',
-      icon: Calculator,
-      iconBoxClass: 'bg-[#0f5c63] text-white',
-      cardClass: 'border-teal-400/80 hover:border-[#0f5c63]',
-      subtitleClass: 'text-[#0f5c63] font-semibold',
+      id: 'pencairan',
+      title: 'Detail Pencairan',
+      subtitle: 'Rincian realisasi pencairan & TPK',
+      icon: CircleDollarSign,
+      iconBoxClass: 'bg-cyan-50 text-[#0891b2]',
+      cardClass: 'border-slate-200/80 hover:border-cyan-300',
+      subtitleClass: 'text-slate-500',
     },
     {
       id: 'adm',
@@ -206,6 +346,15 @@ export function HomeView({
       iconBoxClass: 'bg-indigo-50 text-indigo-600',
       cardClass: 'border-slate-200/80 hover:border-indigo-200',
       subtitleClass: 'text-slate-500',
+    },
+    {
+      id: 'kalkulator',
+      title: 'Kalkulator Pinjaman',
+      subtitle: 'Lihat angsuran',
+      icon: Calculator,
+      iconBoxClass: 'bg-[#0f5c63] text-white',
+      cardClass: 'border-teal-400/80 hover:border-[#0f5c63]',
+      subtitleClass: 'text-[#0f5c63] font-semibold',
     },
   ];
 
@@ -233,7 +382,7 @@ export function HomeView({
         </div>
       </div>
 
-      {/* Ringkasan Capaian (2x3 Grid Mobile, 3x2 Desktop, Forest Green Cards) */}
+      {/* Ringkasan Capaian (2x3 Grid Mobile, 3x2 Desktop, Opsi A Proporsional HP) */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
@@ -252,110 +401,177 @@ export function HomeView({
           <button
             type="button"
             onClick={() => onNavigate('progres')}
-            className="text-left rounded-xl p-4 bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors cursor-pointer min-h-[96px] flex flex-col justify-between"
+            className="text-left rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors cursor-pointer overflow-hidden flex flex-col justify-between"
           >
-            <div className="text-xs sm:text-sm font-semibold text-white/95">
-              Delinquency
+            <div className="p-3.5 sm:p-4 flex-1">
+              <div className="text-xs sm:text-sm font-semibold text-white/95">
+                Delinquency
+              </div>
+              <div
+                className={`text-lg sm:text-xl font-bold leading-tight font-display tabular-nums break-words mt-1.5 ${
+                  osPerubahanBulanan > 0
+                    ? 'text-[#FF6B6B]'
+                    : osPerubahanBulanan < 0
+                    ? 'text-emerald-300'
+                    : 'text-white'
+                }`}
+              >
+                {osPerubahanBulanan > 0
+                  ? `+${formatRupiah(osPerubahanBulanan)}`
+                  : osPerubahanBulanan < 0
+                  ? `-${formatRupiah(Math.abs(osPerubahanBulanan))}`
+                  : 'Rp 0'}
+              </div>
+              <div className="text-[11px] font-medium text-cyan-100/85 mt-1">
+                {osPerubahanBulanan > 0
+                  ? 'PAR Naik'
+                  : osPerubahanBulanan < 0
+                  ? 'PAR Turun'
+                  : 'Tetap'}
+              </div>
             </div>
-            <div
-              className={`text-2xl sm:text-3xl font-extrabold font-display tabular-nums mt-1 ${
-                osPerubahanBulanan > 0 ? 'text-[#FF6B6B]' : 'text-white'
-              }`}
-            >
-              {osPerubahanBulanan > 0
-                ? `+${formatNumberID(osPerubahanBulanan)}`
-                : osPerubahanBulanan < 0
-                ? `-${formatNumberID(Math.abs(osPerubahanBulanan))}`
-                : '0'}
-            </div>
-            <div className="text-[11px] font-medium text-cyan-100/85 mt-0.5">
-              {osPerubahanBulanan > 0
-                ? 'PAR Naik'
-                : osPerubahanBulanan < 0
-                ? 'PAR Turun'
-                : 'Tetap'}
-            </div>
+            {activeTargetSummary && delinquencyProgress && (
+              <div className="bg-teal-950/60 px-3.5 py-2 border-t border-white/10 space-y-1.5">
+                <div className="text-[10px] sm:text-[11px] font-medium text-cyan-100/90 leading-snug break-words">
+                  Target: -{formatRupiah(Math.abs(activeTargetSummary.outstandingPar))}
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${delinquencyProgress.barClass}`}
+                    style={{ width: `${delinquencyProgress.pct}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </button>
 
           {/* 2. Net Anggota */}
           <button
             type="button"
             onClick={() => onNavigate('progres')}
-            className="text-left rounded-xl p-4 bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors cursor-pointer min-h-[96px] flex flex-col justify-between"
+            className="text-left rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors cursor-pointer overflow-hidden flex flex-col justify-between"
           >
-            <div className="text-xs sm:text-sm font-semibold text-white/95">
-              Net Anggota
+            <div className="p-3.5 sm:p-4 flex-1">
+              <div className="text-xs sm:text-sm font-semibold text-white/95">
+                Net Anggota
+              </div>
+              <div
+                className={`text-lg sm:text-xl font-bold leading-tight font-display tabular-nums mt-1.5 ${
+                  netAgt < 0 ? 'text-[#FF6B6B]' : 'text-white'
+                }`}
+              >
+                {netAgt > 0
+                  ? `+${formatNumberID(netAgt)}`
+                  : netAgt < 0
+                  ? `-${formatNumberID(Math.abs(netAgt))}`
+                  : '0'}{' '}
+                <span className="text-sm sm:text-base font-semibold">Agt</span>
+              </div>
+              <div className="text-[11px] font-medium text-cyan-100/85 mt-1">
+                {netAgt > 0
+                  ? 'Status: Naik'
+                  : netAgt < 0
+                  ? 'Status: Turun'
+                  : 'Status: Tetap'}
+              </div>
             </div>
-            <div
-              className={`text-2xl sm:text-3xl font-extrabold font-display tabular-nums mt-1 ${
-                netAgt < 0 ? 'text-[#FF6B6B]' : 'text-white'
-              }`}
-            >
-              {netAgt > 0
-                ? `+${formatNumberID(netAgt)}`
-                : netAgt < 0
-                ? `-${formatNumberID(Math.abs(netAgt))}`
-                : '0'}{' '}
-              <span className="text-base sm:text-lg font-bold">Agt</span>
-            </div>
-            <div className="text-[11px] font-medium text-cyan-100/85 mt-0.5">
-              {netAgt > 0
-                ? 'Status: Naik'
-                : netAgt < 0
-                ? 'Status: Turun'
-                : 'Status: Tetap'}
-            </div>
+            {activeTargetSummary && netAnggotaProgress && (
+              <div className="bg-teal-950/60 px-3.5 py-2 border-t border-white/10 space-y-1.5">
+                <div className="text-[10px] sm:text-[11px] font-medium text-cyan-100/90 leading-snug break-words">
+                  Target: +{formatNumberID(Math.max(0, activeTargetSummary.netAnggota))} Agt
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${netAnggotaProgress.barClass}`}
+                    style={{ width: `${netAnggotaProgress.pct}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </button>
 
           {/* 3. Monitoring */}
           <button
             type="button"
             onClick={() => onNavigate('adm')}
-            className="text-left rounded-xl p-4 bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors cursor-pointer min-h-[96px] flex flex-col justify-between"
+            className="text-left rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors cursor-pointer overflow-hidden flex flex-col justify-between"
           >
-            <div className="text-xs sm:text-sm font-semibold text-white/95">
-              Monitoring
+            <div className="p-3.5 sm:p-4 flex-1">
+              <div className="text-xs sm:text-sm font-semibold text-white/95">
+                Monitoring
+              </div>
+              <div className="text-lg sm:text-xl font-bold leading-tight font-display tabular-nums text-white mt-1.5">
+                {formatNumberID(monitoringRemainingCount)}
+              </div>
+              <div className="text-[11px] font-medium text-cyan-100/85 mt-1">
+                perlu dilengkapi ({formatNumberID(monitoringOkeCount)} selesai)
+              </div>
             </div>
-            <div className="text-2xl sm:text-3xl font-extrabold font-display tabular-nums text-white mt-1">
-              {formatNumberID(monitoring.length)}
-            </div>
-            <div className="text-[11px] font-medium text-cyan-100/85 mt-0.5">
-              Perlu dilengkapi
-            </div>
+            {activeTargetSummary && monitoringProgress && (
+              <div className="bg-teal-950/60 px-3.5 py-2 border-t border-white/10 space-y-1.5">
+                <div className="text-[10px] sm:text-[11px] font-medium text-cyan-100/90 leading-snug break-words">
+                  Target: {formatNumberID(Math.max(0, activeTargetSummary.monitoring))} Selesai
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${monitoringProgress.barClass}`}
+                    style={{ width: `${monitoringProgress.pct}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </button>
 
           {/* 4. Tpk */}
           <button
             type="button"
             onClick={() => onNavigate('progres')}
-            className="text-left rounded-xl p-4 bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors cursor-pointer min-h-[96px] flex flex-col justify-between"
+            className="text-left rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors cursor-pointer overflow-hidden flex flex-col justify-between"
           >
-            <div className="text-xs sm:text-sm font-semibold text-white/95">
-              Tpk
+            <div className="p-3.5 sm:p-4 flex-1">
+              <div className="text-xs sm:text-sm font-semibold text-white/95">
+                Tpk
+              </div>
+              <div className="text-lg sm:text-xl font-bold leading-tight font-display tabular-nums text-white break-words mt-1.5">
+                {osPokokTpkBulanan > 0 ? formatRupiah(osPokokTpkBulanan) : 'Rp 0'}
+              </div>
+              <div className="text-[11px] tabular-nums font-medium text-cyan-100/85 mt-1">
+                {formatNumberID(tpkAgtBulanan)} Agt
+              </div>
             </div>
-            <div className="text-xl sm:text-2xl font-extrabold font-display tabular-nums text-white mt-1 truncate">
-              {osPokokTpkBulanan > 0 ? formatRupiah(osPokokTpkBulanan) : '0'}
-            </div>
-            <div className="text-[11px] tabular-nums font-medium text-cyan-100/85 mt-0.5">
-              {formatNumberID(tpkAgtBulanan)} Agt
-            </div>
+            {activeTargetSummary && tpkProgress && (
+              <div className="bg-teal-950/60 px-3.5 py-2 border-t border-white/10 space-y-1.5">
+                <div className="text-[10px] sm:text-[11px] font-medium text-cyan-100/90 leading-snug break-words">
+                  Target: {formatNumberID(Math.max(0, activeTargetSummary.jumlahTpk))} Agt /{' '}
+                  {formatRupiah(Math.max(0, activeTargetSummary.nominalTpk))}
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${tpkProgress.barClass}`}
+                    style={{ width: `${tpkProgress.pct}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </button>
 
           {/* 5. Kekurangan Adm */}
           <button
             type="button"
             onClick={() => onNavigate('adm')}
-            className="text-left rounded-xl p-4 bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors cursor-pointer min-h-[96px] flex flex-col justify-between"
+            className="text-left rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors cursor-pointer overflow-hidden flex flex-col justify-between"
           >
-            <div className="text-xs sm:text-sm font-semibold text-white/95">
-              Kekurangan Adm
-            </div>
-            <div className="text-2xl sm:text-3xl font-extrabold font-display tabular-nums text-white mt-1">
-              {formatNumberID(validAdm.length)}{' '}
-              <span className="text-sm sm:text-base font-bold">berkas</span>
-            </div>
-            <div className="text-[11px] font-medium text-cyan-100/85 mt-0.5">
-              {validAdm.length > 0 ? 'Perlu dilengkapi' : 'Berkas lengkap'}
+            <div className="p-3.5 sm:p-4 flex-1">
+              <div className="text-xs sm:text-sm font-semibold text-white/95">
+                Kekurangan Adm
+              </div>
+              <div className="text-lg sm:text-xl font-bold leading-tight font-display tabular-nums text-white mt-1.5">
+                {formatNumberID(validAdm.length)}{' '}
+                <span className="text-sm sm:text-base font-semibold">berkas</span>
+              </div>
+              <div className="text-[11px] font-medium text-cyan-100/85 mt-1">
+                {validAdm.length > 0 ? 'Perlu dilengkapi' : 'Berkas lengkap'}
+              </div>
             </div>
           </button>
 
@@ -363,16 +579,18 @@ export function HomeView({
           <button
             type="button"
             onClick={() => onNavigate('progres')}
-            className="text-left rounded-xl p-4 bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors cursor-pointer min-h-[96px] flex flex-col justify-between"
+            className="text-left rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors cursor-pointer overflow-hidden flex flex-col justify-between"
           >
-            <div className="text-xs sm:text-sm font-semibold text-white/95">
-              Capaian Poin
-            </div>
-            <div className="text-2xl sm:text-3xl font-extrabold font-display tabular-nums text-white mt-1">
-              {formatNumberID(totalPoin)}
-            </div>
-            <div className="text-[11px] font-medium text-cyan-100/85 mt-0.5">
-              Akumulasi poin bulanan
+            <div className="p-3.5 sm:p-4 flex-1">
+              <div className="text-xs sm:text-sm font-semibold text-white/95">
+                Capaian Poin
+              </div>
+              <div className="text-lg sm:text-xl font-bold leading-tight font-display tabular-nums text-white mt-1.5">
+                {formatNumberID(totalPoin)}
+              </div>
+              <div className="text-[11px] font-medium text-cyan-100/85 mt-1">
+                Akumulasi poin bulanan
+              </div>
             </div>
           </button>
         </div>
@@ -384,7 +602,9 @@ export function HomeView({
           Menu Utama
         </h2>
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
-          {menuCards.map((card) => {
+          {menuCards
+            .filter((card) => !(isTamuGuest && card.id === 'lainlain'))
+            .map((card) => {
             const Icon = card.icon;
             return (
               <button
@@ -412,6 +632,28 @@ export function HomeView({
             );
           })}
         </div>
+
+        {/* Pintasan Analisa Progres */}
+        <button
+          type="button"
+          onClick={() => onNavigate('analisa')}
+          className="group w-full text-left bg-white border border-slate-200/80 border-l-4 border-l-[#0f5c63] hover:border-teal-300 rounded-2xl p-4 sm:p-5 transition-all duration-150 active:scale-[0.99] cursor-pointer flex items-center justify-between gap-4 shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0f5c63]"
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-xl bg-teal-50 text-[#0f5c63] flex items-center justify-center shrink-0 transition-transform duration-150 group-hover:scale-105">
+              <Activity className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-bold text-sm sm:text-base text-slate-900 leading-snug font-display">
+                Analisa Progres
+              </div>
+            </div>
+          </div>
+          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 text-[#0f5c63] font-bold text-xs shrink-0 group-hover:bg-[#0f5c63] group-hover:text-white transition-colors">
+            <span className="hidden sm:inline">Buka Analisa</span>
+            <ArrowRight className="w-4 h-4" />
+          </div>
+        </button>
       </div>
 
       {/* Informasi Terbaru Bottom Banner */}
@@ -422,9 +664,11 @@ export function HomeView({
               {lastUploadText ? (
                 <span>
                   Update: <strong>{lastUploadText}</strong>
-                  {excelData.sharedAtLabel && (
+                  {excelData.sharedAtLabel ? (
                     <span> · Dibagikan ke staf: <strong>{excelData.sharedAtLabel}</strong></span>
-                  )}
+                  ) : excelData.fileName ? (
+                    <span> · <strong className="text-amber-200">Belum dibagikan ke staf</strong></span>
+                  ) : null}
                 </span>
               ) : (
                 <span>Belum ada file yang diupload.</span>
@@ -435,19 +679,21 @@ export function HomeView({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (isManagerOrAdmin && adminNotifications.length > 0) {
-                onOpenSettingsSection('notif');
-              } else {
-                onNavigate('lainlain');
-              }
-            }}
-            className="px-4 sm:px-5 py-2.5 rounded-lg bg-[#0891b2] hover:bg-[#0e7490] text-white font-bold text-xs tracking-wide uppercase transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            TERBARU
-          </button>
+          {(!isTamuGuest || (isManagerOrAdmin && adminNotifications.length > 0)) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isManagerOrAdmin && adminNotifications.length > 0) {
+                  onOpenSettingsSection('notif');
+                } else if (!isTamuGuest) {
+                  onNavigate('lainlain');
+                }
+              }}
+              className="px-4 sm:px-5 py-2.5 rounded-lg bg-[#0891b2] hover:bg-[#0e7490] text-white font-bold text-xs tracking-wide uppercase transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              TERBARU
+            </button>
+          )}
         </div>
 
         {isManagerOrAdmin && adminNotifications.length > 0 && (

@@ -1,9 +1,18 @@
 import type {
   AdmChecklistMap,
   ExcelSheetsMap,
+  MonitoringColumnsConfig,
+  ParColumnsConfig,
   UserProfile,
 } from '../types/branch';
-import { getStaffAccessFilter, matchesStaffFilter } from './excelParser';
+import {
+  createGlobalStaffSessionFilter,
+  getMonitoringRowFields,
+  getParRowFields,
+  getSheetRowsCaseInsensitive,
+  isMonitoringItemCompleted,
+  isSummaryRow,
+} from './excelParser';
 
 const ID_WEEKDAYS = [
   'Minggu',
@@ -119,14 +128,23 @@ function parseCalendarDateParts(
   return null;
 }
 
-function matchesTodayDateOrWeekday(val: unknown, now: Date): boolean {
+export function matchesTodayDateOrWeekday(
+  val: unknown,
+  now: Date,
+  matchWeekdayForDate = false
+): boolean {
   const parsed = parseCalendarDateParts(val);
   if (parsed) {
-    return (
+    const isExactToday =
       parsed.year === now.getFullYear() &&
       parsed.month === now.getMonth() &&
-      parsed.day === now.getDate()
-    );
+      parsed.day === now.getDate();
+    if (isExactToday) return true;
+    if (matchWeekdayForDate) {
+      const dt = new Date(Date.UTC(parsed.year, parsed.month, parsed.day));
+      return !Number.isNaN(dt.getTime()) && dt.getUTCDay() === now.getDay();
+    }
+    return false;
   }
 
   const rawLower = String(val ?? '').trim().toLowerCase();
@@ -150,13 +168,55 @@ export interface StaffReminderSummary {
   hasStaffReminder: boolean;
 }
 
+export interface DailyMonitoringAndAdmAlert {
+  todayDateKey: string;
+  weekdayLabel: string;
+  monCount: number;
+  admCount: number;
+  title: string;
+  body: string;
+  hasItems: boolean;
+}
+
+export function getPersonalGreetingName(fullName?: string): string {
+  const cleaned = String(fullName || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === '-') return 'Rekan';
+  const tokens = cleaned.split(' ').filter(Boolean);
+  let candidate = tokens[0] || '';
+  if (
+    tokens.length > 1 &&
+    /^[A-Za-z]{1,2}\.$/.test(candidate)
+  ) {
+    candidate = tokens[1];
+  }
+  const cleanWord = candidate.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
+  if (!cleanWord) return 'Rekan';
+  return cleanWord.charAt(0).toUpperCase() + cleanWord.slice(1).toLowerCase();
+}
+
+export function formatDailyMonitoringAndAdmNotification(
+  fullName: string | undefined,
+  monCount: number,
+  admCount: number
+): { title: string; body: string } {
+  const greetingName = getPersonalGreetingName(fullName);
+  return {
+    title: `Hai ${greetingName}, hari ini ada monitoring dan kekurangan ADM yang bisa dilengkapi`,
+    body: `Hari ini ada ${monCount} jadwal monitoring dan ${admCount} kekurangan ADM yang bisa diselesaikan.`,
+  };
+}
+
 export function getStaffReminderSummary(
   sheets: ExcelSheetsMap,
   admChecklist: AdmChecklistMap,
   profile: UserProfile,
-  now = new Date()
+  now = new Date(),
+  monitoringColumns?: MonitoringColumnsConfig,
+  parColumns?: ParColumnsConfig
 ): StaffReminderSummary {
-  const staffFilterName = getStaffAccessFilter(profile);
+  const sessionFilter = createGlobalStaffSessionFilter(profile);
   const todayDateKey = `${now.getFullYear()}-${String(
     now.getMonth() + 1
   ).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -166,7 +226,7 @@ export function getStaffReminderSummary(
   let todayAdmCount = 0;
   let admWithNoteCount = 0;
 
-  (sheets['ADM'] || []).forEach((r, idx) => {
+  getSheetRowsCaseInsensitive(sheets, 'ADM').forEach((r, idx) => {
     const cols = Array.isArray(r._cols) ? r._cols : [];
     const namaStaf = String(
       cols[1] !== undefined && cols[1] !== ''
@@ -192,7 +252,8 @@ export function getStaffReminderSummary(
     if (
       !namaStaf ||
       !namaAnggota ||
-      !matchesStaffFilter(namaStaf, staffFilterName)
+      isSummaryRow(namaAnggota) ||
+      !sessionFilter.matches(namaStaf)
     ) {
       return;
     }
@@ -205,7 +266,7 @@ export function getStaffReminderSummary(
     if (checkState.done) return;
 
     pendingAdmTotal += 1;
-    if (matchesTodayDateOrWeekday(rawTgl, now)) {
+    if (matchesTodayDateOrWeekday(rawTgl, now, true)) {
       todayAdmCount += 1;
     }
     if (
@@ -219,31 +280,18 @@ export function getStaffReminderSummary(
   let todayMonCount = 0;
   let monWithNoteCount = 0;
 
-  (sheets['DETAIL MONITORING'] || []).forEach((r, idx) => {
-    const cols = Array.isArray(r._cols) ? r._cols : [];
-    const namaAnggota = String(
-      cols[4] !== undefined && cols[4] !== '' ? cols[4] : r['Nama Anggota'] || ''
-    ).trim();
-    const center = String(
-      cols[5] !== undefined && cols[5] !== ''
-        ? cols[5]
-        : r['Ctr.'] || r['Ctr'] || '-'
-    ).trim();
-    const namaStaf = String(
-      cols[13] !== undefined && cols[13] !== ''
-        ? cols[13]
-        : r['Nama Staf'] || r['NAMA STAF'] || r['Officer Name'] || '-'
-    ).trim();
-    const hari = String(
-      cols[14] !== undefined && cols[14] !== ''
-        ? cols[14]
-        : r['HARI MINGGON'] || '-'
-    ).trim();
+  getSheetRowsCaseInsensitive(sheets, 'DETAIL MONITORING').forEach((r, idx) => {
+    const {
+      namaAnggota,
+      center,
+      namaStaf,
+      hari,
+      statusMonitoring,
+    } = getMonitoringRowFields(r, monitoringColumns);
 
     if (
-      !namaAnggota ||
-      namaAnggota.toUpperCase() === 'TOTAL' ||
-      !matchesStaffFilter(namaStaf, staffFilterName)
+      isSummaryRow(namaAnggota) ||
+      !sessionFilter.matches(namaStaf)
     ) {
       return;
     }
@@ -253,33 +301,26 @@ export function getStaffReminderSummary(
       '_'
     );
     const checkState = admChecklist[rowKey] || { done: false, note: '' };
-    if (checkState.done) return;
+    if (isMonitoringItemCompleted(statusMonitoring, checkState)) return;
 
-    if (String(checkState.note || '').trim() !== '') {
+    if (
+      String(checkState.note || '').trim() !== '' ||
+      String(checkState.adminNote || '').trim() !== ''
+    ) {
       monWithNoteCount += 1;
     }
-    if (matchesTodayDateOrWeekday(hari, now)) {
+    if (matchesTodayDateOrWeekday(hari, now, true)) {
       todayMonCount += 1;
     }
   });
 
-  const parCount = (sheets['DETAIL PAR'] || []).filter((r) => {
-    const cols = Array.isArray(r._cols) ? r._cols : [];
-    const clientName = String(
-      cols[4] !== undefined && cols[4] !== '' ? cols[4] : r['Client Name'] || ''
-    ).trim();
-    if (!clientName || clientName.toUpperCase() === 'TOTAL') return false;
-    const officerName = String(
-      cols[38] !== undefined && cols[38] !== ''
-        ? cols[38]
-        : r['Officer Name'] ||
-          r['OFFICER NAME'] ||
-          r['Nama Staf'] ||
-          r['NAMA STAF'] ||
-          '-'
-    ).trim();
-    return matchesStaffFilter(officerName, staffFilterName);
-  }).length;
+  const parCount = getSheetRowsCaseInsensitive(sheets, 'DETAIL PAR').filter(
+    (r) => {
+      const { clientName, officerName } = getParRowFields(r, parColumns);
+      if (isSummaryRow(clientName)) return false;
+      return sessionFilter.matches(officerName);
+    }
+  ).length;
 
   const hasStaffReminder =
     pendingAdmTotal > 0 ||
@@ -297,5 +338,41 @@ export function getStaffReminderSummary(
     monWithNoteCount,
     parCount,
     hasStaffReminder,
+  };
+}
+
+export function getDailyMonitoringAndAdmAlert(
+  sheets: ExcelSheetsMap,
+  admChecklist: AdmChecklistMap,
+  profile: UserProfile,
+  now = new Date(),
+  monitoringColumns?: MonitoringColumnsConfig,
+  parColumns?: ParColumnsConfig
+): DailyMonitoringAndAdmAlert {
+  const summary = getStaffReminderSummary(
+    sheets,
+    admChecklist,
+    profile,
+    now,
+    monitoringColumns,
+    parColumns
+  );
+  const weekdayLabel = summary.todayWeekdayLabel;
+  const monCount = summary.todayMonCount;
+  const admCount = summary.todayAdmCount;
+  const { title, body } = formatDailyMonitoringAndAdmNotification(
+    profile.name,
+    monCount,
+    admCount
+  );
+
+  return {
+    todayDateKey: summary.todayDateKey,
+    weekdayLabel,
+    monCount,
+    admCount,
+    title,
+    body,
+    hasItems: monCount > 0 || admCount > 0,
   };
 }

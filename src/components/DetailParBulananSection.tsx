@@ -13,15 +13,20 @@ import {
 import type { ExcelSheetsMap } from '../types/branch';
 import {
   extractDetailParRows,
+  matchesCtapStaffFilter,
+  stripCtapStaffCodePrefix,
   sumDetailParRows,
   type DetailParStaffRow,
 } from '../utils/detailParAnalytics';
 import { formatNumberID, formatRupiah } from '../utils/formatters';
-import { matchesStaffFilter } from '../utils/excelParser';
+import { getSheetRowsCaseInsensitive } from '../utils/excelParser';
 
 interface DetailParBulananSectionProps {
   sheets: ExcelSheetsMap;
+  isStaffRestricted?: boolean;
   staffFilterName?: string | null;
+  staffFilterCandidates?: string[] | null;
+  staffFilterNik?: string | null;
 }
 
 interface DualMetricChartDatum {
@@ -154,23 +159,33 @@ function TahapTooltip({
 
 export function DetailParBulananSection({
   sheets,
+  isStaffRestricted = false,
   staffFilterName = null,
+  staffFilterCandidates = null,
+  staffFilterNik = null,
 }: DetailParBulananSectionProps) {
   const [selectedStaff, setSelectedStaff] = useState<string>('ALL');
   const [tableSearch, setTableSearch] = useState<string>('');
   const parTableScrollRef = useRef<HTMLDivElement>(null);
 
+  const lockedStaffMode = Boolean(isStaffRestricted || staffFilterName);
+  const activeStaffFilter =
+    staffFilterCandidates && staffFilterCandidates.length > 0
+      ? staffFilterCandidates
+      : staffFilterName;
+
+  // Sumber data baku dari sheet CTAP (rentang A–BL, Baris 1 & 2 Header, Baris 3+ Data Staf)
   const rawStaffRows = useMemo(
-    () => extractDetailParRows(sheets['DETAIL PAR'] || []),
+    () => extractDetailParRows(getSheetRowsCaseInsensitive(sheets, 'CTAP')),
     [sheets]
   );
 
   const allStaffRows = useMemo(() => {
-    if (!staffFilterName) return rawStaffRows;
+    if (!lockedStaffMode) return rawStaffRows;
     return rawStaffRows.filter((r) =>
-      matchesStaffFilter(r.namaStaf, staffFilterName)
+      matchesCtapStaffFilter(r.namaStaf, activeStaffFilter, staffFilterNik)
     );
-  }, [rawStaffRows, staffFilterName]);
+  }, [rawStaffRows, lockedStaffMode, activeStaffFilter, staffFilterNik]);
 
   const staffOptions = useMemo(() => {
     const seen = new Set<string>();
@@ -186,29 +201,30 @@ export function DetailParBulananSection({
   }, [allStaffRows]);
 
   const effectiveSelectedStaff = useMemo(() => {
-    if (staffFilterName) {
-      return allStaffRows[0]?.namaStaf || staffFilterName;
+    if (lockedStaffMode) {
+      return allStaffRows[0]?.namaStaf || staffFilterName || 'STAF';
     }
     if (selectedStaff === 'ALL') return 'ALL';
     const stillExists = staffOptions.some(
       (name) => name.toUpperCase() === selectedStaff.toUpperCase()
     );
     return stillExists ? selectedStaff : 'ALL';
-  }, [staffFilterName, allStaffRows, selectedStaff, staffOptions]);
+  }, [lockedStaffMode, allStaffRows, staffFilterName, selectedStaff, staffOptions]);
 
   const chartScopedRows = useMemo(() => {
-    if (staffFilterName) return allStaffRows;
+    if (lockedStaffMode) return allStaffRows;
     if (effectiveSelectedStaff === 'ALL') return allStaffRows;
     return allStaffRows.filter(
       (r) => r.namaStaf.toUpperCase() === effectiveSelectedStaff.toUpperCase()
     );
-  }, [staffFilterName, allStaffRows, effectiveSelectedStaff]);
+  }, [lockedStaffMode, allStaffRows, effectiveSelectedStaff]);
 
   const chartTotals = useMemo(
     () => sumDetailParRows(chartScopedRows),
     [chartScopedRows]
   );
 
+  // Grafik 1: Komposisi Status dan Kondisi PAR (P–AE, Total AF–AG)
   const statusChartData = useMemo<DualMetricChartDatum[]>(
     () => [
       {
@@ -263,6 +279,7 @@ export function DetailParBulananSection({
     [chartTotals]
   );
 
+  // Grafik 2: Sebaran PAR Berdasarkan Hari (AI–AR, melewati AH)
   const dayChartData = useMemo<DualMetricChartDatum[]>(
     () => [
       {
@@ -299,23 +316,24 @@ export function DetailParBulananSection({
     [chartTotals]
   );
 
+  // Grafik 3: Kategori Top-Up / Reguler (AS–AX, Total AY–AZ)
   const loanTypeChartData = useMemo<DualMetricChartDatum[]>(
     () => [
       {
         label: 'Khusus',
-        fullLabel: 'Jenis Pinjaman: Khusus',
+        fullLabel: 'Kategori: Khusus',
         client: chartTotals.khususClient,
         outstanding: chartTotals.khususOs,
       },
       {
         label: 'Non Top-Up',
-        fullLabel: 'Jenis Pinjaman: Non Top-Up',
+        fullLabel: 'Kategori: Non Top-Up',
         client: chartTotals.nonTopUpClient,
         outstanding: chartTotals.nonTopUpOs,
       },
       {
         label: 'Reguler',
-        fullLabel: 'Jenis Pinjaman: Reguler',
+        fullLabel: 'Kategori: Reguler',
         client: chartTotals.regulerClient,
         outstanding: chartTotals.regulerOs,
       },
@@ -323,6 +341,50 @@ export function DetailParBulananSection({
     [chartTotals]
   );
 
+  // Grafik 4: Sebaran PAR per Produk Pinjaman (BA–BL)
+  const productChartData = useMemo<DualMetricChartDatum[]>(
+    () => [
+      {
+        label: 'P.Umum',
+        fullLabel: 'Produk Pinjaman: P.Umum',
+        client: chartTotals.pUmumClient,
+        outstanding: chartTotals.pUmumOs,
+      },
+      {
+        label: 'P.Mikro Bisnis',
+        fullLabel: 'Produk Pinjaman: P.Mikro Bisnis',
+        client: chartTotals.pMikroBisnisClient,
+        outstanding: chartTotals.pMikroBisnisOs,
+      },
+      {
+        label: 'P.Arta',
+        fullLabel: 'Produk Pinjaman: P.Arta',
+        client: chartTotals.pArtaClient,
+        outstanding: chartTotals.pArtaOs,
+      },
+      {
+        label: 'P.Renovasi',
+        fullLabel: 'Produk Pinjaman: P.Renovasi',
+        client: chartTotals.pRenovasiClient,
+        outstanding: chartTotals.pRenovasiOs,
+      },
+      {
+        label: 'PPD',
+        fullLabel: 'Produk Pinjaman: PPD',
+        client: chartTotals.ppdClient,
+        outstanding: chartTotals.ppdOs,
+      },
+      {
+        label: 'P.Sanitasi',
+        fullLabel: 'Produk Pinjaman: P.Sanitasi',
+        client: chartTotals.pSanitasiClient,
+        outstanding: chartTotals.pSanitasiOs,
+      },
+    ],
+    [chartTotals]
+  );
+
+  // Grafik 5: Efektivitas Setoran PAR Minggu Ke-1 s/d 5 per Staf (F–O)
   const tahapChartData = useMemo<TahapChartDatum[]>(() => {
     if (effectiveSelectedStaff !== 'ALL' && chartScopedRows.length === 1) {
       const row = chartScopedRows[0];
@@ -360,16 +422,17 @@ export function DetailParBulananSection({
       ];
     }
 
-    return chartScopedRows.map((row) => ({
-      label:
-        row.namaStaf.length > 11
-          ? `${row.namaStaf.slice(0, 10)}…`
-          : row.namaStaf,
-      fullLabel: `${row.namaStaf} (Minggu Ke-1 s/d 5)`,
-      setor: row.totalSetor,
-      tab: row.totalTab,
-      detailRow: row,
-    }));
+    return chartScopedRows.map((row) => {
+      const cleanShort = stripCtapStaffCodePrefix(row.namaStaf) || row.namaStaf;
+      return {
+        label:
+          cleanShort.length > 12 ? `${cleanShort.slice(0, 11)}…` : cleanShort,
+        fullLabel: `${row.namaStaf} (Minggu Ke-1 s/d 5)`,
+        setor: row.totalSetor,
+        tab: row.totalTab,
+        detailRow: row,
+      };
+    });
   }, [chartScopedRows, effectiveSelectedStaff]);
 
   const tableFilteredRows = useMemo(() => {
@@ -395,7 +458,9 @@ export function DetailParBulananSection({
           </div>
         </div>
         <div className="rounded-xl bg-slate-50 border border-slate-200 p-5 text-center text-xs text-slate-500">
-          Data analisis PAR belum tersedia. Silakan unggah file Excel laporan cabang terbaru melalui menu Pengaturan.
+          {lockedStaffMode && rawStaffRows.length > 0
+            ? `Data analisis PAR atas nama ${staffFilterName || 'Anda'} belum ditemukan pada sheet CTAP.`
+            : 'Data analisis PAR pada sheet CTAP belum tersedia. Silakan unggah file Excel laporan cabang terbaru melalui menu Pengaturan.'}
         </div>
       </div>
     );
@@ -403,7 +468,7 @@ export function DetailParBulananSection({
 
   return (
     <div className="space-y-5 pt-2">
-      {/* Header Bagian & Filter Nama Staf (Tanpa Filter Team) */}
+      {/* Header Bagian & Filter Nama Staf */}
       <div className="bg-[#004d4d] text-white rounded-2xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
@@ -412,7 +477,7 @@ export function DetailParBulananSection({
             </h2>
           </div>
 
-          {staffFilterName ? (
+          {lockedStaffMode ? (
             <div className="inline-flex items-center gap-2 self-start sm:self-auto px-3.5 py-2 rounded-xl bg-white/15 border border-white/20 text-xs font-bold text-white">
               <span className="text-teal-100">Staf:</span>
               <span>{allStaffRows[0]?.namaStaf || staffFilterName}</span>
@@ -477,9 +542,9 @@ export function DetailParBulananSection({
         </div>
       </div>
 
-      {/* Grid 4 Grafik Interaktif */}
+      {/* Grid Grafik Interaktif */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-        {/* Grafik 1: Komposisi Status dan Kondisi PAR (8 Status) */}
+        {/* Grafik 1: Komposisi Status dan Kondisi PAR (8 Status, P–AE / Total AF–AG) */}
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/90 space-y-3">
           <div>
             <h3 className="text-sm sm:text-base font-extrabold text-[#004d4d]">
@@ -549,7 +614,7 @@ export function DetailParBulananSection({
           </div>
         </div>
 
-        {/* Grafik 2: Sebaran PAR Berdasarkan Hari (Senin - Jumat) */}
+        {/* Grafik 2: Sebaran PAR Berdasarkan Hari (Senin - Jumat, AI–AR) */}
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/90 space-y-3">
           <div>
             <h3 className="text-sm sm:text-base font-extrabold text-[#004d4d]">
@@ -614,11 +679,11 @@ export function DetailParBulananSection({
           </div>
         </div>
 
-        {/* Grafik 3: Komposisi PAR Per Jenis Pinjaman */}
+        {/* Grafik 3: Kategori Top-Up / Reguler (AS–AX, Total AY–AZ) */}
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/90 space-y-3">
           <div>
             <h3 className="text-sm sm:text-base font-extrabold text-[#004d4d]">
-              3. Komposisi PAR Per Jenis Pinjaman
+              3. Kategori Top-Up / Reguler
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               Perbandingan Client dan Outstanding (Rp) antara Khusus, Non Top-Up, dan Reguler
@@ -679,11 +744,81 @@ export function DetailParBulananSection({
           </div>
         </div>
 
-        {/* Grafik 4: Efektivitas Setoran PAR Minggu Ke-1 s/d 5 per Staf */}
+        {/* Grafik 4: Sebaran PAR per Produk Pinjaman (BA–BL) */}
         <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/90 space-y-3">
           <div>
             <h3 className="text-sm sm:text-base font-extrabold text-[#004d4d]">
-              4. Efektivitas Setoran PAR Minggu Ke-1 s/d 5 per Staf
+              4. Sebaran PAR per Produk Pinjaman
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Perbandingan Client dan Outstanding (Rp) per produk pinjaman (P.Umum s/d P.Sanitasi)
+            </p>
+          </div>
+          <div className="w-full overflow-x-auto pb-1">
+            <div className="min-w-[460px] h-[290px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={productChartData}
+                  margin={{ top: 10, right: 10, left: 0, bottom: 18 }}
+                  barGap={5}
+                >
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                  <XAxis
+                    dataKey="label"
+                    interval={0}
+                    angle={-12}
+                    textAnchor="end"
+                    height={48}
+                    tick={{ fontSize: 10, fill: '#334155', fontWeight: 600 }}
+                    axisLine={{ stroke: '#cbd5e1' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    yAxisId="client"
+                    width={42}
+                    allowDecimals={false}
+                    tick={{ fontSize: 10, fill: '#004d4d', fontWeight: 600 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    yAxisId="os"
+                    orientation="right"
+                    width={62}
+                    tickFormatter={(v: number) => formatCompactRupiahAxis(v)}
+                    tick={{ fontSize: 10, fill: '#ea580c', fontWeight: 600 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <Tooltip content={<DualMetricTooltip />} />
+                  <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '4px' }} />
+                  <Bar
+                    yAxisId="client"
+                    dataKey="client"
+                    name="Client"
+                    fill="#004d4d"
+                    radius={[4, 4, 0, 0]}
+                    maxBarSize={26}
+                  />
+                  <Bar
+                    yAxisId="os"
+                    dataKey="outstanding"
+                    name="Outstanding (Rp)"
+                    fill="#ea580c"
+                    radius={[4, 4, 0, 0]}
+                    maxBarSize={26}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        </div>
+
+        {/* Grafik 5: Efektivitas Setoran PAR Minggu Ke-1 s/d 5 per Staf (F–O) */}
+        <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/90 space-y-3 xl:col-span-2">
+          <div>
+            <h3 className="text-sm sm:text-base font-extrabold text-[#004d4d]">
+              5. Efektivitas Setoran PAR Minggu Ke-1 s/d 5 per Staf
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               {effectiveSelectedStaff === 'ALL'
@@ -745,7 +880,7 @@ export function DetailParBulananSection({
         </div>
       </div>
 
-      {/* Tabel Ringkasan Detail PAR (Tanpa Kolom Team) */}
+      {/* Tabel Ringkasan Detail PAR (Sumber Baku Sheet CTAP A–BL) */}
       <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/90 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -755,7 +890,7 @@ export function DetailParBulananSection({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            {!staffFilterName && (
+            {!lockedStaffMode && (
               <div className="relative flex-1 sm:w-52">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -817,7 +952,7 @@ export function DetailParBulananSection({
                 </th>
                 <th
                   rowSpan={2}
-                  className="py-2 px-3 text-left font-bold sticky left-[44px] z-30 bg-[#004d4d] border-r border-teal-700/80 min-w-[140px] shadow-[2px_0_4px_rgba(0,0,0,0.08)]"
+                  className="py-2 px-3 text-left font-bold sticky left-[44px] z-30 bg-[#004d4d] border-r border-teal-700/80 min-w-[155px] shadow-[2px_0_4px_rgba(0,0,0,0.08)]"
                 >
                   Nama Staf
                 </th>
@@ -893,8 +1028,26 @@ export function DetailParBulananSection({
                 <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
                   Reguler
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold bg-[#003838]">
-                  Total Jenis Pinjaman
+                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70 bg-[#003838]">
+                  Total Top-Up / Reguler
+                </th>
+                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                  P.Umum
+                </th>
+                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                  P.Mikro Bisnis
+                </th>
+                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                  P.Arta
+                </th>
+                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                  P.Renovasi
+                </th>
+                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                  PPD
+                </th>
+                <th colSpan={2} className="py-1.5 px-2 text-center font-bold">
+                  P.Sanitasi
                 </th>
               </tr>
 
@@ -912,8 +1065,8 @@ export function DetailParBulananSection({
                 <th className="py-1.5 px-2 text-right font-semibold">Setor</th>
                 <th className="py-1.5 px-2 text-right font-semibold border-r border-teal-700/70">Tab</th>
 
-                {/* 9 Status Groups (8 status + Total Status) + 5 Hari + 4 Jenis Pinjaman (3 jenis + Total Jenis) = 18 pairs */}
-                {Array.from({ length: 18 }).map((_, idx) => (
+                {/* 9 Status (P–AG) + 5 Hari (AI–AR) + 4 Top-Up/Reguler (AS–AZ) + 6 Produk (BA–BL) = 24 pairs */}
+                {Array.from({ length: 24 }).map((_, idx) => (
                   <th
                     key={`pair-h-${idx}`}
                     colSpan={2}
@@ -931,7 +1084,7 @@ export function DetailParBulananSection({
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {tableFilteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={50} className="py-8 text-center text-slate-400">
+                  <td colSpan={62} className="py-8 text-center text-slate-400">
                     Tidak ada nama staf yang cocok dengan pencarian &quot;{tableSearch}&quot;.
                   </td>
                 </tr>
@@ -983,7 +1136,7 @@ export function DetailParBulananSection({
                       {formatNumberID(row.tahap5Tab)}
                     </td>
 
-                    {/* Helper pairs */}
+                    {/* 24 pasangan Client & Outstanding (P–AG, AI–AR, AS–AZ, BA–BL) */}
                     {[
                       [row.tidakBergerakClient, row.tidakBergerakOs, false],
                       [row.belumKetutupClient, row.belumKetutupOs, false],
@@ -1003,6 +1156,12 @@ export function DetailParBulananSection({
                       [row.nonTopUpClient, row.nonTopUpOs, false],
                       [row.regulerClient, row.regulerOs, false],
                       [row.totalJenisClient, row.totalJenisOs, true],
+                      [row.pUmumClient, row.pUmumOs, false],
+                      [row.pMikroBisnisClient, row.pMikroBisnisOs, false],
+                      [row.pArtaClient, row.pArtaOs, false],
+                      [row.pRenovasiClient, row.pRenovasiOs, false],
+                      [row.ppdClient, row.ppdOs, false],
+                      [row.pSanitasiClient, row.pSanitasiOs, false],
                     ].map(([clientVal, osVal, highlight], pairIdx) => (
                       <td key={`cell-pair-${pairIdx}`} colSpan={2} className="p-0">
                         <div className="grid grid-cols-[54px_112px] border-r border-slate-100">
@@ -1092,6 +1251,12 @@ export function DetailParBulananSection({
                     [tableTotals.nonTopUpClient, tableTotals.nonTopUpOs],
                     [tableTotals.regulerClient, tableTotals.regulerOs],
                     [tableTotals.totalJenisClient, tableTotals.totalJenisOs],
+                    [tableTotals.pUmumClient, tableTotals.pUmumOs],
+                    [tableTotals.pMikroBisnisClient, tableTotals.pMikroBisnisOs],
+                    [tableTotals.pArtaClient, tableTotals.pArtaOs],
+                    [tableTotals.pRenovasiClient, tableTotals.pRenovasiOs],
+                    [tableTotals.ppdClient, tableTotals.ppdOs],
+                    [tableTotals.pSanitasiClient, tableTotals.pSanitasiOs],
                   ].map(([totClient, totOs], pairIdx) => (
                     <td key={`tot-pair-${pairIdx}`} colSpan={2} className="p-0">
                       <div className="grid grid-cols-[54px_112px] border-r border-teal-700/70">

@@ -220,6 +220,73 @@ export function formatExcelDateWithWeekday(val: unknown): string {
   return raw;
 }
 
+export function splitExcelDateWeekdayParts(val: unknown): {
+  weekday: string;
+  dateText: string;
+} {
+  const formatted = formatExcelDateWithWeekday(val);
+  if (!formatted || formatted === '-') {
+    return { weekday: '', dateText: '-' };
+  }
+  const commaIdx = formatted.indexOf(',');
+  if (commaIdx > 0) {
+    const maybeDay = formatted.slice(0, commaIdx).trim();
+    const isIdDay = ID_WEEKDAYS.some(
+      (d) => d.toLowerCase() === maybeDay.toLowerCase()
+    );
+    if (isIdDay) {
+      const rest = formatted.slice(commaIdx + 1).trim();
+      return {
+        weekday: maybeDay,
+        dateText: rest || '-',
+      };
+    }
+  }
+  return { weekday: '', dateText: formatted };
+}
+
+export function getExcelDateMonthWeek(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number' && val > 20000 && val < 90000) {
+    const dt = new Date(Math.round((val - 25569) * 86400 * 1000));
+    if (!Number.isNaN(dt.getTime())) {
+      return Math.min(5, Math.max(1, Math.ceil(dt.getUTCDate() / 7)));
+    }
+  }
+  const raw = String(val).replace(/\s+/g, ' ').trim();
+  if (!raw || raw === '-') return null;
+  if (/^\d{5}$/.test(raw)) {
+    const serial = parseInt(raw, 10);
+    if (serial > 20000 && serial < 90000) {
+      const dt = new Date(Math.round((serial - 25569) * 86400 * 1000));
+      if (!Number.isNaN(dt.getTime())) {
+        return Math.min(5, Math.max(1, Math.ceil(dt.getUTCDate() / 7)));
+      }
+    }
+  }
+  const withoutWeekday = raw.replace(/^[A-Za-z]+,\s*/, '');
+  const textMatch = withoutWeekday.match(/^(\d{1,2})\s+[A-Za-z]{3,}\s+\d{4}$/);
+  if (textMatch) {
+    const d = parseInt(textMatch[1], 10);
+    if (d >= 1 && d <= 31) return Math.min(5, Math.ceil(d / 7));
+  }
+  const slashMatch = withoutWeekday.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (slashMatch) {
+    const d = parseInt(slashMatch[1], 10);
+    if (d >= 1 && d <= 31) return Math.min(5, Math.ceil(d / 7));
+  }
+  const isoMatch = withoutWeekday.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    const d = parseInt(isoMatch[3], 10);
+    if (d >= 1 && d <= 31) return Math.min(5, Math.ceil(d / 7));
+  }
+  const parsed = new Date(withoutWeekday);
+  if (!Number.isNaN(parsed.getTime()) && withoutWeekday.length >= 8) {
+    return Math.min(5, Math.max(1, Math.ceil(parsed.getDate() / 7)));
+  }
+  return null;
+}
+
 export function computeExcelRate(nper: number, pmt: number, pv: number): number {
   if (nper <= 0 || pv <= 0 || pmt <= 0) return 0;
   if (pmt * nper <= pv) return 0;

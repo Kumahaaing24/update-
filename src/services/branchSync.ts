@@ -28,15 +28,32 @@ import {
   normalizeNikText,
   sha256Hex,
 } from '../utils/authCrypto';
-import { isMsaOrFsaPosition } from '../utils/excelParser';
+import {
+  isAsmenPosition,
+  isMsaOrFsaPosition,
+  isTamuPosition,
+  sanitizeLainLainRange,
+  sanitizeMonitoringColumns,
+  sanitizeParColumns,
+  sanitizeParThresholds,
+  sanitizePencairanColumns,
+  sanitizeRekapSheetConfig,
+} from '../utils/excelParser';
 import type {
   AdmChecklistMap,
   AdminNotification,
   ExcelDataState,
   ExcelSheetsMap,
+  LainLainRangeConfig,
+  ManagerAssignedTarget,
   MarginTables,
+  MonitoringColumnsConfig,
   NotificationSoundId,
+  ParColumnsConfig,
   ParEstimationEntry,
+  ParThresholdsConfig,
+  PencairanColumnsConfig,
+  RekapSheetConfig,
   StaffMissionItem,
   StaffTargetReport,
   UserProfile,
@@ -50,6 +67,8 @@ export const SHEET_DOC_ID_MAP: Record<keyof ExcelSheetsMap, string> = {
   'DETAIL PENCAIRAN DAN TPK': 'DETAIL_PENCAIRAN',
   ADM: 'ADM',
   'LAIN-LAIN': 'LAIN_LAIN',
+  SPL: 'SPL',
+  CTAP: 'CTAP',
 };
 
 export const DOC_ID_TO_SHEET_NAME: Record<string, keyof ExcelSheetsMap> = {
@@ -60,6 +79,8 @@ export const DOC_ID_TO_SHEET_NAME: Record<string, keyof ExcelSheetsMap> = {
   DETAIL_PENCAIRAN: 'DETAIL PENCAIRAN DAN TPK',
   ADM: 'ADM',
   LAIN_LAIN: 'LAIN-LAIN',
+  SPL: 'SPL',
+  CTAP: 'CTAP',
 };
 
 function sanitizePrimitive(val: unknown): string | number | boolean {
@@ -94,6 +115,13 @@ export async function saveBranchConfigToCloud(params: {
   branchNotes: string[];
   marginTables: MarginTables;
   notificationSound?: NotificationSoundId;
+  lainLainRange?: LainLainRangeConfig;
+  monitoringColumns?: MonitoringColumnsConfig;
+  parColumns?: ParColumnsConfig;
+  pencairanColumns?: PencairanColumnsConfig;
+  bulananConfig?: RekapSheetConfig;
+  tahunanConfig?: RekapSheetConfig;
+  parThresholds?: ParThresholdsConfig;
   shareRevision?: number;
   sharedAtLabel?: string;
   sharedByName?: string;
@@ -119,6 +147,17 @@ export async function saveBranchConfigToCloud(params: {
   )
     .trim()
     .slice(0, 120);
+  const resolvedLainLainRange = sanitizeLainLainRange(params.lainLainRange);
+  const resolvedMonitoringColumns = sanitizeMonitoringColumns(
+    params.monitoringColumns
+  );
+  const resolvedParColumns = sanitizeParColumns(params.parColumns);
+  const resolvedPencairanColumns = sanitizePencairanColumns(
+    params.pencairanColumns
+  );
+  const resolvedBulananConfig = sanitizeRekapSheetConfig(params.bulananConfig);
+  const resolvedTahunanConfig = sanitizeRekapSheetConfig(params.tahunanConfig);
+  const resolvedParThresholds = sanitizeParThresholds(params.parThresholds);
 
   try {
     await setDoc(doc(db, 'branchConfig', 'main'), {
@@ -131,13 +170,20 @@ export async function saveBranchConfigToCloud(params: {
       branchNotes: params.branchNotes.slice(0, 100).map((n) => String(n).slice(0, 500)),
       marginTables: params.marginTables,
       notificationSound: params.notificationSound || 'chime',
+      lainLainRange: resolvedLainLainRange,
+      monitoringColumns: resolvedMonitoringColumns,
+      parColumns: resolvedParColumns,
+      pencairanColumns: resolvedPencairanColumns,
+      bulananConfig: resolvedBulananConfig,
+      tahunanConfig: resolvedTahunanConfig,
+      parThresholds: resolvedParThresholds,
       ...(resolvedShareRevision !== undefined
         ? { shareRevision: resolvedShareRevision }
         : {}),
-      ...(resolvedSharedAtLabel
+      ...(params.sharedAtLabel !== undefined || resolvedSharedAtLabel
         ? { sharedAtLabel: resolvedSharedAtLabel }
         : {}),
-      ...(resolvedSharedByName
+      ...(params.sharedByName !== undefined || resolvedSharedByName
         ? { sharedByName: resolvedSharedByName }
         : {}),
       updatedByUid: params.uid,
@@ -145,6 +191,32 @@ export async function saveBranchConfigToCloud(params: {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function clearExcelUploadMetadataInCloud(
+  uid: string
+): Promise<boolean> {
+  const path = 'branchConfig/main';
+  try {
+    await updateDoc(doc(db, 'branchConfig', 'main'), {
+      fileName: '',
+      uploadedAt: '',
+      lastUpdate: '',
+      shareRevision: 0,
+      sharedAtLabel: '',
+      sharedByName: '',
+      updatedByUid: uid,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code || '';
+    if (code === 'not-found') {
+      return false;
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+    return false;
   }
 }
 
@@ -311,11 +383,12 @@ export async function approveMemberRequestInCloud(params: {
 }): Promise<void> {
   const memberPath = `approvedMembers/${params.request.uid}`;
   const reqPath = `accessRequests/${params.request.uid}`;
-  const effectiveAccessMode: 'FULL' | 'SELECTED' = isMsaOrFsaPosition(
-    params.position
-  )
-    ? 'FULL'
-    : params.accessMode;
+  const effectiveAccessMode: 'FULL' | 'SELECTED' =
+    isMsaOrFsaPosition(params.position) ||
+    isAsmenPosition(params.position) ||
+    isTamuPosition(params.position)
+      ? 'FULL'
+      : params.accessMode;
   try {
     await setDoc(doc(db, 'approvedMembers', params.request.uid), {
       uid: params.request.uid,
@@ -438,6 +511,7 @@ export async function submitStaffTargetInCloud(params: {
       ak: (params.target.ak.trim() || '0').slice(0, 120),
       monitoring: (params.target.monitoring.trim() || '0').slice(0, 200),
       tpk: (params.target.tpk.trim() || '0').slice(0, 120),
+      tpkOs: ((params.target.tpkOs ?? '').trim() || '0').slice(0, 120),
       parNaikAgt: ((params.target.parNaikAgt ?? '').trim() || '0').slice(0, 64),
       parNaikOs: ((params.target.parNaikOs ?? '').trim() || '0').slice(0, 64),
       parNaikItems: safeNaikItems,
@@ -446,6 +520,7 @@ export async function submitStaffTargetInCloud(params: {
       parTurunItems: safeTurunItems,
       netParAgt: ((params.target.netParAgt ?? '').trim() || '0').slice(0, 64),
       netParOs: ((params.target.netParOs ?? '').trim() || '0').slice(0, 64),
+      hiddenFromStaff: Boolean(params.target.hiddenFromStaff),
       rencanaTarget: (params.target.rencanaTarget.trim() || '-').slice(0, 1000),
       status: 'SENT',
       sentAtLabel,
@@ -455,6 +530,20 @@ export async function submitStaffTargetInCloud(params: {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function hideStaffTargetFromStaffInCloud(
+  targetId: string
+): Promise<void> {
+  const path = `staffTargets/${targetId}`;
+  try {
+    await updateDoc(doc(db, 'staffTargets', targetId), {
+      hiddenFromStaff: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -1060,7 +1149,10 @@ export async function upsertStaffDirectoryInCloud(params: {
       ? 'MANAGER CABANG'
       : (params.position.trim() || 'STAF LAPANG').slice(0, 64);
     const resolvedAccessMode: 'FULL' | 'SELECTED' =
-      isOwner || isMsaOrFsaPosition(resolvedPosition)
+      isOwner ||
+      isMsaOrFsaPosition(resolvedPosition) ||
+      isAsmenPosition(resolvedPosition) ||
+      isTamuPosition(resolvedPosition)
         ? 'FULL'
         : params.accessMode;
     const resolvedEmail = (params.email ?? prev?.email ?? '').trim().toLowerCase().slice(0, 200);
@@ -2081,9 +2173,12 @@ export async function rebuildLoginIndexesInCloud(params: {
     const stDirId = getStaffDirectoryDocId(cleanNik);
     if (stDirId === ownerDirId || st.isOwner || dirMap.has(stDirId)) continue;
     const stPos = (st.position || 'STAF LAPANG').slice(0, 64);
-    const stAccessMode: 'FULL' | 'SELECTED' = isMsaOrFsaPosition(stPos)
-      ? 'FULL'
-      : ((st.accessMode || 'SELECTED') as 'FULL' | 'SELECTED');
+    const stAccessMode: 'FULL' | 'SELECTED' =
+      isMsaOrFsaPosition(stPos) ||
+      isAsmenPosition(stPos) ||
+      isTamuPosition(stPos)
+        ? 'FULL'
+        : ((st.accessMode || 'SELECTED') as 'FULL' | 'SELECTED');
     const stPayload = {
       id: stDirId,
       nik: cleanNik.slice(0, 64),
@@ -2182,7 +2277,10 @@ export async function rebuildLoginIndexesInCloud(params: {
       ? 'MANAGER CABANG'
       : (dir.position || 'STAF LAPANG').slice(0, 64);
     const resolvedAccess =
-      isOwnerEntry || isMsaOrFsaPosition(resolvedPos)
+      isOwnerEntry ||
+      isMsaOrFsaPosition(resolvedPos) ||
+      isAsmenPosition(resolvedPos) ||
+      isTamuPosition(resolvedPos)
         ? 'FULL'
         : dir.accessMode || 'SELECTED';
 
@@ -2307,5 +2405,197 @@ export async function rebuildLoginIndexesInCloud(params: {
   };
 }
 
+export async function clearOperationalReportDataInCloud(params: {
+  uid: string;
+  logDocIds?: string[];
+  memberUidsToRemove?: string[];
+}): Promise<void> {
+  const tasks: Promise<unknown>[] = [];
+  const ownerEmailLower = BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
 
+  // 1. Delete all 7 branchSheets documents
+  Object.values(SHEET_DOC_ID_MAP).forEach((docId) => {
+    tasks.push(
+      deleteDoc(doc(db, 'branchSheets', docId)).catch((err) => {
+        console.warn(`Gagal menghapus branchSheets/${docId}:`, err);
+      })
+    );
+  });
 
+  // 2. Reset admState/checklist
+  tasks.push(
+    setDoc(doc(db, 'admState', 'checklist'), {
+      items: {},
+      updatedByUid: params.uid,
+      updatedAt: serverTimestamp(),
+    }).catch((err) => {
+      handleFirestoreError(err, OperationType.WRITE, 'admState/checklist');
+    })
+  );
+
+  // 3. Delete all completionLogs documents (adminEmail + explicit IDs)
+  const logIds = new Set<string>((params.logDocIds || []).filter(Boolean));
+  try {
+    const logsSnap = await getDocs(
+      query(
+        collection(db, 'completionLogs'),
+        where('adminEmail', '==', BOOTSTRAP_ADMIN_EMAIL)
+      )
+    );
+    logsSnap.forEach((d) => logIds.add(d.id));
+  } catch (err) {
+    console.warn('Gagal membaca completionLogs untuk pembersihan:', err);
+  }
+  logIds.forEach((id) => {
+    tasks.push(
+      deleteDoc(doc(db, 'completionLogs', id)).catch((err) => {
+        console.warn(`Gagal menghapus completionLogs/${id}:`, err);
+      })
+    );
+  });
+
+  // 4. Delete non-owner & non-current-user approvedMembers (never touch staffTargets, staffDirectory, login indexes, or branchAccess)
+  const memberUids = new Set<string>(
+    (params.memberUidsToRemove || []).filter(
+      (id) => Boolean(id) && id !== params.uid
+    )
+  );
+  try {
+    const membersSnap = await getDocs(
+      query(
+        collection(db, 'approvedMembers'),
+        where('adminEmail', '==', BOOTSTRAP_ADMIN_EMAIL)
+      )
+    );
+    membersSnap.forEach((d) => {
+      const data = d.data() as Partial<CloudApprovedMemberDoc>;
+      const emailLower = String(data.email || '').trim().toLowerCase();
+      if (d.id !== params.uid && emailLower !== ownerEmailLower) {
+        memberUids.add(d.id);
+      }
+    });
+  } catch (err) {
+    console.warn('Gagal membaca approvedMembers untuk pembersihan:', err);
+  }
+  memberUids.forEach((memberUid) => {
+    tasks.push(
+      deleteDoc(doc(db, 'approvedMembers', memberUid)).catch((err) => {
+        console.warn(`Gagal menghapus approvedMembers/${memberUid}:`, err);
+      })
+    );
+  });
+
+  await Promise.allSettled(tasks);
+}
+
+export function getManagerAssignedTargetDocId(nik: string): string {
+  const normalized = normalizeNikText(nik);
+  const slug = normalized
+    .replace(/[^A-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64);
+  let hash = 0;
+  for (let i = 0; i < normalized.length; i++) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) >>> 0;
+  }
+  return `tgt_nik_${slug || 'nik'}_${hash.toString(36)}`.slice(0, 120);
+}
+
+export async function saveManagerAssignedTargetInCloud(params: {
+  uid: string;
+  staffName: string;
+  staffNik: string;
+  netAnggota: number;
+  monitoring: number;
+  jumlahTpk: number;
+  nominalTpk: number;
+  pu: number;
+  outstandingPar: number;
+  assignedBy: string;
+  assignedRole: 'MANAJER' | 'ASMEN';
+  updatedAtLabel: string;
+}): Promise<ManagerAssignedTarget> {
+  const cleanNik = String(params.staffNik || '').trim().slice(0, 64);
+  const normalizedNik = normalizeNikText(cleanNik).slice(0, 64);
+  const cleanName = String(params.staffName || '').trim().toUpperCase().slice(0, 120);
+  if (!cleanNik || !normalizedNik || !cleanName) {
+    throw new Error('NIK dan Nama Staf tujuan wajib valid.');
+  }
+
+  const docId = getManagerAssignedTargetDocId(cleanNik);
+  const path = `managerAssignedTargets/${docId}`;
+
+  const clampInt = (n: number) =>
+    Math.min(100000000, Math.max(0, Math.round(Number.isFinite(n) ? n : 0)));
+  const clampNum = (n: number) =>
+    Math.min(1000000000000, Math.max(0, Math.round(Number.isFinite(n) ? n : 0)));
+  const clampNegativePar = (n: number) => {
+    const rounded = Math.round(Number.isFinite(n) ? n : 0);
+    if (rounded === 0) return 0;
+    return Math.max(-1000000000000, -Math.abs(rounded));
+  };
+
+  const netAnggota = clampInt(params.netAnggota);
+  const monitoring = clampInt(params.monitoring);
+  const jumlahTpk = clampInt(params.jumlahTpk);
+  const nominalTpk = clampNum(params.nominalTpk);
+  const pu = clampInt(params.pu);
+  const outstandingPar = clampNegativePar(params.outstandingPar);
+  const assignedBy = String(params.assignedBy || 'MANAJER').trim().slice(0, 120) || 'MANAJER';
+  const assignedRole: 'MANAJER' | 'ASMEN' =
+    params.assignedRole === 'ASMEN' ? 'ASMEN' : 'MANAJER';
+  const updatedAtLabel = String(params.updatedAtLabel || '').trim().slice(0, 64);
+
+  try {
+    await setDoc(doc(db, 'managerAssignedTargets', docId), {
+      id: docId,
+      staffName: cleanName,
+      staffNik: cleanNik,
+      normalizedNik,
+      netAnggota,
+      monitoring,
+      jumlahTpk,
+      nominalTpk,
+      pu,
+      outstandingPar,
+      assignedBy,
+      assignedRole,
+      assignedByUid: params.uid,
+      updatedAtLabel,
+      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+
+  return {
+    id: docId,
+    staffName: cleanName,
+    staffNik: cleanNik,
+    normalizedNik,
+    netAnggota,
+    monitoring,
+    jumlahTpk,
+    nominalTpk,
+    pu,
+    outstandingPar,
+    assignedBy,
+    assignedRole,
+    assignedByUid: params.uid,
+    updatedAtLabel,
+  };
+}
+
+export async function deleteManagerAssignedTargetInCloud(
+  targetId: string
+): Promise<void> {
+  const cleanId = String(targetId || '').trim();
+  if (!cleanId) return;
+  const path = `managerAssignedTargets/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'managerAssignedTargets', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

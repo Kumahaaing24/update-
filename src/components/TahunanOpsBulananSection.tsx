@@ -18,29 +18,68 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { RekapRow } from '../types/branch';
+import type { GenericSheetRow } from '../types/branch';
 import { isSummaryRow, matchesStaffFilter } from '../utils/excelParser';
 import { formatNumberID, parseNumericValue } from '../utils/formatters';
 
 interface TahunanOpsBulananSectionProps {
-  tahunanRows: RekapRow[];
+  splRows: GenericSheetRow[];
   staffFilterName?: string | null;
+  staffFilterCandidates?: string[] | null;
 }
 
-const TAHUNAN_OPS_COL = {
-  nama: 26, // AA - Dusun Name / Nama Staf Lapang
-  jumlahCenter: 27, // AB - Jumlah Center
-  jumlahMember: 29, // AD - Jumlah Member
-  clientMb: 30, // AE - Client MB (Mikro Bisnis)
-  clientPpd: 31, // AF - Client PPD
-  clientSan: 32, // AG - Client SAN
-  clientArta: 33, // AH - Client ARTA
-  clientPrr: 34, // AI - Client PRR
-  clientPertanian: 35, // AJ - Client Pertanian
-  jumlahClient: 36, // AK - Jumlah Client
-  anggotaTidakBayar: 37, // AL - Anggota Tidak Bergerak / Tidak Bayar
-  rekPinjamanAktif: 53, // BB - Rekening Pinjaman Aktif
+// Pemetaan kolom sheet SPL (rentang kolom A=0 sampai AG=32, Baris 1 Header, Baris 2+ Data Staf)
+const SPL_MAX_COL_COUNT = 33; // A (0) .. AG (32)
+
+const SPL_COL = {
+  nama: 0, // A - Dusun Name (Nama Staf Lapang)
+  jumlahCenter: 1, // B - Jumlah Center
+  jumlahMember: 3, // D - Jumlah Member
+  clientMb: 4, // E - MB (Mikro Bisnis)
+  clientPpd: 5, // F - PPD
+  clientSan: 6, // G - SAN
+  clientArta: 7, // H - ARTA
+  clientPrr: 8, // I - PRR
+  clientPertanian: 9, // J - Pertanian
+  jumlahClient: 10, // K - Jumlah Client
+  anggotaTidakBayar: 11, // L - Anggota Tidak Bayar
+  rekPinjamanAktif: 27, // AB - Rek. Pinjaman Aktif
 } as const;
+
+function normalizeHeaderText(val: unknown): string {
+  return String(val ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+function getSplCell(
+  row: GenericSheetRow,
+  colIndex: number,
+  fallbackHeaders: string[]
+): unknown {
+  if (Array.isArray(row._cols) && colIndex < SPL_MAX_COL_COUNT) {
+    const val = row._cols[colIndex];
+    if (val !== undefined && val !== null && val !== '') {
+      return val;
+    }
+    // Jika _cols ada namun sel kosong, tetap cek agar 0 tidak tertimpa header lain
+    if (colIndex < row._cols.length) {
+      return val ?? '';
+    }
+  }
+
+  const normalizedFallbacks = fallbackHeaders.map((h) => normalizeHeaderText(h));
+  for (const [k, v] of Object.entries(row)) {
+    if (k.startsWith('_')) continue;
+    const normKey = normalizeHeaderText(k);
+    if (normalizedFallbacks.includes(normKey)) {
+      return v;
+    }
+  }
+  return '';
+}
 
 interface TahunanOpsStaffRow {
   key: string;
@@ -125,58 +164,87 @@ function toShortStaffLabel(name: string): string {
 }
 
 export function TahunanOpsBulananSection({
-  tahunanRows,
+  splRows,
   staffFilterName = null,
+  staffFilterCandidates = null,
 }: TahunanOpsBulananSectionProps) {
-  const isStaffMode = Boolean(staffFilterName);
+  const activeStaffFilter =
+    staffFilterCandidates && staffFilterCandidates.length > 0
+      ? staffFilterCandidates
+      : staffFilterName;
+  const isStaffMode = Boolean(activeStaffFilter);
 
   const parsedRows = useMemo<TahunanOpsStaffRow[]>(() => {
     const out: TahunanOpsStaffRow[] = [];
 
-    tahunanRows.forEach((r, idx) => {
-      const cols = Array.isArray(r._cols) ? r._cols : [];
-      const rawAA = String(cols[TAHUNAN_OPS_COL.nama] ?? '')
+    splRows.forEach((r, idx) => {
+      const rawNama = String(
+        getSplCell(r, SPL_COL.nama, ['DUSUN NAME', 'NAMA STAF', 'NAMA STAF LAPANG']) ??
+          ''
+      )
+        .replace(/[\r\n]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
 
-      if (!rawAA || isNonStaffLabel(rawAA)) return;
+      if (!rawNama || isNonStaffLabel(rawNama)) return;
+
+      const rawMemberCell = getSplCell(r, SPL_COL.jumlahMember, ['JUMLAH MEMBER']);
+      const rawClientCell = getSplCell(r, SPL_COL.jumlahClient, ['JUMLAH CLIENT']);
+      const rawRekAktifCell = getSplCell(r, SPL_COL.rekPinjamanAktif, [
+        'REK. PINJAMAN AKTIF',
+        'REK PINJAMAN AKTIF',
+        'REKENING PINJAMAN AKTIF',
+      ]);
 
       if (
-        isTextHeaderCell(cols[TAHUNAN_OPS_COL.jumlahMember]) ||
-        isTextHeaderCell(cols[TAHUNAN_OPS_COL.jumlahClient]) ||
-        isTextHeaderCell(cols[TAHUNAN_OPS_COL.rekPinjamanAktif])
+        isTextHeaderCell(rawMemberCell) ||
+        isTextHeaderCell(rawClientCell) ||
+        isTextHeaderCell(rawRekAktifCell)
       ) {
         return;
       }
 
-      if (!matchesStaffFilter(rawAA, staffFilterName)) return;
+      if (!matchesStaffFilter(rawNama, activeStaffFilter)) return;
 
       out.push({
-        key: `${idx}_${rawAA}`,
-        nama: rawAA,
-        shortName: toShortStaffLabel(rawAA),
-        jumlahCenter: parseNumericValue(cols[TAHUNAN_OPS_COL.jumlahCenter]),
-        jumlahMember: parseNumericValue(cols[TAHUNAN_OPS_COL.jumlahMember]),
-        jumlahClient: parseNumericValue(cols[TAHUNAN_OPS_COL.jumlahClient]),
+        key: `${idx}_${rawNama}`,
+        nama: rawNama,
+        shortName: toShortStaffLabel(rawNama),
+        jumlahCenter: parseNumericValue(
+          getSplCell(r, SPL_COL.jumlahCenter, ['JUMLAH CENTER'])
+        ),
+        jumlahMember: parseNumericValue(rawMemberCell),
+        jumlahClient: parseNumericValue(rawClientCell),
         anggotaTidakBayar: parseNumericValue(
-          cols[TAHUNAN_OPS_COL.anggotaTidakBayar]
+          getSplCell(r, SPL_COL.anggotaTidakBayar, [
+            'ANGGOTA TIDAK BAYAR',
+            'TIDAK BAYAR',
+          ])
         ),
-        rekPinjamanAktif: parseNumericValue(
-          cols[TAHUNAN_OPS_COL.rekPinjamanAktif]
+        rekPinjamanAktif: parseNumericValue(rawRekAktifCell),
+        clientMb: parseNumericValue(
+          getSplCell(r, SPL_COL.clientMb, ['MB', 'MB (MIKRO BISNIS)', 'MIKRO BISNIS'])
         ),
-        clientMb: parseNumericValue(cols[TAHUNAN_OPS_COL.clientMb]),
-        clientPpd: parseNumericValue(cols[TAHUNAN_OPS_COL.clientPpd]),
-        clientSan: parseNumericValue(cols[TAHUNAN_OPS_COL.clientSan]),
-        clientArta: parseNumericValue(cols[TAHUNAN_OPS_COL.clientArta]),
-        clientPrr: parseNumericValue(cols[TAHUNAN_OPS_COL.clientPrr]),
+        clientPpd: parseNumericValue(
+          getSplCell(r, SPL_COL.clientPpd, ['PPD', 'CLIENT PPD'])
+        ),
+        clientSan: parseNumericValue(
+          getSplCell(r, SPL_COL.clientSan, ['SAN', 'CLIENT SAN'])
+        ),
+        clientArta: parseNumericValue(
+          getSplCell(r, SPL_COL.clientArta, ['ARTA', 'CLIENT ARTA'])
+        ),
+        clientPrr: parseNumericValue(
+          getSplCell(r, SPL_COL.clientPrr, ['PRR', 'CLIENT PRR'])
+        ),
         clientPertanian: parseNumericValue(
-          cols[TAHUNAN_OPS_COL.clientPertanian]
+          getSplCell(r, SPL_COL.clientPertanian, ['PERTANIAN', 'CLIENT PERTANIAN'])
         ),
       });
     });
 
     return out;
-  }, [tahunanRows, staffFilterName]);
+  }, [splRows, activeStaffFilter]);
 
   const totals = useMemo(() => {
     return parsedRows.reduce(
@@ -324,8 +392,8 @@ export function TahunanOpsBulananSection({
 
       {parsedRows.length === 0 ? (
         <div className="bg-white rounded-2xl p-6 border border-slate-200/80 text-center text-xs sm:text-sm text-slate-500">
-          Belum ada data operasional pada blok kolom AA–BB dari sheet{' '}
-          <strong>TAHUNAN</strong>. Unggah file laporan Excel lengkap untuk
+          Belum ada data operasional pada rentang kolom A–AG dari sheet{' '}
+          <strong>SPL</strong>. Unggah file laporan Excel lengkap untuk
           menampilkan ringkasan keanggotaan dan sebaran produk pinjaman.
         </div>
       ) : (

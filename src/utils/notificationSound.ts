@@ -166,8 +166,8 @@ export async function showSystemDeviceNotification(params: {
     vibrate?: number[];
   } = {
     body: params.body,
-    icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
     tag: params.tag,
     renotify: true,
     silent: Boolean(params.silent),
@@ -189,7 +189,7 @@ export async function showSystemDeviceNotification(params: {
   try {
     new Notification(params.title, {
       body: params.body,
-      icon: '/pwa-192x192.png',
+      icon: '/icon-192.png',
       tag: params.tag,
       silent: Boolean(params.silent),
     });

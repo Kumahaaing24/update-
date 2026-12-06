@@ -1,32 +1,52 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
+  ClipboardList,
+  Minus,
   Plus,
+  RotateCcw,
+  Save,
   Search,
   Send,
+  ShieldCheck,
+  Target,
   Trash2,
   Users,
 } from 'lucide-react';
 import type {
+  EligibleTargetStaffOption,
   ExcelSheetsMap,
+  ManagerAssignedTarget,
   ParEstimationEntry,
+  ParThresholdsConfig,
   StaffTargetReport,
   UserProfile,
 } from '../types/branch';
+import { normalizeNikText } from '../utils/authCrypto';
+import {
+  createGlobalStaffSessionFilter,
+  DEFAULT_PAR_THRESHOLDS,
+  formatThresholdPctValue,
+  sanitizeParThresholds,
+} from '../utils/excelParser';
 import { formatNumberID, formatRupiah } from '../utils/formatters';
 
 interface LainLainViewProps {
   profile: UserProfile;
   isManagerOrAdmin: boolean;
+  readOnly?: boolean;
   cloudUserUid: string | null;
   branchNotes: string[];
-  sheets: ExcelSheetsMap;
+  sheets?: ExcelSheetsMap;
   staffTargets: StaffTargetReport[];
+  onValidationError?: (message: string) => void;
   onSubmitTarget: (input: {
     am: string;
     ak: string;
     monitoring: string;
     tpk: string;
+    tpkOs: string;
     parNaikAgt: string;
     parNaikOs: string;
     parNaikItems: ParEstimationEntry[];
@@ -37,10 +57,32 @@ interface LainLainViewProps {
     netParOs: string;
     rencanaTarget: string;
   }) => Promise<void> | void;
-  onDeleteTarget: (targetId: string) => Promise<void> | void;
+  onDeleteTarget: (
+    targetId: string,
+    scope?: 'staff' | 'manager'
+  ) => Promise<void> | void;
   onClearAllTargets: () => Promise<void> | void;
   onAddNote: (note: string) => void;
   onDeleteNote: (index: number) => void;
+  eligibleTargetStaff?: EligibleTargetStaffOption[];
+  managerAssignedTargets?: ManagerAssignedTarget[];
+  onSaveAssignedTarget?: (input: {
+    staffNik: string;
+    staffName: string;
+    netAnggota: number;
+    monitoring: number;
+    jumlahTpk: number;
+    nominalTpk: number;
+    pu: number;
+    outstandingPar: number;
+  }) => Promise<void> | void;
+  onDeleteAssignedTarget?: (targetId: string) => Promise<void> | void;
+  canManageParThresholds?: boolean;
+  parThresholds?: ParThresholdsConfig;
+  onSaveParThresholds?: (
+    thresholds: ParThresholdsConfig
+  ) => Promise<void> | void;
+  onResetParThresholds?: () => Promise<void> | void;
 }
 
 const createEmptyParEntry = (): ParEstimationEntry => ({
@@ -72,53 +114,88 @@ function parseTargetNumber(val: unknown): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function sanitizeIntegerInput(val: string): string {
+  return val.replace(/\D/g, '').slice(0, 9);
+}
+
 function sanitizeRupiahInput(val: string): string {
   const digits = val.replace(/\D/g, '').slice(0, 15);
   if (!digits) return '';
   return Number(digits).toLocaleString('id-ID');
 }
 
+function sanitizeDecimalPctInput(val: string): string {
+  const cleaned = val.replace(/,/g, '.').replace(/[^0-9.]/g, '');
+  const parts = cleaned.split('.');
+  if (parts.length <= 1) {
+    return parts[0].slice(0, 3);
+  }
+  return `${parts[0].slice(0, 3)}.${parts.slice(1).join('').slice(0, 2)}`;
+}
+
+function parseDecimalPctValue(val: string): number {
+  const normalized = String(val ?? '')
+    .trim()
+    .replace(/,/g, '.');
+  if (!normalized || normalized === '.') return Number.NaN;
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : Number.NaN;
+}
+
+function isPlaceholderText(val?: string | null): boolean {
+  const s = String(val ?? '').trim().toLowerCase();
+  return (
+    !s ||
+    s === '-' ||
+    s === '—' ||
+    s === 'nihil' ||
+    s === 'tidak ada' ||
+    s === 'none' ||
+    s === '0'
+  );
+}
+
 function formatSignedCount(val: number): string {
-  const safe = Number.isFinite(val) ? val : 0;
+  const safe = Number.isFinite(val) ? Math.round(val) : 0;
   if (safe > 0) return `+${formatNumberID(safe)}`;
   if (safe < 0) return `-${formatNumberID(Math.abs(safe))}`;
   return '0';
 }
 
 function formatSignedRupiah(val: number): string {
-  const safe = Number.isFinite(val) ? val : 0;
+  const safe = Number.isFinite(val) ? Math.round(val) : 0;
   if (safe > 0) return `+${formatRupiah(safe)}`;
-  if (safe < 0) return formatRupiah(safe);
+  if (safe < 0) return `-${formatRupiah(Math.abs(safe))}`;
   return 'Rp 0';
 }
 
-function getNetParColorClass(val: number, isDarkSurface = false): string {
-  const safe = Number.isFinite(val) ? val : 0;
-  if (safe > 0) return isDarkSurface ? 'text-teal-300' : 'text-[#004d4d]';
-  if (safe < 0) return isDarkSurface ? 'text-orange-300' : 'text-orange-600';
+function getParColorClass(val: number, isDarkSurface = false): string {
+  const safe = Number.isFinite(val) ? Math.round(val) : 0;
+  if (safe > 0) return isDarkSurface ? 'text-rose-300' : 'text-rose-600';
+  if (safe < 0) return isDarkSurface ? 'text-emerald-300' : 'text-emerald-700';
   return isDarkSurface ? 'text-white' : 'text-slate-900';
 }
 
 function hasParEntryContent(entry?: ParEstimationEntry | null): boolean {
   if (!entry) return false;
   return Boolean(
-    entry.namaAnggota?.trim() ||
-      entry.center?.trim() ||
-      parseTargetNumber(entry.outstanding) > 0 ||
-      entry.keterangan?.trim()
+    !isPlaceholderText(entry.namaAnggota) ||
+      !isPlaceholderText(entry.center) ||
+      Math.abs(parseTargetNumber(entry.outstanding)) > 0 ||
+      !isPlaceholderText(entry.keterangan)
   );
 }
 
 function countMembersInEntry(entry: ParEstimationEntry): number {
   const rawName = (entry.namaAnggota || '').trim();
-  if (rawName) {
+  if (rawName && !isPlaceholderText(rawName)) {
     const parts = rawName
       .split(/[\n,;]+/)
       .map((s) => s.trim())
-      .filter(Boolean);
+      .filter((s) => s && !isPlaceholderText(s));
     return parts.length > 0 ? parts.length : 1;
   }
-  if (hasParEntryContent(entry)) return 1;
+  if (Math.abs(parseTargetNumber(entry.outstanding)) > 0) return 1;
   return 0;
 }
 
@@ -135,15 +212,15 @@ function getParSideSummary(
     let totalAgt = 0;
     let totalOs = 0;
     validEntries.forEach((e) => {
-      const osVal = parseTargetNumber(e.outstanding);
+      const osVal = Math.abs(parseTargetNumber(e.outstanding));
       totalOs += osVal;
       totalAgt += countMembersInEntry(e);
     });
     return { entries: validEntries, totalAgt, totalOs };
   }
 
-  const agt = parseTargetNumber(fallbackAgt);
-  const os = parseTargetNumber(fallbackOs);
+  const agt = Math.abs(parseTargetNumber(fallbackAgt));
+  const os = Math.abs(parseTargetNumber(fallbackOs));
   return {
     entries: [],
     totalAgt: Number.isFinite(agt) ? agt : 0,
@@ -151,26 +228,183 @@ function getParSideSummary(
   };
 }
 
+function computeSignedParMetrics(
+  naikSummary: { totalAgt: number; totalOs: number },
+  turunSummary: { totalAgt: number; totalOs: number }
+): {
+  naikAgt: number;
+  naikOs: number;
+  turunAgt: number;
+  turunOs: number;
+  netParAgt: number;
+  netParOs: number;
+} {
+  const naikAgt = Math.abs(naikSummary.totalAgt);
+  const naikOs = Math.abs(naikSummary.totalOs);
+  const turunAgt = -Math.abs(turunSummary.totalAgt);
+  const turunOs = -Math.abs(turunSummary.totalOs);
+  return {
+    naikAgt,
+    naikOs,
+    turunAgt,
+    turunOs,
+    netParAgt: naikAgt + turunAgt,
+    netParOs: naikOs + turunOs,
+  };
+}
+
 export function LainLainView({
   profile,
   isManagerOrAdmin,
+  readOnly = false,
   cloudUserUid,
   branchNotes,
-  sheets,
   staffTargets,
+  onValidationError,
   onSubmitTarget,
   onDeleteTarget,
   onClearAllTargets,
   onAddNote,
   onDeleteNote,
+  eligibleTargetStaff = [],
+  managerAssignedTargets = [],
+  onSaveAssignedTarget,
+  onDeleteAssignedTarget,
+  canManageParThresholds,
+  parThresholds,
+  onSaveParThresholds,
+  onResetParThresholds,
 }: LainLainViewProps) {
   const [noteInput, setNoteInput] = useState('');
+  const sessionFilter = useMemo(
+    () => createGlobalStaffSessionFilter(profile),
+    [profile]
+  );
+  const effectiveReadOnly = readOnly || sessionFilter.isReadOnlyGuest;
+  const effectiveIsManager =
+    isManagerOrAdmin &&
+    sessionFilter.canEditBranchConfig &&
+    !effectiveReadOnly;
+  const effectiveCanManageParThresholds =
+    Boolean(
+      canManageParThresholds ??
+        (sessionFilter.roleScope === 'MANAJER' ||
+          sessionFilter.roleScope === 'ASMEN')
+    ) && !effectiveReadOnly;
 
-  // Form inputs: AM, AK, Monitoring, TPK, Keterangan / Rencana
+  // Standar Ambang Batas Kesehatan PAR (khusus MANAJER & ASMEN)
+  const resolvedParThresholds = useMemo(
+    () => sanitizeParThresholds(parThresholds),
+    [parThresholds]
+  );
+  const [sehatMaxInput, setSehatMaxInput] = useState<string>(
+    String(resolvedParThresholds.sehatMax)
+  );
+  const [waspadaMaxInput, setWaspadaMaxInput] = useState<string>(
+    String(resolvedParThresholds.waspadaMax)
+  );
+  const [thresholdError, setThresholdError] = useState<string | null>(null);
+  const [savingThresholds, setSavingThresholds] = useState(false);
+
+  useEffect(() => {
+    setSehatMaxInput(String(resolvedParThresholds.sehatMax));
+    setWaspadaMaxInput(String(resolvedParThresholds.waspadaMax));
+    setThresholdError(null);
+  }, [resolvedParThresholds.sehatMax, resolvedParThresholds.waspadaMax]);
+
+  const parsedSehatInput = parseDecimalPctValue(sehatMaxInput);
+  const parsedWaspadaInput = parseDecimalPctValue(waspadaMaxInput);
+  const isDraftThresholdValid =
+    Number.isFinite(parsedSehatInput) &&
+    Number.isFinite(parsedWaspadaInput) &&
+    parsedSehatInput > 0 &&
+    parsedSehatInput < 100 &&
+    parsedWaspadaInput > parsedSehatInput &&
+    parsedWaspadaInput <= 100;
+
+  const previewThresholds: ParThresholdsConfig = isDraftThresholdValid
+    ? { sehatMax: parsedSehatInput, waspadaMax: parsedWaspadaInput }
+    : resolvedParThresholds;
+  const previewSehatText = formatThresholdPctValue(previewThresholds.sehatMax);
+  const previewWaspadaText = formatThresholdPctValue(
+    previewThresholds.waspadaMax
+  );
+
+  const handleSaveThresholds = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!effectiveCanManageParThresholds || !onSaveParThresholds) return;
+
+    const sehatVal = parseDecimalPctValue(sehatMaxInput);
+    const waspadaVal = parseDecimalPctValue(waspadaMaxInput);
+
+    if (!Number.isFinite(sehatVal) || sehatVal <= 0 || sehatVal >= 100) {
+      const msg =
+        'Batas Maksimal SEHAT (%) harus berupa angka lebih dari 0 dan kurang dari 100.';
+      setThresholdError(msg);
+      onValidationError?.(msg);
+      return;
+    }
+    if (!Number.isFinite(waspadaVal) || waspadaVal <= 0 || waspadaVal > 100) {
+      const msg =
+        'Batas Maksimal WASPADA (%) harus berupa angka antara 0 dan 100.';
+      setThresholdError(msg);
+      onValidationError?.(msg);
+      return;
+    }
+    if (waspadaVal <= sehatVal) {
+      const msg =
+        'Batas Maksimal WASPADA (%) harus lebih besar dari Batas Maksimal SEHAT (%).';
+      setThresholdError(msg);
+      onValidationError?.(msg);
+      return;
+    }
+
+    setThresholdError(null);
+    setSavingThresholds(true);
+    try {
+      await onSaveParThresholds({
+        sehatMax: sehatVal,
+        waspadaMax: waspadaVal,
+      });
+    } finally {
+      setSavingThresholds(false);
+    }
+  };
+
+  const handleResetThresholds = async () => {
+    if (!effectiveCanManageParThresholds || !onResetParThresholds) return;
+    setThresholdError(null);
+    setSehatMaxInput(String(DEFAULT_PAR_THRESHOLDS.sehatMax));
+    setWaspadaMaxInput(String(DEFAULT_PAR_THRESHOLDS.waspadaMax));
+    setSavingThresholds(true);
+    try {
+      await onResetParThresholds();
+    } finally {
+      setSavingThresholds(false);
+    }
+  };
+
+  // Form inputs: Penetapan Target Staf (MANAJER & ASMEN)
+  const [selectedAssignNik, setSelectedAssignNik] = useState('');
+  const [assignNetAnggota, setAssignNetAnggota] = useState('0');
+  const [assignMonitoring, setAssignMonitoring] = useState('0');
+  const [assignJumlahTpk, setAssignJumlahTpk] = useState('0');
+  const [assignNominalTpk, setAssignNominalTpk] = useState('0');
+  const [assignPu, setAssignPu] = useState('0');
+  const [assignOutstandingPar, setAssignOutstandingPar] = useState('0');
+  const [assignErrors, setAssignErrors] = useState<Record<string, boolean>>({});
+  const [assignErrorMsg, setAssignErrorMsg] = useState<string | null>(null);
+  const [assignSaving, setAssignSaving] = useState(false);
+  const [confirmDeleteAssignedId, setConfirmDeleteAssignedId] = useState<
+    string | null
+  >(null);
+
+  // Form inputs: AM, AK, Monitoring, Jumlah TPK, Nominal TPK (Rp), Keterangan / Rencana
   const [amInput, setAmInput] = useState('');
   const [akInput, setAkInput] = useState('');
   const [monitoringInput, setMonitoringInput] = useState('');
   const [tpkInput, setTpkInput] = useState('');
+  const [tpkOsInput, setTpkOsInput] = useState('');
   const [rencanaInput, setRencanaInput] = useState('');
 
   // Form inputs: Estimasi Kenaikan & Penurunan PAR (multi-anggota)
@@ -181,16 +415,173 @@ export function LainLainView({
     createEmptyParEntry(),
   ]);
 
+  const [fieldErrors, setFieldErrors] = useState<Record<string, boolean>>({});
+  const [missingFieldLabels, setMissingFieldLabels] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [managerSearch, setManagerSearch] = useState('');
+  const [expandedTargetIds, setExpandedTargetIds] = useState<
+    Record<string, boolean>
+  >({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
-  const lainRows = sheets['LAIN-LAIN'] || [];
-  const keys =
-    lainRows.length > 0
-      ? Object.keys(lainRows[0]).filter((k) => k !== '_cols')
-      : [];
+  const clearFieldError = (key: string) => {
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const clearAssignError = (key: string) => {
+    setAssignErrorMsg(null);
+    setAssignErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const myAssignedTarget = useMemo(() => {
+    const myNormNik = normalizeNikText(profile.nik);
+    return (
+      managerAssignedTargets.find((item) => {
+        if (
+          myNormNik &&
+          myNormNik !== '-' &&
+          normalizeNikText(item.staffNik) === myNormNik
+        ) {
+          return true;
+        }
+        return (
+          sessionFilter.isStaffRestricted &&
+          sessionFilter.matches(item.staffName)
+        );
+      }) || null
+    );
+  }, [managerAssignedTargets, profile.nik, sessionFilter]);
+
+  const sortedAssignedTargets = useMemo(() => {
+    return [...managerAssignedTargets].sort((a, b) =>
+      a.staffName.localeCompare(b.staffName, 'id')
+    );
+  }, [managerAssignedTargets]);
+
+  const assignerBadgeRole = useMemo(() => {
+    const pos = String(profile.position || '').trim();
+    if (pos && pos !== '-') return pos.toUpperCase();
+    return 'MANAJER';
+  }, [profile.position]);
+
+  const handleSelectAssignStaff = (nikValue: string) => {
+    setSelectedAssignNik(nikValue);
+    setAssignErrors({});
+    setAssignErrorMsg(null);
+    if (!nikValue) {
+      setAssignNetAnggota('0');
+      setAssignMonitoring('0');
+      setAssignJumlahTpk('0');
+      setAssignNominalTpk('0');
+      setAssignPu('0');
+      setAssignOutstandingPar('0');
+      return;
+    }
+    const existing = managerAssignedTargets.find(
+      (item) => normalizeNikText(item.staffNik) === normalizeNikText(nikValue)
+    );
+    if (existing) {
+      setAssignNetAnggota(String(Math.max(0, Math.round(existing.netAnggota || 0))));
+      setAssignMonitoring(String(Math.max(0, Math.round(existing.monitoring || 0))));
+      setAssignJumlahTpk(String(Math.max(0, Math.round(existing.jumlahTpk || 0))));
+      setAssignNominalTpk(
+        Math.max(0, Math.round(existing.nominalTpk || 0)).toLocaleString('id-ID')
+      );
+      setAssignPu(String(Math.max(0, Math.round(existing.pu || 0))));
+      setAssignOutstandingPar(
+        Math.abs(Math.round(existing.outstandingPar || 0)).toLocaleString(
+          'id-ID'
+        )
+      );
+    } else {
+      setAssignNetAnggota('0');
+      setAssignMonitoring('0');
+      setAssignJumlahTpk('0');
+      setAssignNominalTpk('0');
+      setAssignPu('0');
+      setAssignOutstandingPar('0');
+    }
+  };
+
+  const handleAssignSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveAssignedTarget) return;
+
+    const chosenStaff = eligibleTargetStaff.find(
+      (st) => normalizeNikText(st.nik) === normalizeNikText(selectedAssignNik)
+    );
+    const nextErrs: Record<string, boolean> = {};
+    const missing: string[] = [];
+
+    if (!chosenStaff) {
+      nextErrs.staffNik = true;
+      missing.push('Pilihan Staf');
+    }
+    if (!assignNetAnggota.trim()) {
+      nextErrs.netAnggota = true;
+      missing.push('Net Anggota');
+    }
+    if (!assignMonitoring.trim()) {
+      nextErrs.monitoring = true;
+      missing.push('Monitoring');
+    }
+    if (!assignJumlahTpk.trim()) {
+      nextErrs.jumlahTpk = true;
+      missing.push('Jumlah TPK');
+    }
+    if (!assignNominalTpk.trim()) {
+      nextErrs.nominalTpk = true;
+      missing.push('Nominal TPK (Rp)');
+    }
+    if (!assignPu.trim()) {
+      nextErrs.pu = true;
+      missing.push('PU');
+    }
+    if (!assignOutstandingPar.trim()) {
+      nextErrs.outstandingPar = true;
+      missing.push('Outstanding PAR');
+    }
+
+    if (missing.length > 0 || !chosenStaff) {
+      setAssignErrors(nextErrs);
+      const msg = `Lengkapi kolom wajib berikut: ${missing.join(', ')}`;
+      setAssignErrorMsg(msg);
+      onValidationError?.(msg);
+      return;
+    }
+
+    setAssignErrors({});
+    setAssignErrorMsg(null);
+    setAssignSaving(true);
+    try {
+      const absOutPar = Math.abs(
+        Math.round(parseTargetNumber(assignOutstandingPar))
+      );
+      await onSaveAssignedTarget({
+        staffNik: chosenStaff.nik,
+        staffName: chosenStaff.name,
+        netAnggota: Math.max(0, Math.round(parseTargetNumber(assignNetAnggota))),
+        monitoring: Math.max(0, Math.round(parseTargetNumber(assignMonitoring))),
+        jumlahTpk: Math.max(0, Math.round(parseTargetNumber(assignJumlahTpk))),
+        nominalTpk: Math.max(0, Math.round(parseTargetNumber(assignNominalTpk))),
+        pu: Math.max(0, Math.round(parseTargetNumber(assignPu))),
+        outstandingPar: absOutPar === 0 ? 0 : -absOutPar,
+      });
+    } finally {
+      setAssignSaving(false);
+    }
+  };
 
   const liveAm = parseTargetNumber(amInput);
   const liveAk = parseTargetNumber(akInput);
@@ -204,34 +595,54 @@ export function LainLainView({
     () => getParSideSummary(parTurunRows, 0, 0),
     [parTurunRows]
   );
-  const liveNetParAgt =
-    liveParTurunSummary.totalAgt - liveParNaikSummary.totalAgt;
-  const liveNetParOs = liveParTurunSummary.totalOs - liveParNaikSummary.totalOs;
+  const liveParSigned = useMemo(
+    () => computeSignedParMetrics(liveParNaikSummary, liveParTurunSummary),
+    [liveParNaikSummary, liveParTurunSummary]
+  );
+  const liveNetParAgt = liveParSigned.netParAgt;
+  const liveNetParOs = liveParSigned.netParOs;
 
   // Staf: melihat laporan target terbaru miliknya sendiri (1 data terbaru per staf)
   const myTargets = useMemo(() => {
+    const myNormNik = normalizeNikText(profile.nik);
     const activeName = (profile.name || '').trim().toUpperCase();
     const seen = new Set<string>();
     return staffTargets
       .filter((item) => {
-        const sameStaffName =
-          item.staffName.trim().toUpperCase() === activeName;
-        if (cloudUserUid && !isManagerOrAdmin) {
+        const sameByNik =
+          Boolean(myNormNik && myNormNik !== '-') &&
+          normalizeNikText(item.staffNik) === myNormNik;
+        const sameStaffName = sessionFilter.isStaffRestricted
+          ? sessionFilter.matches(item.staffName)
+          : item.staffName.trim().toUpperCase() === activeName;
+        const isOwn = sameByNik || sameStaffName;
+        if (cloudUserUid && !effectiveIsManager) {
           return (
-            sameStaffName &&
+            isOwn &&
             (item.createdByUid === cloudUserUid ||
-              item.createdByUid === 'local')
+              item.createdByUid === 'local' ||
+              sameByNik)
           );
         }
-        return sameStaffName;
+        return isOwn;
       })
       .filter((item) => {
-        const key = item.staffName.trim().toUpperCase();
+        const key =
+          normalizeNikText(item.staffNik) ||
+          item.staffName.trim().toUpperCase();
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
-      });
-  }, [staffTargets, cloudUserUid, profile.name, isManagerOrAdmin]);
+      })
+      .filter((item) => !item.hiddenFromStaff);
+  }, [
+    staffTargets,
+    cloudUserUid,
+    profile.name,
+    profile.nik,
+    effectiveIsManager,
+    sessionFilter,
+  ]);
 
   // Manajer: tabel laporan yang otomatis masuk dari staf (hanya data terbaru per staf)
   const managerSentTargets = useMemo(() => {
@@ -269,6 +680,7 @@ export function LainLainView({
         item.ak.toLowerCase().includes(q) ||
         item.monitoring.toLowerCase().includes(q) ||
         (item.tpk || '').toLowerCase().includes(q) ||
+        (item.tpkOs || '').toLowerCase().includes(q) ||
         (item.parNaikAgt || '').toLowerCase().includes(q) ||
         (item.parNaikOs || '').toLowerCase().includes(q) ||
         (item.parTurunAgt || '').toLowerCase().includes(q) ||
@@ -286,6 +698,7 @@ export function LainLainView({
         const akVal = parseTargetNumber(item.ak);
         const monVal = parseTargetNumber(item.monitoring);
         const tpkVal = parseTargetNumber(item.tpk);
+        const tpkOsVal = parseTargetNumber(item.tpkOs);
         const naikSummary = getParSideSummary(
           item.parNaikItems,
           item.parNaikAgt,
@@ -296,19 +709,20 @@ export function LainLainView({
           item.parTurunAgt,
           item.parTurunOs
         );
+        const parSigned = computeSignedParMetrics(naikSummary, turunSummary);
         return {
           am: acc.am + amVal,
           ak: acc.ak + akVal,
           net: acc.net + (amVal - akVal),
           monitoring: acc.monitoring + monVal,
           tpk: acc.tpk + tpkVal,
-          parNaikAgt: acc.parNaikAgt + naikSummary.totalAgt,
-          parNaikOs: acc.parNaikOs + naikSummary.totalOs,
-          parTurunAgt: acc.parTurunAgt + turunSummary.totalAgt,
-          parTurunOs: acc.parTurunOs + turunSummary.totalOs,
-          netParAgt:
-            acc.netParAgt + (turunSummary.totalAgt - naikSummary.totalAgt),
-          netParOs: acc.netParOs + (turunSummary.totalOs - naikSummary.totalOs),
+          tpkOs: acc.tpkOs + tpkOsVal,
+          parNaikAgt: acc.parNaikAgt + parSigned.naikAgt,
+          parNaikOs: acc.parNaikOs + parSigned.naikOs,
+          parTurunAgt: acc.parTurunAgt + parSigned.turunAgt,
+          parTurunOs: acc.parTurunOs + parSigned.turunOs,
+          netParAgt: acc.netParAgt + parSigned.netParAgt,
+          netParOs: acc.netParOs + parSigned.netParOs,
         };
       },
       {
@@ -317,6 +731,7 @@ export function LainLainView({
         net: 0,
         monitoring: 0,
         tpk: 0,
+        tpkOs: 0,
         parNaikAgt: 0,
         parNaikOs: 0,
         parTurunAgt: 0,
@@ -332,6 +747,7 @@ export function LainLainView({
     field: keyof ParEstimationEntry,
     value: string
   ) => {
+    clearFieldError(`parNaik_${idx}_${field}`);
     setParNaikRows((prev) =>
       prev.map((row, i) =>
         i === idx
@@ -350,6 +766,7 @@ export function LainLainView({
     field: keyof ParEstimationEntry,
     value: string
   ) => {
+    clearFieldError(`parTurun_${idx}_${field}`);
     setParTurunRows((prev) =>
       prev.map((row, i) =>
         i === idx
@@ -369,7 +786,89 @@ export function LainLainView({
     const ak = akInput.trim();
     const monitoring = monitoringInput.trim();
     const tpk = tpkInput.trim();
+    const tpkOs = tpkOsInput.trim();
     const rencanaTarget = rencanaInput.trim();
+
+    const nextErrors: Record<string, boolean> = {};
+    const missing: string[] = [];
+
+    if (!am) {
+      nextErrors.am = true;
+      missing.push('Anggota Masuk (AM)');
+    }
+    if (!ak) {
+      nextErrors.ak = true;
+      missing.push('Anggota Keluar (AK)');
+    }
+    if (!monitoring) {
+      nextErrors.monitoring = true;
+      missing.push('Monitoring');
+    }
+    if (!tpk) {
+      nextErrors.tpk = true;
+      missing.push('Jumlah TPK');
+    }
+    if (!tpkOs) {
+      nextErrors.tpkOs = true;
+      missing.push('Nominal Outstanding TPK (Rp)');
+    }
+
+    parNaikRows.forEach((row, idx) => {
+      const suffix = parNaikRows.length > 1 ? ` #${idx + 1}` : '';
+      if (!row.namaAnggota.trim()) {
+        nextErrors[`parNaik_${idx}_namaAnggota`] = true;
+        missing.push(`Naik PAR - Nama Anggota${suffix}`);
+      }
+      if (!row.center.trim()) {
+        nextErrors[`parNaik_${idx}_center`] = true;
+        missing.push(`Naik PAR - Center${suffix}`);
+      }
+      if (!row.outstanding.trim()) {
+        nextErrors[`parNaik_${idx}_outstanding`] = true;
+        missing.push(`Naik PAR - Outstanding${suffix}`);
+      }
+      if (!row.keterangan.trim()) {
+        nextErrors[`parNaik_${idx}_keterangan`] = true;
+        missing.push(`Naik PAR - Keterangan${suffix}`);
+      }
+    });
+
+    parTurunRows.forEach((row, idx) => {
+      const suffix = parTurunRows.length > 1 ? ` #${idx + 1}` : '';
+      if (!row.namaAnggota.trim()) {
+        nextErrors[`parTurun_${idx}_namaAnggota`] = true;
+        missing.push(`Turun PAR - Nama Anggota${suffix}`);
+      }
+      if (!row.center.trim()) {
+        nextErrors[`parTurun_${idx}_center`] = true;
+        missing.push(`Turun PAR - Center${suffix}`);
+      }
+      if (!row.outstanding.trim()) {
+        nextErrors[`parTurun_${idx}_outstanding`] = true;
+        missing.push(`Turun PAR - Outstanding${suffix}`);
+      }
+      if (!row.keterangan.trim()) {
+        nextErrors[`parTurun_${idx}_keterangan`] = true;
+        missing.push(`Turun PAR - Keterangan${suffix}`);
+      }
+    });
+
+    if (!rencanaTarget) {
+      nextErrors.rencana = true;
+      missing.push('Keterangan / Rencana Mencapai Target');
+    }
+
+    if (missing.length > 0) {
+      setFieldErrors(nextErrors);
+      setMissingFieldLabels(missing);
+      onValidationError?.(
+        `Harap lengkapi kolom berikut: ${missing.join(', ')}`
+      );
+      return;
+    }
+
+    setFieldErrors({});
+    setMissingFieldLabels([]);
 
     const cleanNaikItems: ParEstimationEntry[] = parNaikRows
       .filter((row) => hasParEntryContent(row))
@@ -389,42 +888,34 @@ export function LainLainView({
         keterangan: row.keterangan.trim(),
       }));
 
-    if (
-      !am &&
-      !ak &&
-      !monitoring &&
-      !tpk &&
-      cleanNaikItems.length === 0 &&
-      cleanTurunItems.length === 0 &&
-      !rencanaTarget
-    ) {
-      return;
-    }
-
     setSubmitting(true);
     try {
       await onSubmitTarget({
-        am: am || '0',
-        ak: ak || '0',
-        monitoring: monitoring || '0',
-        tpk: tpk || '0',
-        parNaikAgt: String(liveParNaikSummary.totalAgt),
-        parNaikOs: String(liveParNaikSummary.totalOs),
+        am,
+        ak,
+        monitoring,
+        tpk,
+        tpkOs: String(parseTargetNumber(tpkOs)),
+        parNaikAgt: String(liveParSigned.naikAgt),
+        parNaikOs: String(liveParSigned.naikOs),
         parNaikItems: cleanNaikItems,
-        parTurunAgt: String(liveParTurunSummary.totalAgt),
-        parTurunOs: String(liveParTurunSummary.totalOs),
+        parTurunAgt: String(liveParSigned.turunAgt),
+        parTurunOs: String(liveParSigned.turunOs),
         parTurunItems: cleanTurunItems,
         netParAgt: String(liveNetParAgt),
         netParOs: String(liveNetParOs),
-        rencanaTarget: rencanaTarget || '-',
+        rencanaTarget,
       });
       setAmInput('');
       setAkInput('');
       setMonitoringInput('');
       setTpkInput('');
+      setTpkOsInput('');
       setParNaikRows([createEmptyParEntry()]);
       setParTurunRows([createEmptyParEntry()]);
       setRencanaInput('');
+      setFieldErrors({});
+      setMissingFieldLabels([]);
     } finally {
       setSubmitting(false);
     }
@@ -449,138 +940,987 @@ export function LainLainView({
         </p>
       </div>
 
-      {/* FORM INPUT TARGET OPERASIONAL STAF (LANGSUNG SIMPAN & KIRIM) */}
-      <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 space-y-4">
+      {/* PENETAPAN TARGET STAF (KHUSUS MANAJER & ASMEN) */}
+      {effectiveIsManager && !effectiveReadOnly && (
+        <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-100">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
+                <Target className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  Penetapan Target Staf
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Tetapkan target operasional langsung ke staf terdaftar yang
+                  sudah login
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 text-[11px] font-bold">
+              {profile.name} • {assignerBadgeRole}
+            </span>
+          </div>
+
+          <form onSubmit={handleAssignSubmit} noValidate className="space-y-4">
+            <div>
+              <label
+                htmlFor="assign-staff-select"
+                className="block text-[11px] font-bold text-slate-700 mb-1.5"
+              >
+                Pilihan Staf <span className="text-rose-600">*</span>
+              </label>
+              <select
+                id="assign-staff-select"
+                value={selectedAssignNik}
+                onChange={(e) => {
+                  clearAssignError('staffNik');
+                  handleSelectAssignStaff(e.target.value);
+                }}
+                className={`w-full text-sm font-semibold px-3 py-2.5 rounded-xl border bg-white outline-none transition-colors ${
+                  assignErrors.staffNik
+                    ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                    : 'border-slate-200 focus:border-teal-800'
+                }`}
+              >
+                <option value="">
+                  -- Pilih Staf Terdaftar yang Sudah Login --
+                </option>
+                {eligibleTargetStaff.map((st) => (
+                  <option key={st.nik} value={st.nik}>
+                    {st.name} - {st.nik}
+                  </option>
+                ))}
+              </select>
+              {eligibleTargetStaff.length === 0 && (
+                <p className="text-[11px] text-slate-500 mt-1.5">
+                  Belum ada akun staf lapangan yang berstatus sudah login di
+                  menu Daftar Staf &amp; Kode Akses.
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 sm:gap-4">
+              {/* Baris 1: Net Anggota & Monitoring */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Net Anggota <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={assignNetAnggota}
+                  onChange={(e) => {
+                    clearAssignError('netAnggota');
+                    setAssignNetAnggota(sanitizeIntegerInput(e.target.value));
+                  }}
+                  placeholder="0"
+                  className={`w-full text-sm font-mono font-bold px-3 py-2 rounded-xl border outline-none transition-colors ${
+                    assignErrors.netAnggota
+                      ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                      : 'border-slate-200 focus:border-teal-800'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Monitoring <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={assignMonitoring}
+                  onChange={(e) => {
+                    clearAssignError('monitoring');
+                    setAssignMonitoring(sanitizeIntegerInput(e.target.value));
+                  }}
+                  placeholder="0"
+                  className={`w-full text-sm font-mono font-bold px-3 py-2 rounded-xl border outline-none transition-colors ${
+                    assignErrors.monitoring
+                      ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                      : 'border-slate-200 focus:border-teal-800'
+                  }`}
+                />
+              </div>
+
+              {/* Baris 2: Jumlah TPK & Nominal TPK (Rp) */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Jumlah TPK <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={assignJumlahTpk}
+                  onChange={(e) => {
+                    clearAssignError('jumlahTpk');
+                    setAssignJumlahTpk(sanitizeIntegerInput(e.target.value));
+                  }}
+                  placeholder="0"
+                  className={`w-full text-sm font-mono font-bold px-3 py-2 rounded-xl border outline-none transition-colors ${
+                    assignErrors.jumlahTpk
+                      ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                      : 'border-slate-200 focus:border-teal-800'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Nominal TPK (Rp) <span className="text-rose-600">*</span>
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
+                    Rp
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={assignNominalTpk}
+                    onChange={(e) => {
+                      clearAssignError('nominalTpk');
+                      setAssignNominalTpk(sanitizeRupiahInput(e.target.value));
+                    }}
+                    placeholder="0"
+                    className={`w-full text-sm font-mono font-bold pl-8 pr-3 py-2 rounded-xl border outline-none transition-colors ${
+                      assignErrors.nominalTpk
+                        ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                        : 'border-slate-200 focus:border-teal-800'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              {/* Baris 3: PU & Outstanding PAR */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  PU <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={assignPu}
+                  onChange={(e) => {
+                    clearAssignError('pu');
+                    setAssignPu(sanitizeIntegerInput(e.target.value));
+                  }}
+                  placeholder="0"
+                  className={`w-full text-sm font-mono font-bold px-3 py-2 rounded-xl border outline-none transition-colors ${
+                    assignErrors.pu
+                      ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                      : 'border-slate-200 focus:border-teal-800'
+                  }`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Outstanding PAR <span className="text-rose-600">*</span>
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
+                    Rp
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={assignOutstandingPar}
+                    onChange={(e) => {
+                      clearAssignError('outstandingPar');
+                      setAssignOutstandingPar(
+                        sanitizeRupiahInput(e.target.value)
+                      );
+                    }}
+                    placeholder="0"
+                    className={`w-full text-sm font-mono font-bold pl-8 pr-3 py-2 rounded-xl border outline-none transition-colors ${
+                      assignErrors.outstandingPar
+                        ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                        : 'border-slate-200 focus:border-teal-800'
+                    }`}
+                  />
+                </div>
+                <p className="text-[10px] text-emerald-700 font-medium mt-1 leading-snug">
+                  Otomatis tercatat minus (−) sebagai target penurunan PAR
+                  {parseTargetNumber(assignOutstandingPar) > 0
+                    ? ` (-${formatRupiah(
+                        Math.abs(
+                          Math.round(parseTargetNumber(assignOutstandingPar))
+                        )
+                      )})`
+                    : ''}
+                </p>
+              </div>
+            </div>
+
+            {assignErrorMsg && (
+              <div
+                role="alert"
+                className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 flex items-center gap-2 font-semibold"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                <span>{assignErrorMsg}</span>
+              </div>
+            )}
+
+            <div className="flex justify-end pt-0.5">
+              <button
+                type="submit"
+                disabled={assignSaving}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-bold px-5 py-2.5 rounded-xl bg-teal-800 hover:bg-teal-900 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
+              >
+                <Send className="w-4 h-4" />
+                <span>
+                  {assignSaving
+                    ? 'Menyimpan Target...'
+                    : 'Simpan & Kirim Target Staf'}
+                </span>
+              </button>
+            </div>
+          </form>
+
+          {/* Ringkasan Target Ditetapkan ke Staf */}
+          <div className="pt-4 border-t border-slate-100 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ClipboardList className="w-4 h-4 text-teal-800" />
+                <h3 className="text-xs sm:text-sm font-extrabold text-slate-800">
+                  Target Ditetapkan ke Staf ({sortedAssignedTargets.length})
+                </h3>
+              </div>
+            </div>
+
+            {sortedAssignedTargets.length === 0 ? (
+              <div className="py-5 text-center text-xs text-slate-400 bg-slate-50 rounded-xl border border-slate-200/60">
+                Belum ada target yang ditetapkan untuk staf. Pilih staf di atas
+                lalu klik <strong>Simpan &amp; Kirim Target Staf</strong>.
+              </div>
+            ) : (
+              <>
+                {/* Desktop & Tablet Table */}
+                <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
+                        <th className="py-2.5 px-3">Staf &amp; NIK</th>
+                        <th className="py-2.5 px-2.5 text-right">
+                          Net Anggota
+                        </th>
+                        <th className="py-2.5 px-2.5 text-right">Monitoring</th>
+                        <th className="py-2.5 px-2.5 text-right">Jml TPK</th>
+                        <th className="py-2.5 px-2.5 text-right">
+                          Nominal TPK
+                        </th>
+                        <th className="py-2.5 px-2.5 text-right">PU</th>
+                        <th className="py-2.5 px-2.5 text-right">
+                          Outstanding PAR
+                        </th>
+                        <th className="py-2.5 px-3">Ditetapkan Oleh</th>
+                        <th className="py-2.5 px-3 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {sortedAssignedTargets.map((item) => {
+                        const isConfirming =
+                          confirmDeleteAssignedId === item.id;
+                        return (
+                          <tr
+                            key={item.id}
+                            className="hover:bg-slate-50/70 transition-colors"
+                          >
+                            <td className="py-2.5 px-3">
+                              <div className="font-extrabold text-slate-900">
+                                {item.staffName}
+                              </div>
+                              <div className="font-mono text-[11px] text-slate-500">
+                                NIK {item.staffNik}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono font-bold text-slate-900 tabular-nums">
+                              {formatNumberID(item.netAnggota)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono font-bold text-slate-900 tabular-nums">
+                              {formatNumberID(item.monitoring)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono font-bold text-slate-900 tabular-nums">
+                              {formatNumberID(item.jumlahTpk)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono font-bold text-teal-800 tabular-nums whitespace-nowrap">
+                              {formatRupiah(item.nominalTpk)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono font-bold text-slate-900 tabular-nums">
+                              {formatNumberID(item.pu)}
+                            </td>
+                            <td className="py-2.5 px-2.5 text-right font-mono font-bold text-emerald-700 tabular-nums whitespace-nowrap">
+                              {formatRupiah(
+                                item.outstandingPar > 0
+                                  ? -item.outstandingPar
+                                  : item.outstandingPar
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                                    item.assignedRole === 'ASMEN'
+                                      ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                                      : 'bg-teal-50 text-teal-800 border border-teal-200'
+                                  }`}
+                                >
+                                  {item.assignedRole}
+                                </span>
+                                <span className="font-semibold text-slate-700 truncate max-w-[140px]">
+                                  {item.assignedBy}
+                                </span>
+                              </div>
+                              {item.updatedAtLabel && (
+                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                  {item.updatedAtLabel}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              {isConfirming ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await onDeleteAssignedTarget?.(item.id);
+                                      setConfirmDeleteAssignedId(null);
+                                    }}
+                                    className="px-2 py-1 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Hapus
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setConfirmDeleteAssignedId(null)
+                                    }
+                                    className="px-2 py-1 rounded bg-white border border-slate-300 text-slate-700 text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmDeleteAssignedId(item.id)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] transition-colors cursor-pointer"
+                                  title="Hapus target staf"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Hapus</span>
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Cards */}
+                <div className="md:hidden space-y-2.5">
+                  {sortedAssignedTargets.map((item) => {
+                    const isConfirming = confirmDeleteAssignedId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-extrabold text-slate-900">
+                              {item.staffName}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-500">
+                              NIK {item.staffNik}
+                            </div>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-extrabold shrink-0 ${
+                              item.assignedRole === 'ASMEN'
+                                ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                                : 'bg-teal-50 text-teal-800 border border-teal-200'
+                            }`}
+                          >
+                            {item.assignedRole} · {item.assignedBy}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 text-[11px]">
+                          <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 border border-slate-200/70">
+                            <span className="text-slate-500 block">
+                              Net Anggota
+                            </span>
+                            <span className="font-mono font-extrabold text-slate-900">
+                              {formatNumberID(item.netAnggota)}
+                            </span>
+                          </div>
+                          <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 border border-slate-200/70">
+                            <span className="text-slate-500 block">
+                              Monitoring
+                            </span>
+                            <span className="font-mono font-extrabold text-slate-900">
+                              {formatNumberID(item.monitoring)}
+                            </span>
+                          </div>
+                          <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 border border-slate-200/70">
+                            <span className="text-slate-500 block">
+                              Jumlah TPK
+                            </span>
+                            <span className="font-mono font-extrabold text-slate-900">
+                              {formatNumberID(item.jumlahTpk)}
+                            </span>
+                          </div>
+                          <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 border border-slate-200/70">
+                            <span className="text-slate-500 block">
+                              Nominal TPK
+                            </span>
+                            <span className="font-mono font-extrabold text-teal-800">
+                              {formatRupiah(item.nominalTpk)}
+                            </span>
+                          </div>
+                          <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 border border-slate-200/70">
+                            <span className="text-slate-500 block">PU</span>
+                            <span className="font-mono font-extrabold text-slate-900">
+                              {formatNumberID(item.pu)}
+                            </span>
+                          </div>
+                          <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 border border-slate-200/70">
+                            <span className="text-slate-500 block">
+                              Outstanding PAR
+                            </span>
+                            <span className="font-mono font-extrabold text-emerald-700">
+                              {formatRupiah(
+                                item.outstandingPar > 0
+                                  ? -item.outstandingPar
+                                  : item.outstandingPar
+                              )}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                          <span className="text-[10px] text-slate-400">
+                            {item.updatedAtLabel || '-'}
+                          </span>
+                          {isConfirming ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onDeleteAssignedTarget?.(item.id);
+                                  setConfirmDeleteAssignedId(null);
+                                }}
+                                className="px-2.5 py-1 rounded bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                Ya, Hapus
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteAssignedId(null)}
+                                className="px-2.5 py-1 rounded bg-white border border-slate-300 text-slate-700 text-[11px] font-bold cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDeleteAssignedId(item.id)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Hapus Target</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Standar Kesehatan PAR (%) — Khusus MANAJER & ASMEN */}
+          {effectiveCanManageParThresholds && (
+            <div className="pt-4 border-t border-slate-100">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 sm:p-4 space-y-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-xs sm:text-sm font-extrabold text-slate-900">
+                        Standar Kesehatan PAR (%)
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        Atur ambang batas penilaian portofolio cabang yang
+                        terhubung otomatis ke halaman Analisa
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 text-[10px] font-bold">
+                    MANAJER &amp; ASMEN
+                  </span>
+                </div>
+
+                <form
+                  onSubmit={handleSaveThresholds}
+                  noValidate
+                  className="space-y-3"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="par-threshold-sehat"
+                        className="block text-[11px] font-bold text-slate-700 mb-1"
+                      >
+                        Batas Maksimal SEHAT (%){' '}
+                        <span className="text-rose-600">*</span>
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="par-threshold-sehat"
+                          type="text"
+                          inputMode="decimal"
+                          value={sehatMaxInput}
+                          onChange={(e) => {
+                            setThresholdError(null);
+                            setSehatMaxInput(
+                              sanitizeDecimalPctInput(e.target.value)
+                            );
+                          }}
+                          placeholder="5"
+                          className="w-full text-sm font-mono font-bold pl-3 pr-8 py-2 rounded-xl border border-slate-200 bg-white focus:border-teal-800 outline-none transition-colors"
+                        />
+                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
+                          %
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Mendukung angka desimal (contoh: 2.5, 3, atau 5)
+                      </p>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="par-threshold-waspada"
+                        className="block text-[11px] font-bold text-slate-700 mb-1"
+                      >
+                        Batas Maksimal WASPADA (%){' '}
+                        <span className="text-rose-600">*</span>
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="par-threshold-waspada"
+                          type="text"
+                          inputMode="decimal"
+                          value={waspadaMaxInput}
+                          onChange={(e) => {
+                            setThresholdError(null);
+                            setWaspadaMaxInput(
+                              sanitizeDecimalPctInput(e.target.value)
+                            );
+                          }}
+                          placeholder="10"
+                          className="w-full text-sm font-mono font-bold pl-3 pr-8 py-2 rounded-xl border border-slate-200 bg-white focus:border-teal-800 outline-none transition-colors"
+                        />
+                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
+                          %
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Harus lebih besar dari batas Sehat
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Pratinjau Otomatis 3 Kategori */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 flex sm:flex-col items-center sm:items-start justify-between gap-1">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700">
+                        SEHAT
+                      </span>
+                      <span className="text-xs sm:text-sm font-mono font-extrabold text-emerald-900 tabular-nums">
+                        &lt; {previewSehatText}%
+                      </span>
+                    </div>
+
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 flex sm:flex-col items-center sm:items-start justify-between gap-1">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-700">
+                        WASPADA
+                      </span>
+                      <span className="text-xs sm:text-sm font-mono font-extrabold text-amber-900 tabular-nums">
+                        {previewSehatText}% – {previewWaspadaText}%
+                      </span>
+                    </div>
+
+                    <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 flex sm:flex-col items-center sm:items-start justify-between gap-1">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-rose-700">
+                        KRITIS
+                      </span>
+                      <span className="text-xs sm:text-sm font-mono font-extrabold text-rose-900 tabular-nums">
+                        &gt; {previewWaspadaText}%
+                      </span>
+                    </div>
+                  </div>
+
+                  {thresholdError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 flex items-center gap-2 font-semibold"
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                      <span>{thresholdError}</span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      disabled={savingThresholds}
+                      onClick={() => void handleResetThresholds()}
+                      className="inline-flex items-center justify-center gap-1.5 text-xs font-bold px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-60 text-slate-700 border border-slate-300 transition-colors cursor-pointer min-h-[38px]"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset Default (5% / 10%)</span>
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingThresholds}
+                      className="inline-flex items-center justify-center gap-1.5 text-xs font-bold px-4 py-2 rounded-xl bg-teal-800 hover:bg-teal-900 disabled:opacity-60 text-white transition-colors cursor-pointer min-h-[38px]"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>
+                        {savingThresholds ? 'Menyimpan...' : 'Simpan Standar'}
+                      </span>
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TARGET DARI MANAJER / ASMEN (KHUSUS AKUN STAF TERISOLASI PER NIK) */}
+      {!effectiveIsManager && !effectiveReadOnly && (
+        <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 space-y-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-100">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
+                <Target className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  Target dari Manajer / Asmen
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Target operasional resmi yang ditetapkan untuk NIK Anda
+                </p>
+              </div>
+            </div>
+            <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 text-[11px] font-bold">
+              {profile.name}
+              {profile.nik && profile.nik !== '-' ? ` · ${profile.nik}` : ''}
+            </span>
+          </div>
+
+          {!myAssignedTarget ? (
+            <div className="py-5 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-200/70">
+              Belum ada target yang ditetapkan oleh Manajer / Asmen untuk NIK
+              Anda saat ini.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+                  <div className="text-[11px] font-semibold text-slate-500">
+                    Net Anggota
+                  </div>
+                  <div className="text-base sm:text-lg font-mono font-extrabold text-slate-900 mt-0.5 tabular-nums">
+                    {formatNumberID(myAssignedTarget.netAnggota)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+                  <div className="text-[11px] font-semibold text-slate-500">
+                    Monitoring
+                  </div>
+                  <div className="text-base sm:text-lg font-mono font-extrabold text-slate-900 mt-0.5 tabular-nums">
+                    {formatNumberID(myAssignedTarget.monitoring)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+                  <div className="text-[11px] font-semibold text-slate-500">
+                    Jumlah TPK
+                  </div>
+                  <div className="text-base sm:text-lg font-mono font-extrabold text-slate-900 mt-0.5 tabular-nums">
+                    {formatNumberID(myAssignedTarget.jumlahTpk)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-teal-50/70 border border-teal-200/80 p-3">
+                  <div className="text-[11px] font-semibold text-teal-800">
+                    Nominal TPK (Rp)
+                  </div>
+                  <div className="text-base sm:text-lg font-mono font-extrabold text-teal-900 mt-0.5 tabular-nums">
+                    {formatRupiah(myAssignedTarget.nominalTpk)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+                  <div className="text-[11px] font-semibold text-slate-500">
+                    PU
+                  </div>
+                  <div className="text-base sm:text-lg font-mono font-extrabold text-slate-900 mt-0.5 tabular-nums">
+                    {formatNumberID(myAssignedTarget.pu)}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-emerald-50/60 border border-emerald-200/80 p-3">
+                  <div className="text-[11px] font-semibold text-emerald-800">
+                    Outstanding PAR
+                  </div>
+                  <div className="text-base sm:text-lg font-mono font-extrabold text-emerald-800 mt-0.5 tabular-nums">
+                    {formatRupiah(
+                      myAssignedTarget.outstandingPar > 0
+                        ? -myAssignedTarget.outstandingPar
+                        : myAssignedTarget.outstandingPar
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 pt-1">
+                <div className="inline-flex items-center gap-1.5">
+                  <span>Ditetapkan oleh:</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                      myAssignedTarget.assignedRole === 'ASMEN'
+                        ? 'bg-sky-50 text-sky-800 border border-sky-200'
+                        : 'bg-teal-50 text-teal-800 border border-teal-200'
+                    }`}
+                  >
+                    {myAssignedTarget.assignedRole}
+                  </span>
+                  <strong className="text-slate-700">
+                    {myAssignedTarget.assignedBy}
+                  </strong>
+                </div>
+                {myAssignedTarget.updatedAtLabel && (
+                  <span>Diperbarui: {myAssignedTarget.updatedAtLabel}</span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* FORM INPUT TARGET OPERASIONAL STAF (RINGKAS DI HP & WAJIB ISI SEMUA) */}
+      {!readOnly && (
+        <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
               Form Input Target Staf
             </h2>
+            <p className="text-[11px] text-slate-500">
+              Semua kolom wajib diisi (ketik 0 atau - jika nihil)
+            </p>
           </div>
           <span className="text-xs font-semibold text-[#0f5c63]">
-            Staf Login: {profile.name}
+            {profile.name}
+            {profile.nik && profile.nik !== '-' ? ` · ${profile.nik}` : ''}
           </span>
         </div>
 
-        <form onSubmit={handleTargetSubmit} className="space-y-3.5">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
-              Nama Staf
-            </label>
-            <input
-              type="text"
-              readOnly
-              value={`${profile.name}${profile.nik && profile.nik !== '-' ? ` · NIK: ${profile.nik}` : ''}`}
-              className="w-full text-xs sm:text-sm font-bold px-3.5 py-2.5 rounded-xl border border-teal-200 bg-[#eaf6f7] text-[#0f5c63] outline-none min-h-[42px] cursor-default"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <form onSubmit={handleTargetSubmit} noValidate className="space-y-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Anggota Masuk (AM)
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                AM (Masuk) <span className="text-rose-600">*</span>
               </label>
               <input
-                type="number"
-                min={0}
-                step="any"
+                type="text"
+                inputMode="numeric"
                 value={amInput}
-                onChange={(e) => setAmInput(e.target.value)}
+                onChange={(e) => {
+                  clearFieldError('am');
+                  setAmInput(sanitizeIntegerInput(e.target.value));
+                }}
                 placeholder="0"
-                className="w-full text-xs sm:text-sm font-mono font-bold px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#0f5c63] outline-none min-h-[42px]"
+                className={`w-full text-sm font-mono font-bold px-3 py-2 rounded-xl border outline-none transition-colors ${
+                  fieldErrors.am
+                    ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                    : 'border-slate-200 focus:border-[#0f5c63]'
+                }`}
               />
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Anggota Keluar (AK)
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                AK (Keluar) <span className="text-rose-600">*</span>
               </label>
               <input
-                type="number"
-                min={0}
-                step="any"
+                type="text"
+                inputMode="numeric"
                 value={akInput}
-                onChange={(e) => setAkInput(e.target.value)}
+                onChange={(e) => {
+                  clearFieldError('ak');
+                  setAkInput(sanitizeIntegerInput(e.target.value));
+                }}
                 placeholder="0"
-                className="w-full text-xs sm:text-sm font-mono font-bold px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#0f5c63] outline-none min-h-[42px]"
+                className={`w-full text-sm font-mono font-bold px-3 py-2 rounded-xl border outline-none transition-colors ${
+                  fieldErrors.ak
+                    ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                    : 'border-slate-200 focus:border-[#0f5c63]'
+                }`}
               />
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Jumlah Monitoring
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                Monitoring <span className="text-rose-600">*</span>
               </label>
               <input
-                type="number"
-                min={0}
-                step="any"
+                type="text"
+                inputMode="numeric"
                 value={monitoringInput}
-                onChange={(e) => setMonitoringInput(e.target.value)}
+                onChange={(e) => {
+                  clearFieldError('monitoring');
+                  setMonitoringInput(sanitizeIntegerInput(e.target.value));
+                }}
                 placeholder="0"
-                className="w-full text-xs sm:text-sm font-mono font-bold px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#0f5c63] outline-none min-h-[42px]"
+                className={`w-full text-sm font-mono font-bold px-3 py-2 rounded-xl border outline-none transition-colors ${
+                  fieldErrors.monitoring
+                    ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                    : 'border-slate-200 focus:border-[#0f5c63]'
+                }`}
               />
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Target TPK
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                Jumlah TPK <span className="text-rose-600">*</span>
               </label>
               <input
-                type="number"
-                min={0}
-                step="any"
+                type="text"
+                inputMode="numeric"
                 value={tpkInput}
-                onChange={(e) => setTpkInput(e.target.value)}
+                onChange={(e) => {
+                  clearFieldError('tpk');
+                  setTpkInput(sanitizeIntegerInput(e.target.value));
+                }}
                 placeholder="0"
-                className="w-full text-xs sm:text-sm font-mono font-bold px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#0f5c63] outline-none min-h-[42px]"
+                className={`w-full text-sm font-mono font-bold px-3 py-2 rounded-xl border outline-none transition-colors ${
+                  fieldErrors.tpk
+                    ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                    : 'border-slate-200 focus:border-[#0f5c63]'
+                }`}
               />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                Nominal TPK (Rp) <span className="text-rose-600">*</span>
+              </label>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
+                  Rp
+                </span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={tpkOsInput}
+                  onChange={(e) => {
+                    clearFieldError('tpkOs');
+                    setTpkOsInput(sanitizeRupiahInput(e.target.value));
+                  }}
+                  placeholder="0"
+                  className={`w-full text-sm font-mono font-bold pl-8 pr-3 py-2 rounded-xl border outline-none transition-colors ${
+                    fieldErrors.tpkOs
+                      ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                      : 'border-slate-200 focus:border-[#0f5c63]'
+                  }`}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                Net Anggota
+              </label>
+              <div className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between text-sm">
+                <span className="text-[11px] font-semibold text-slate-500">
+                  AM−AK
+                </span>
+                <span
+                  className={`font-mono font-extrabold tabular-nums ${
+                    liveNet > 0
+                      ? 'text-teal-700'
+                      : liveNet < 0
+                      ? 'text-rose-600'
+                      : 'text-slate-900'
+                  }`}
+                >
+                  {liveNet > 0 ? `+${formatNumberID(liveNet)}` : formatNumberID(liveNet)}
+                </span>
+              </div>
             </div>
           </div>
 
-          <div className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-600">
-              Net Anggota (Anggota Masuk − Anggota Keluar):
-            </span>
-            <span
-              className={`font-mono font-extrabold text-sm ${
-                liveNet > 0
-                  ? 'text-teal-700'
-                  : liveNet < 0
-                  ? 'text-rose-600'
-                  : 'text-slate-900'
-              }`}
-            >
-              {liveNet > 0 ? `+${formatNumberID(liveNet)}` : formatNumberID(liveNet)}
-            </span>
-          </div>
-
-          {/* Estimasi Kenaikan & Penurunan PAR (4 kolom input tanpa penomoran) */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 pt-1">
+          {/* Estimasi Kenaikan & Penurunan PAR (grid-cols-2 ringkas di HP) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-0.5">
             {/* Estimasi Kenaikan PAR */}
-            <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 space-y-3">
-              <div className="text-xs font-extrabold text-slate-800">
-                Estimasi Kenaikan PAR
+            <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-slate-800">
+                  Estimasi Naik PAR
+                </span>
+                <span className="text-[10px] font-semibold text-slate-500">
+                  Isi 0 / - jika nihil
+                </span>
               </div>
 
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {parNaikRows.map((row, idx) => (
                   <div
                     key={`naik_${idx}`}
                     className={
                       parNaikRows.length > 1
-                        ? 'rounded-xl border border-slate-200 bg-white/80 p-3 space-y-2.5'
-                        : 'space-y-2.5'
+                        ? 'rounded-xl border border-slate-200 bg-white/80 p-2.5 space-y-2'
+                        : 'space-y-2'
                     }
                   >
                     {parNaikRows.length > 1 && (
                       <div className="flex justify-end">
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
                             setParNaikRows((prev) =>
                               prev.filter((_, i) => i !== idx)
-                            )
-                          }
+                            );
+                            setFieldErrors((prev) => {
+                              const next: Record<string, boolean> = {};
+                              Object.keys(prev).forEach((k) => {
+                                if (!k.startsWith('parNaik_')) next[k] = prev[k];
+                              });
+                              return next;
+                            });
+                          }}
                           className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:text-rose-800 px-2 py-0.5 rounded-md hover:bg-rose-50 transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3" />
@@ -589,10 +1929,10 @@ export function LainLainView({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Nama Anggota
+                          Nama Anggota <span className="text-rose-600">*</span>
                         </label>
                         <input
                           type="text"
@@ -601,14 +1941,18 @@ export function LainLainView({
                             updateParNaikRow(idx, 'namaAnggota', e.target.value)
                           }
                           maxLength={200}
-                          placeholder="Nama anggota..."
-                          className="w-full text-xs sm:text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white focus:border-[#0f5c63] outline-none min-h-[40px]"
+                          placeholder="Nama / -"
+                          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
+                            fieldErrors[`parNaik_${idx}_namaAnggota`]
+                              ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                              : 'border-slate-200 focus:border-[#0f5c63]'
+                          }`}
                         />
                       </div>
 
                       <div>
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Center
+                          Center <span className="text-rose-600">*</span>
                         </label>
                         <input
                           type="text"
@@ -617,14 +1961,18 @@ export function LainLainView({
                             updateParNaikRow(idx, 'center', e.target.value)
                           }
                           maxLength={64}
-                          placeholder="Kode / nama center..."
-                          className="w-full text-xs sm:text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white focus:border-[#0f5c63] outline-none min-h-[40px]"
+                          placeholder="Ctr / -"
+                          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
+                            fieldErrors[`parNaik_${idx}_center`]
+                              ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                              : 'border-slate-200 focus:border-[#0f5c63]'
+                          }`}
                         />
                       </div>
 
                       <div>
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Nilai Outstanding
+                          Outstanding <span className="text-rose-600">*</span>
                         </label>
                         <div className="relative">
                           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
@@ -642,14 +1990,18 @@ export function LainLainView({
                               )
                             }
                             placeholder="0"
-                            className="w-full text-xs sm:text-sm font-mono font-bold pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white focus:border-[#0f5c63] outline-none min-h-[40px]"
+                            className={`w-full text-sm font-mono font-bold pl-8 pr-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
+                              fieldErrors[`parNaik_${idx}_outstanding`]
+                                ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                                : 'border-slate-200 focus:border-[#0f5c63]'
+                            }`}
                           />
                         </div>
                       </div>
 
                       <div>
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Keterangan
+                          Keterangan <span className="text-rose-600">*</span>
                         </label>
                         <input
                           type="text"
@@ -658,8 +2010,12 @@ export function LainLainView({
                             updateParNaikRow(idx, 'keterangan', e.target.value)
                           }
                           maxLength={300}
-                          placeholder="Alasan / catatan kenaikan..."
-                          className="w-full text-xs sm:text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white focus:border-[#0f5c63] outline-none min-h-[40px]"
+                          placeholder="Alasan / -"
+                          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
+                            fieldErrors[`parNaik_${idx}_keterangan`]
+                              ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                              : 'border-slate-200 focus:border-[#0f5c63]'
+                          }`}
                         />
                       </div>
                     </div>
@@ -675,35 +2031,47 @@ export function LainLainView({
                 className="w-full inline-flex items-center justify-center gap-1.5 text-xs font-bold py-2 px-3 rounded-xl border border-teal-200 bg-white hover:bg-teal-50 text-[#0f5c63] transition-colors cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>+ Tambah Anggota Naik</span>
+                <span>Tambah Anggota Naik</span>
               </button>
             </div>
 
             {/* Estimasi Penurunan PAR */}
-            <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 space-y-3">
-              <div className="text-xs font-extrabold text-slate-800">
-                Estimasi Penurunan PAR
+            <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-slate-800">
+                  Estimasi Turun PAR
+                </span>
+                <span className="text-[10px] font-semibold text-slate-500">
+                  Isi 0 / - jika nihil
+                </span>
               </div>
 
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 {parTurunRows.map((row, idx) => (
                   <div
                     key={`turun_${idx}`}
                     className={
                       parTurunRows.length > 1
-                        ? 'rounded-xl border border-slate-200 bg-white/80 p-3 space-y-2.5'
-                        : 'space-y-2.5'
+                        ? 'rounded-xl border border-slate-200 bg-white/80 p-2.5 space-y-2'
+                        : 'space-y-2'
                     }
                   >
                     {parTurunRows.length > 1 && (
                       <div className="flex justify-end">
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
                             setParTurunRows((prev) =>
                               prev.filter((_, i) => i !== idx)
-                            )
-                          }
+                            );
+                            setFieldErrors((prev) => {
+                              const next: Record<string, boolean> = {};
+                              Object.keys(prev).forEach((k) => {
+                                if (!k.startsWith('parTurun_')) next[k] = prev[k];
+                              });
+                              return next;
+                            });
+                          }}
                           className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:text-rose-800 px-2 py-0.5 rounded-md hover:bg-rose-50 transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3" />
@@ -712,10 +2080,10 @@ export function LainLainView({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-2 gap-2.5">
                       <div>
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Nama Anggota
+                          Nama Anggota <span className="text-rose-600">*</span>
                         </label>
                         <input
                           type="text"
@@ -728,14 +2096,18 @@ export function LainLainView({
                             )
                           }
                           maxLength={200}
-                          placeholder="Nama anggota..."
-                          className="w-full text-xs sm:text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white focus:border-[#0f5c63] outline-none min-h-[40px]"
+                          placeholder="Nama / -"
+                          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
+                            fieldErrors[`parTurun_${idx}_namaAnggota`]
+                              ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                              : 'border-slate-200 focus:border-[#0f5c63]'
+                          }`}
                         />
                       </div>
 
                       <div>
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Center
+                          Center <span className="text-rose-600">*</span>
                         </label>
                         <input
                           type="text"
@@ -744,14 +2116,18 @@ export function LainLainView({
                             updateParTurunRow(idx, 'center', e.target.value)
                           }
                           maxLength={64}
-                          placeholder="Kode / nama center..."
-                          className="w-full text-xs sm:text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white focus:border-[#0f5c63] outline-none min-h-[40px]"
+                          placeholder="Ctr / -"
+                          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
+                            fieldErrors[`parTurun_${idx}_center`]
+                              ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                              : 'border-slate-200 focus:border-[#0f5c63]'
+                          }`}
                         />
                       </div>
 
                       <div>
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Nilai Outstanding
+                          Outstanding <span className="text-rose-600">*</span>
                         </label>
                         <div className="relative">
                           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
@@ -769,14 +2145,18 @@ export function LainLainView({
                               )
                             }
                             placeholder="0"
-                            className="w-full text-xs sm:text-sm font-mono font-bold pl-9 pr-3 py-2 rounded-xl border border-slate-200 bg-white focus:border-[#0f5c63] outline-none min-h-[40px]"
+                            className={`w-full text-sm font-mono font-bold pl-8 pr-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
+                              fieldErrors[`parTurun_${idx}_outstanding`]
+                                ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                                : 'border-slate-200 focus:border-[#0f5c63]'
+                            }`}
                           />
                         </div>
                       </div>
 
                       <div>
                         <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Keterangan
+                          Keterangan <span className="text-rose-600">*</span>
                         </label>
                         <input
                           type="text"
@@ -785,8 +2165,12 @@ export function LainLainView({
                             updateParTurunRow(idx, 'keterangan', e.target.value)
                           }
                           maxLength={300}
-                          placeholder="Alasan / catatan penurunan..."
-                          className="w-full text-xs sm:text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white focus:border-[#0f5c63] outline-none min-h-[40px]"
+                          placeholder="Alasan / -"
+                          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
+                            fieldErrors[`parTurun_${idx}_keterangan`]
+                              ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                              : 'border-slate-200 focus:border-[#0f5c63]'
+                          }`}
                         />
                       </div>
                     </div>
@@ -802,31 +2186,57 @@ export function LainLainView({
                 className="w-full inline-flex items-center justify-center gap-1.5 text-xs font-bold py-2 px-3 rounded-xl border border-teal-200 bg-white hover:bg-teal-50 text-[#0f5c63] transition-colors cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>+ Tambah Anggota Turun</span>
+                <span>Tambah Anggota Turun</span>
               </button>
             </div>
           </div>
 
-          {/* Keterangan / Rencana Mencapai Target (tepat di bawah Estimasi PAR) */}
+          {/* Keterangan / Rencana Mencapai Target */}
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">
-              Keterangan / Rencana Mencapai Target
+            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+              Keterangan / Rencana Mencapai Target{' '}
+              <span className="text-rose-600">*</span>
             </label>
             <textarea
-              rows={3}
+              rows={2}
               value={rencanaInput}
-              onChange={(e) => setRencanaInput(e.target.value)}
+              onChange={(e) => {
+                clearFieldError('rencana');
+                setRencanaInput(e.target.value);
+              }}
               maxLength={1000}
               placeholder="Tuliskan keterangan, rencana kunjungan center, atau strategi pencapaian target..."
-              className="w-full text-xs sm:text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#0f5c63] outline-none"
+              className={`w-full text-sm px-3 py-2 rounded-xl border outline-none transition-colors ${
+                fieldErrors.rencana
+                  ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                  : 'border-slate-200 focus:border-[#0f5c63]'
+              }`}
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          {missingFieldLabels.length > 0 && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 space-y-1"
+            >
+              <div className="flex items-center gap-1.5 font-extrabold text-rose-900">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                <span>
+                  Lengkapi semua kolom wajib sebelum menyimpan ({missingFieldLabels.length}{' '}
+                  kolom masih kosong):
+                </span>
+              </div>
+              <div className="text-[11px] font-semibold text-rose-700 leading-relaxed pl-5">
+                {missingFieldLabels.join(' · ')}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-bold px-5 py-2.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-bold px-5 py-2.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
             >
               <Send className="w-4 h-4" />
               <span>
@@ -857,6 +2267,7 @@ export function LainLainView({
                 const netVal = amVal - akVal;
                 const monVal = parseTargetNumber(item.monitoring);
                 const tpkVal = parseTargetNumber(item.tpk);
+                const tpkOsVal = parseTargetNumber(item.tpkOs);
                 const naikSummary = getParSideSummary(
                   item.parNaikItems,
                   item.parNaikAgt,
@@ -867,9 +2278,12 @@ export function LainLainView({
                   item.parTurunAgt,
                   item.parTurunOs
                 );
-                const netParAgt =
-                  turunSummary.totalAgt - naikSummary.totalAgt;
-                const netParOs = turunSummary.totalOs - naikSummary.totalOs;
+                const parSigned = computeSignedParMetrics(
+                  naikSummary,
+                  turunSummary
+                );
+                const netParAgt = parSigned.netParAgt;
+                const netParOs = parSigned.netParOs;
                 const isConfirmingThis = confirmDeleteId === `my_${item.id}`;
 
                 return (
@@ -911,13 +2325,13 @@ export function LainLainView({
                       ) : (
                         <div className="flex items-center gap-1.5 bg-white px-2.5 py-1.5 rounded-lg border border-rose-200 text-xs">
                           <span className="font-semibold text-rose-800">
-                            Hapus data ini?
+                            Hapus dari layar?
                           </span>
                           <button
                             type="button"
                             onClick={() => {
                               setConfirmDeleteId(null);
-                              void onDeleteTarget(item.id);
+                              void onDeleteTarget(item.id, 'staff');
                             }}
                             className="px-2 py-0.5 rounded bg-rose-700 text-white font-bold hover:bg-rose-800 cursor-pointer"
                           >
@@ -934,12 +2348,12 @@ export function LainLainView({
                       )}
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
                       <div className="bg-white rounded-lg p-2.5 border border-slate-200/80">
                         <div className="text-[11px] font-semibold text-slate-500">
                           Anggota Masuk
                         </div>
-                        <div className="font-mono font-extrabold text-slate-900 mt-0.5">
+                        <div className="font-mono font-extrabold tabular-nums text-slate-900 mt-0.5">
                           {formatNumberID(amVal)}
                         </div>
                       </div>
@@ -947,7 +2361,7 @@ export function LainLainView({
                         <div className="text-[11px] font-semibold text-slate-500">
                           Anggota Keluar
                         </div>
-                        <div className="font-mono font-extrabold text-slate-900 mt-0.5">
+                        <div className="font-mono font-extrabold tabular-nums text-slate-900 mt-0.5">
                           {formatNumberID(akVal)}
                         </div>
                       </div>
@@ -956,7 +2370,7 @@ export function LainLainView({
                           Net Anggota
                         </div>
                         <div
-                          className={`font-mono font-extrabold mt-0.5 ${
+                          className={`font-mono font-extrabold tabular-nums mt-0.5 ${
                             netVal > 0
                               ? 'text-teal-700'
                               : netVal < 0
@@ -973,16 +2387,24 @@ export function LainLainView({
                         <div className="text-[11px] font-semibold text-slate-500">
                           Monitoring
                         </div>
-                        <div className="font-mono font-extrabold text-slate-900 mt-0.5">
+                        <div className="font-mono font-extrabold tabular-nums text-slate-900 mt-0.5">
                           {formatNumberID(monVal)}
                         </div>
                       </div>
-                      <div className="bg-white rounded-lg p-2.5 border border-slate-200/80 col-span-2 sm:col-span-1">
+                      <div className="bg-white rounded-lg p-2.5 border border-slate-200/80">
                         <div className="text-[11px] font-semibold text-slate-500">
-                          Target TPK
+                          Jumlah TPK
                         </div>
-                        <div className="font-mono font-extrabold text-slate-900 mt-0.5">
+                        <div className="font-mono font-extrabold tabular-nums text-slate-900 mt-0.5">
                           {formatNumberID(tpkVal)}
+                        </div>
+                      </div>
+                      <div className="bg-white rounded-lg p-2.5 border border-slate-200/80">
+                        <div className="text-[11px] font-semibold text-slate-500">
+                          Nominal TPK (Rp)
+                        </div>
+                        <div className="font-mono font-extrabold tabular-nums text-[#0f5c63] mt-0.5">
+                          {formatRupiah(tpkOsVal)}
                         </div>
                       </div>
                     </div>
@@ -993,45 +2415,61 @@ export function LainLainView({
                           <span className="text-[11px] font-semibold text-slate-500">
                             Estimasi Kenaikan PAR
                           </span>
-                          <span className="font-mono font-extrabold text-slate-900">
-                            {formatRupiah(naikSummary.totalOs)}
+                          <span
+                            className={`font-mono font-extrabold tabular-nums ${getParColorClass(
+                              parSigned.naikOs
+                            )}`}
+                          >
+                            {formatSignedRupiah(parSigned.naikOs)}
                           </span>
                         </div>
                         {naikSummary.entries.length > 0 ? (
                           <div className="space-y-1.5">
-                            {naikSummary.entries.map((entry, eIdx) => (
-                              <div
-                                key={`my_naik_${eIdx}`}
-                                className="rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-2 space-y-0.5 text-[11px]"
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-1">
-                                  <span className="font-bold text-slate-900">
-                                    {entry.namaAnggota || '-'}
-                                  </span>
-                                  <span className="font-mono font-bold text-rose-700">
-                                    {formatRupiah(
-                                      parseTargetNumber(entry.outstanding)
-                                    )}
-                                  </span>
-                                </div>
-                                <div className="text-slate-600">
-                                  Center:{' '}
-                                  <strong className="text-slate-800">
-                                    {entry.center || '-'}
-                                  </strong>
-                                </div>
-                                {entry.keterangan && (
-                                  <div className="text-slate-600">
-                                    Ket: {entry.keterangan}
+                            {naikSummary.entries.map((entry, eIdx) => {
+                              const entrySignedOs = Math.abs(
+                                parseTargetNumber(entry.outstanding)
+                              );
+                              return (
+                                <div
+                                  key={`my_naik_${eIdx}`}
+                                  className="rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-2 space-y-0.5 text-[11px]"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-1">
+                                    <span className="font-bold text-slate-900">
+                                      {entry.namaAnggota || '-'}
+                                    </span>
+                                    <span
+                                      className={`font-mono font-bold tabular-nums ${getParColorClass(
+                                        entrySignedOs
+                                      )}`}
+                                    >
+                                      {formatSignedRupiah(entrySignedOs)}
+                                    </span>
                                   </div>
-                                )}
-                              </div>
-                            ))}
+                                  <div className="text-slate-600">
+                                    Center:{' '}
+                                    <strong className="text-slate-800">
+                                      {entry.center || '-'}
+                                    </strong>
+                                  </div>
+                                  {entry.keterangan && (
+                                    <div className="text-slate-600">
+                                      Ket: {entry.keterangan}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         ) : (
-                          <div className="font-mono font-bold text-slate-700 text-[11px]">
-                            {formatNumberID(naikSummary.totalAgt)} Agt ·{' '}
-                            {formatRupiah(naikSummary.totalOs)}
+                          <div className="font-mono font-bold text-[11px] tabular-nums">
+                            <span className={getParColorClass(parSigned.naikAgt)}>
+                              {formatSignedCount(parSigned.naikAgt)} Agt
+                            </span>
+                            <span className="text-slate-400"> · </span>
+                            <span className={getParColorClass(parSigned.naikOs)}>
+                              {formatSignedRupiah(parSigned.naikOs)}
+                            </span>
                           </div>
                         )}
                       </div>
@@ -1041,45 +2479,61 @@ export function LainLainView({
                           <span className="text-[11px] font-semibold text-slate-500">
                             Estimasi Penurunan PAR
                           </span>
-                          <span className="font-mono font-extrabold text-slate-900">
-                            {formatRupiah(turunSummary.totalOs)}
+                          <span
+                            className={`font-mono font-extrabold tabular-nums ${getParColorClass(
+                              parSigned.turunOs
+                            )}`}
+                          >
+                            {formatSignedRupiah(parSigned.turunOs)}
                           </span>
                         </div>
                         {turunSummary.entries.length > 0 ? (
                           <div className="space-y-1.5">
-                            {turunSummary.entries.map((entry, eIdx) => (
-                              <div
-                                key={`my_turun_${eIdx}`}
-                                className="rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-2 space-y-0.5 text-[11px]"
-                              >
-                                <div className="flex flex-wrap items-center justify-between gap-1">
-                                  <span className="font-bold text-slate-900">
-                                    {entry.namaAnggota || '-'}
-                                  </span>
-                                  <span className="font-mono font-bold text-teal-800">
-                                    {formatRupiah(
-                                      parseTargetNumber(entry.outstanding)
-                                    )}
-                                  </span>
-                                </div>
-                                <div className="text-slate-600">
-                                  Center:{' '}
-                                  <strong className="text-slate-800">
-                                    {entry.center || '-'}
-                                  </strong>
-                                </div>
-                                {entry.keterangan && (
-                                  <div className="text-slate-600">
-                                    Ket: {entry.keterangan}
+                            {turunSummary.entries.map((entry, eIdx) => {
+                              const entrySignedOs = -Math.abs(
+                                parseTargetNumber(entry.outstanding)
+                              );
+                              return (
+                                <div
+                                  key={`my_turun_${eIdx}`}
+                                  className="rounded-lg bg-slate-50 border border-slate-200/70 px-2.5 py-2 space-y-0.5 text-[11px]"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-1">
+                                    <span className="font-bold text-slate-900">
+                                      {entry.namaAnggota || '-'}
+                                    </span>
+                                    <span
+                                      className={`font-mono font-bold tabular-nums ${getParColorClass(
+                                        entrySignedOs
+                                      )}`}
+                                    >
+                                      {formatSignedRupiah(entrySignedOs)}
+                                    </span>
                                   </div>
-                                )}
-                              </div>
-                            ))}
+                                  <div className="text-slate-600">
+                                    Center:{' '}
+                                    <strong className="text-slate-800">
+                                      {entry.center || '-'}
+                                    </strong>
+                                  </div>
+                                  {entry.keterangan && (
+                                    <div className="text-slate-600">
+                                      Ket: {entry.keterangan}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         ) : (
-                          <div className="font-mono font-bold text-slate-700 text-[11px]">
-                            {formatNumberID(turunSummary.totalAgt)} Agt ·{' '}
-                            {formatRupiah(turunSummary.totalOs)}
+                          <div className="font-mono font-bold text-[11px] tabular-nums">
+                            <span className={getParColorClass(parSigned.turunAgt)}>
+                              {formatSignedCount(parSigned.turunAgt)} Agt
+                            </span>
+                            <span className="text-slate-400"> · </span>
+                            <span className={getParColorClass(parSigned.turunOs)}>
+                              {formatSignedRupiah(parSigned.turunOs)}
+                            </span>
                           </div>
                         )}
                       </div>
@@ -1095,7 +2549,7 @@ export function LainLainView({
                             Net Anggota PAR
                           </span>
                           <span
-                            className={`font-mono font-extrabold tabular-nums ${getNetParColorClass(
+                            className={`font-mono font-extrabold tabular-nums ${getParColorClass(
                               netParAgt
                             )}`}
                           >
@@ -1107,7 +2561,7 @@ export function LainLainView({
                             Net Outstanding PAR (Rp)
                           </span>
                           <span
-                            className={`font-mono font-extrabold tabular-nums ${getNetParColorClass(
+                            className={`font-mono font-extrabold tabular-nums ${getParColorClass(
                               netParOs
                             )}`}
                           >
@@ -1132,9 +2586,10 @@ export function LainLainView({
           )}
         </div>
       </div>
+      )}
 
-      {/* TABEL LAPORAN TARGET KESELURUHAN (KHUSUS AKUN MANAJER / ADMIN) */}
-      {isManagerOrAdmin && (
+      {/* TABEL LAPORAN TARGET KESELURUHAN (MANAJER / MSA / FSA & READ-ONLY TAMU) */}
+      {(effectiveIsManager || effectiveReadOnly) && (
         <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
@@ -1143,7 +2598,9 @@ export function LainLainView({
               </div>
               <div>
                 <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-                  Laporan Target Staf — Akun Manajer ({managerSentTargets.length})
+                  Laporan Target Staf —{' '}
+                  {effectiveReadOnly ? 'Mode Hanya Lihat' : 'Akun Manajer'} (
+                  {managerSentTargets.length})
                 </h2>
               </div>
             </div>
@@ -1154,13 +2611,51 @@ export function LainLainView({
                 <input
                   type="text"
                   value={managerSearch}
-                  onChange={(e) => setManagerSearch(e.target.value)}
+                  onChange={(e) => {
+                    setManagerSearch(e.target.value);
+                    setExpandedTargetIds({});
+                  }}
                   placeholder="Cari nama staf / anggota / center..."
                   className="w-full text-xs pl-9 pr-3 py-2 rounded-xl border border-slate-200 focus:border-[#0f5c63] outline-none min-h-[38px]"
                 />
               </div>
 
-              {staffTargets.length > 0 && !confirmClearAll && (
+              {managerSentTargets.length > 0 && (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allOpen: Record<string, boolean> = {};
+                      managerSentTargets.forEach((t) => {
+                        allOpen[t.id] = true;
+                      });
+                      setExpandedTargetIds(allOpen);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#0f5c63] border border-teal-200 transition-colors cursor-pointer min-h-[38px]"
+                    title="Buka rincian semua baris staf"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Buka Semua</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allClosed: Record<string, boolean> = {};
+                      managerSentTargets.forEach((t) => {
+                        allClosed[t.id] = false;
+                      });
+                      setExpandedTargetIds(allClosed);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 transition-colors cursor-pointer min-h-[38px]"
+                    title="Tutup rincian semua baris staf"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                    <span>Tutup Semua</span>
+                  </button>
+                </div>
+              )}
+
+              {!readOnly && staffTargets.length > 0 && !confirmClearAll && (
                 <button
                   type="button"
                   onClick={() => setConfirmClearAll(true)}
@@ -1173,7 +2668,7 @@ export function LainLainView({
             </div>
           </div>
 
-          {confirmClearAll && (
+          {!readOnly && confirmClearAll && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-rose-900">
                 Hapus seluruh data target staf di halaman ini? (Data Excel/CSV
@@ -1202,37 +2697,58 @@ export function LainLainView({
           )}
 
           <div className="table-scroll-x rounded-xl border border-slate-200 max-h-[560px]">
-            <table className="w-full min-w-[1240px] text-left border-collapse text-xs">
+            <table className="w-full min-w-[1320px] text-left border-collapse text-xs">
               <thead className="bg-[#0f5c63] text-white sticky top-0 z-10">
                 <tr>
-                  <th className="py-3 px-3.5 font-bold">Nama Staf</th>
-                  <th className="py-3 px-3 font-bold text-right">
-                    Anggota Masuk
+                  <th
+                    className="py-2.5 px-2 w-9 text-center font-bold whitespace-nowrap"
+                    aria-label="Toggle rincian baris"
+                  />
+                  <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                    Nama Staf
                   </th>
-                  <th className="py-3 px-3 font-bold text-right">
-                    Anggota Keluar
+                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                    AM
                   </th>
-                  <th className="py-3 px-3 font-bold text-right">
-                    Net Anggota
+                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                    AK
                   </th>
-                  <th className="py-3 px-3 font-bold text-right">
-                    Jumlah Monitoring
+                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                    Net
                   </th>
-                  <th className="py-3 px-3 font-bold text-right">TPK</th>
-                  <th className="py-3 px-3 font-bold">Estimasi Naik PAR</th>
-                  <th className="py-3 px-3 font-bold">Estimasi Turun PAR</th>
-                  <th className="py-3 px-3 font-bold text-right">
+                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                    Monitoring
+                  </th>
+                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                    Jml TPK
+                  </th>
+                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                    Nominal TPK (Rp)
+                  </th>
+                  <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                    Estimasi Naik PAR
+                  </th>
+                  <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                    Estimasi Turun PAR
+                  </th>
+                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
                     Net Estimasi PAR
                   </th>
-                  <th className="py-3 px-3.5 font-bold">Keterangan</th>
-                  <th className="py-3 px-3 font-bold text-center">Aksi</th>
+                  <th className="py-2.5 px-2.5 font-bold min-w-[180px] max-w-[240px] whitespace-nowrap">
+                    Keterangan / Rencana
+                  </th>
+                  {!readOnly && (
+                    <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
+                      Aksi
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
                 {managerSentTargets.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={11}
+                      colSpan={readOnly ? 12 : 13}
                       className="py-10 text-center text-slate-400"
                     >
                       Belum ada data target yang masuk dari staf.
@@ -1245,6 +2761,7 @@ export function LainLainView({
                     const netVal = amVal - akVal;
                     const monVal = parseTargetNumber(item.monitoring);
                     const tpkVal = parseTargetNumber(item.tpk);
+                    const tpkOsVal = parseTargetNumber(item.tpkOs);
                     const naikSummary = getParSideSummary(
                       item.parNaikItems,
                       item.parNaikAgt,
@@ -1255,187 +2772,394 @@ export function LainLainView({
                       item.parTurunAgt,
                       item.parTurunOs
                     );
-                    const netParAgt =
-                      turunSummary.totalAgt - naikSummary.totalAgt;
-                    const netParOs =
-                      turunSummary.totalOs - naikSummary.totalOs;
+                    const parSigned = computeSignedParMetrics(
+                      naikSummary,
+                      turunSummary
+                    );
+                    const netParAgt = parSigned.netParAgt;
+                    const netParOs = parSigned.netParOs;
                     const isConfirmingMgr =
                       confirmDeleteId === `mgr_${item.id}`;
 
+                    const q = managerSearch.trim().toLowerCase();
+                    const hasMemberOrCenterSearchMatch =
+                      Boolean(q) &&
+                      ((item.parNaikItems || []).some(
+                        (e) =>
+                          (e.namaAnggota || '').toLowerCase().includes(q) ||
+                          (e.center || '').toLowerCase().includes(q) ||
+                          (e.keterangan || '').toLowerCase().includes(q)
+                      ) ||
+                        (item.parTurunItems || []).some(
+                          (e) =>
+                            (e.namaAnggota || '').toLowerCase().includes(q) ||
+                            (e.center || '').toLowerCase().includes(q) ||
+                            (e.keterangan || '').toLowerCase().includes(q)
+                        ));
+
+                    const isExpanded =
+                      expandedTargetIds[item.id] !== undefined
+                        ? expandedTargetIds[item.id]
+                        : hasMemberOrCenterSearchMatch;
+
+                    const toggleRowExpand = () => {
+                      setExpandedTargetIds((prev) => ({
+                        ...prev,
+                        [item.id]: !isExpanded,
+                      }));
+                    };
+
                     return (
-                      <tr
-                        key={`mgr_${item.id}`}
-                        className="hover:bg-teal-50/40 transition-colors align-top"
-                      >
-                        <td className="py-3 px-3.5">
-                          <div className="font-extrabold text-slate-900">
-                            {item.staffName}
-                          </div>
-                          <div className="text-[11px] text-slate-500 font-mono mt-0.5">
-                            {item.sentAtLabel || '-'}
-                          </div>
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-slate-900">
-                          {formatNumberID(amVal)}
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-slate-900">
-                          {formatNumberID(akVal)}
-                        </td>
-                        <td
-                          className={`py-3 px-3 text-right font-mono tabular-nums font-extrabold ${
-                            netVal > 0
-                              ? 'text-teal-700'
-                              : netVal < 0
-                              ? 'text-rose-600'
-                              : 'text-slate-700'
+                      <Fragment key={`mgr_${item.id}`}>
+                        <tr
+                          onClick={toggleRowExpand}
+                          className={`transition-colors align-middle cursor-pointer ${
+                            isExpanded
+                              ? 'bg-teal-50/50 hover:bg-teal-50/70'
+                              : 'hover:bg-slate-50/80'
                           }`}
                         >
-                          {netVal > 0
-                            ? `+${formatNumberID(netVal)}`
-                            : formatNumberID(netVal)}
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-slate-900">
-                          {formatNumberID(monVal)}
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums font-bold text-[#0f5c63]">
-                          {formatNumberID(tpkVal)}
-                        </td>
-                        <td className="py-3 px-3 min-w-[200px]">
-                          {naikSummary.entries.length > 0 ? (
-                            <div className="space-y-1.5">
-                              {naikSummary.entries.map((entry, eIdx) => (
-                                <div
-                                  key={`mgr_naik_${item.id}_${eIdx}`}
-                                  className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5 text-[11px] space-y-0.5"
-                                >
-                                  <div className="font-bold text-slate-900">
-                                    {entry.namaAnggota || '-'}
-                                  </div>
-                                  <div className="flex flex-wrap items-center justify-between gap-1 text-slate-600">
-                                    <span>Ctr: {entry.center || '-'}</span>
-                                    <span className="font-mono font-bold text-rose-700">
-                                      {formatRupiah(
-                                        parseTargetNumber(entry.outstanding)
-                                      )}
-                                    </span>
-                                  </div>
-                                  {entry.keterangan && (
-                                    <div className="text-slate-500">
-                                      {entry.keterangan}
-                                    </div>
-                                  )}
-                                </div>
-                              ))}
-                              <div className="text-[11px] font-mono font-bold text-slate-700">
-                                Total: {formatRupiah(naikSummary.totalOs)}
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="font-mono tabular-nums">
-                              <div className="font-bold text-slate-900">
-                                {formatNumberID(naikSummary.totalAgt)} Agt
-                              </div>
-                              <div className="text-[11px] text-slate-500 mt-0.5">
-                                {formatRupiah(naikSummary.totalOs)}
-                              </div>
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3 px-3 min-w-[200px]">
-                          {turunSummary.entries.length > 0 ? (
-                            <div className="space-y-1.5">
-                              {turunSummary.entries.map((entry, eIdx) => (
-                                <div
-                                  key={`mgr_turun_${item.id}_${eIdx}`}
-                                  className="rounded-lg bg-slate-50 border border-slate-200/80 px-2 py-1.5 text-[11px] space-y-0.5"
-                                >
-                                  <div className="font-bold text-slate-900">
-                                    {entry.namaAnggota || '-'}
-                                  </div>
-                                  <div className="flex flex-wrap items-center justify-between gap-1 text-slate-600">
-                                    <span>Ctr: {entry.center || '-'}</span>
-                                    <span className="font-mono font-bold text-teal-800">
-                                      {formatRupiah(
-                                        parseTargetNumber(entry.outstanding)
-                                      )}
-                                    </span>
-                                  </div>
-                                  {entry.keterangan && (
-                                    <div className="text-slate-500">
-                                      {entry.keterangan}
-                                    </div>
-                                  )}
-                                </div>
-                              ))}
-                              <div className="text-[11px] font-mono font-bold text-slate-700">
-                                Total: {formatRupiah(turunSummary.totalOs)}
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="font-mono tabular-nums">
-                              <div className="font-bold text-slate-900">
-                                {formatNumberID(turunSummary.totalAgt)} Agt
-                              </div>
-                              <div className="text-[11px] text-slate-500 mt-0.5">
-                                {formatRupiah(turunSummary.totalOs)}
-                              </div>
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                          <div
-                            className={`font-extrabold ${getNetParColorClass(
-                              netParAgt
-                            )}`}
-                          >
-                            {formatSignedCount(netParAgt)} Agt
-                          </div>
-                          <div
-                            className={`text-[11px] font-bold mt-0.5 ${getNetParColorClass(
-                              netParOs
-                            )}`}
-                          >
-                            {formatSignedRupiah(netParOs)}
-                          </div>
-                        </td>
-                        <td className="py-3 px-3.5 text-slate-700 whitespace-pre-line leading-relaxed max-w-xs">
-                          {item.rencanaTarget || '-'}
-                        </td>
-                        <td className="py-3 px-3 text-center whitespace-nowrap">
-                          {!isConfirmingMgr ? (
+                          <td className="py-2 px-2 text-center whitespace-nowrap">
                             <button
                               type="button"
-                              onClick={() =>
-                                setConfirmDeleteId(`mgr_${item.id}`)
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleRowExpand();
+                              }}
+                              aria-expanded={isExpanded}
+                              aria-label={
+                                isExpanded
+                                  ? `Tutup rincian ${item.staffName}`
+                                  : `Buka rincian ${item.staffName}`
                               }
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] transition-colors cursor-pointer"
+                              className={`w-6 h-6 rounded border inline-flex items-center justify-center transition-colors cursor-pointer ${
+                                isExpanded
+                                  ? 'bg-[#0f5c63] border-[#0f5c63] text-white'
+                                  : 'bg-white border-slate-300 text-slate-700 hover:border-[#0f5c63] hover:text-[#0f5c63]'
+                              }`}
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>Hapus</span>
+                              {isExpanded ? (
+                                <Minus className="w-3.5 h-3.5" />
+                              ) : (
+                                <Plus className="w-3.5 h-3.5" />
+                              )}
                             </button>
-                          ) : (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setConfirmDeleteId(null);
-                                  void onDeleteTarget(item.id);
-                                }}
-                                className="px-2 py-1 rounded bg-rose-700 text-white font-bold text-[11px] hover:bg-rose-800 cursor-pointer"
-                              >
-                                Ya
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="px-2 py-1 rounded bg-slate-100 text-slate-700 font-bold text-[11px] hover:bg-slate-200 cursor-pointer"
-                              >
-                                Batal
-                              </button>
+                          </td>
+                          <td className="py-2 px-2.5 whitespace-nowrap">
+                            <div className="flex items-center gap-2">
+                              <span className="font-extrabold text-slate-900">
+                                {item.staffName}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-mono">
+                                {item.sentAtLabel || '-'}
+                              </span>
                             </div>
+                          </td>
+                          <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-bold text-slate-900">
+                            {formatNumberID(amVal)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-bold text-slate-900">
+                            {formatNumberID(akVal)}
+                          </td>
+                          <td
+                            className={`py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-extrabold ${
+                              netVal > 0
+                                ? 'text-teal-700'
+                                : netVal < 0
+                                ? 'text-rose-600'
+                                : 'text-slate-700'
+                            }`}
+                          >
+                            {netVal > 0
+                              ? `+${formatNumberID(netVal)}`
+                              : formatNumberID(netVal)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-bold text-slate-900">
+                            {formatNumberID(monVal)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-bold text-[#0f5c63]">
+                            {formatNumberID(tpkVal)}
+                          </td>
+                          <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-bold text-[#0f5c63]">
+                            {formatRupiah(tpkOsVal)}
+                          </td>
+                          <td className="py-2 px-2.5 whitespace-nowrap font-mono tabular-nums font-bold">
+                            <span
+                              className={getParColorClass(parSigned.naikAgt)}
+                            >
+                              {formatSignedCount(parSigned.naikAgt)} Agt
+                            </span>
+                            <span className="text-slate-400 font-normal">
+                              {' '}
+                              &amp;{' '}
+                            </span>
+                            <span
+                              className={getParColorClass(parSigned.naikOs)}
+                            >
+                              {formatSignedRupiah(parSigned.naikOs)}
+                            </span>
+                          </td>
+                          <td className="py-2 px-2.5 whitespace-nowrap font-mono tabular-nums font-bold">
+                            <span
+                              className={getParColorClass(parSigned.turunAgt)}
+                            >
+                              {formatSignedCount(parSigned.turunAgt)} Agt
+                            </span>
+                            <span className="text-slate-400 font-normal">
+                              {' '}
+                              &amp;{' '}
+                            </span>
+                            <span
+                              className={getParColorClass(parSigned.turunOs)}
+                            >
+                              {formatSignedRupiah(parSigned.turunOs)}
+                            </span>
+                          </td>
+                          <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-extrabold">
+                            <span className={getParColorClass(netParAgt)}>
+                              {formatSignedCount(netParAgt)} Agt
+                            </span>
+                            <span className="text-slate-400 font-normal">
+                              {' '}
+                              &amp;{' '}
+                            </span>
+                            <span className={getParColorClass(netParOs)}>
+                              {formatSignedRupiah(netParOs)}
+                            </span>
+                          </td>
+                          <td className="py-2 px-2.5 text-slate-600 max-w-[240px]">
+                            <div
+                              className="truncate"
+                              title={item.rencanaTarget || '-'}
+                            >
+                              {item.rencanaTarget || '-'}
+                            </div>
+                          </td>
+                          {!readOnly && (
+                            <td
+                              className="py-2 px-2.5 text-center whitespace-nowrap"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {!isConfirmingMgr ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmDeleteId(`mgr_${item.id}`)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Hapus</span>
+                                </button>
+                              ) : (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmDeleteId(null);
+                                      void onDeleteTarget(item.id, 'manager');
+                                    }}
+                                    className="px-2 py-1 rounded bg-rose-700 text-white font-bold text-[11px] hover:bg-rose-800 cursor-pointer"
+                                  >
+                                    Ya
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="px-2 py-1 rounded bg-slate-100 text-slate-700 font-bold text-[11px] hover:bg-slate-200 cursor-pointer"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              )}
+                            </td>
                           )}
-                        </td>
-                      </tr>
+                        </tr>
+
+                        {isExpanded && (
+                          <tr className="bg-slate-50/90">
+                            <td
+                              colSpan={readOnly ? 12 : 13}
+                              className="p-3 sm:p-4 border-t border-teal-200/70"
+                            >
+                              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                                {/* Sub-daftar Estimasi Naik PAR */}
+                                <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-2">
+                                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                                    <span className="text-xs font-extrabold text-slate-900">
+                                      Rincian Estimasi Naik PAR
+                                    </span>
+                                    <span className="text-[11px] font-mono font-bold tabular-nums text-rose-600">
+                                      {formatSignedCount(parSigned.naikAgt)} Agt
+                                      · {formatSignedRupiah(parSigned.naikOs)}
+                                    </span>
+                                  </div>
+
+                                  {naikSummary.entries.length > 0 ? (
+                                    <div className="space-y-1.5">
+                                      {naikSummary.entries.map(
+                                        (entry, eIdx) => {
+                                          const entrySignedOs = Math.abs(
+                                            parseTargetNumber(entry.outstanding)
+                                          );
+                                          return (
+                                            <div
+                                              key={`mgr_naik_sub_${item.id}_${eIdx}`}
+                                              className="rounded-lg bg-slate-50/80 border border-slate-200/80 px-2.5 py-2 text-[11px] space-y-0.5"
+                                            >
+                                              <div className="flex items-center justify-between gap-2">
+                                                <span className="font-bold text-slate-900">
+                                                  {entry.namaAnggota || '-'}
+                                                </span>
+                                                <span className="font-mono font-bold tabular-nums text-rose-600 whitespace-nowrap">
+                                                  {formatSignedRupiah(
+                                                    entrySignedOs
+                                                  )}
+                                                </span>
+                                              </div>
+                                              <div className="text-slate-600">
+                                                Center:{' '}
+                                                <strong className="font-mono text-slate-800">
+                                                  {entry.center || '-'}
+                                                </strong>
+                                              </div>
+                                              {entry.keterangan && (
+                                                <div className="text-slate-600 leading-snug pt-0.5">
+                                                  Alasan: {entry.keterangan}
+                                                </div>
+                                              )}
+                                            </div>
+                                          );
+                                        }
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div className="text-[11px] text-slate-500 py-1">
+                                      {parSigned.naikAgt > 0 ||
+                                      parSigned.naikOs > 0
+                                        ? `Ringkasan Naik PAR: ${formatSignedCount(
+                                            parSigned.naikAgt
+                                          )} Agt · ${formatSignedRupiah(
+                                            parSigned.naikOs
+                                          )}`
+                                        : 'Tidak ada rincian estimasi kenaikan PAR.'}
+                                    </div>
+                                  )}
+
+                                  <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between text-[11px] font-bold">
+                                    <span className="text-slate-600">
+                                      Total Naik PAR
+                                    </span>
+                                    <span className="font-mono tabular-nums text-rose-600">
+                                      {formatSignedCount(parSigned.naikAgt)} Agt
+                                      · {formatSignedRupiah(parSigned.naikOs)}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {/* Sub-daftar Estimasi Turun PAR */}
+                                <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-2">
+                                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                                    <span className="text-xs font-extrabold text-slate-900">
+                                      Rincian Estimasi Turun PAR
+                                    </span>
+                                    <span className="text-[11px] font-mono font-bold tabular-nums text-emerald-700">
+                                      {formatSignedCount(parSigned.turunAgt)}{' '}
+                                      Agt ·{' '}
+                                      {formatSignedRupiah(parSigned.turunOs)}
+                                    </span>
+                                  </div>
+
+                                  {turunSummary.entries.length > 0 ? (
+                                    <div className="space-y-1.5">
+                                      {turunSummary.entries.map(
+                                        (entry, eIdx) => {
+                                          const entrySignedOs = -Math.abs(
+                                            parseTargetNumber(entry.outstanding)
+                                          );
+                                          return (
+                                            <div
+                                              key={`mgr_turun_sub_${item.id}_${eIdx}`}
+                                              className="rounded-lg bg-slate-50/80 border border-slate-200/80 px-2.5 py-2 text-[11px] space-y-0.5"
+                                            >
+                                              <div className="flex items-center justify-between gap-2">
+                                                <span className="font-bold text-slate-900">
+                                                  {entry.namaAnggota || '-'}
+                                                </span>
+                                                <span className="font-mono font-bold tabular-nums text-emerald-700 whitespace-nowrap">
+                                                  {formatSignedRupiah(
+                                                    entrySignedOs
+                                                  )}
+                                                </span>
+                                              </div>
+                                              <div className="text-slate-600">
+                                                Center:{' '}
+                                                <strong className="font-mono text-slate-800">
+                                                  {entry.center || '-'}
+                                                </strong>
+                                              </div>
+                                              {entry.keterangan && (
+                                                <div className="text-slate-600 leading-snug pt-0.5">
+                                                  Rencana: {entry.keterangan}
+                                                </div>
+                                              )}
+                                            </div>
+                                          );
+                                        }
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div className="text-[11px] text-slate-500 py-1">
+                                      {parSigned.turunAgt < 0 ||
+                                      parSigned.turunOs < 0
+                                        ? `Ringkasan Turun PAR: ${formatSignedCount(
+                                            parSigned.turunAgt
+                                          )} Agt · ${formatSignedRupiah(
+                                            parSigned.turunOs
+                                          )}`
+                                        : 'Tidak ada rincian estimasi penurunan PAR.'}
+                                    </div>
+                                  )}
+
+                                  <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between text-[11px] font-bold">
+                                    <span className="text-slate-600">
+                                      Total Turun PAR
+                                    </span>
+                                    <span className="font-mono tabular-nums text-emerald-700">
+                                      {formatSignedCount(parSigned.turunAgt)}{' '}
+                                      Agt ·{' '}
+                                      {formatSignedRupiah(parSigned.turunOs)}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                {/* Keterangan / Rencana Lengkap Staf */}
+                                <div className="rounded-xl bg-white border border-slate-200 p-3 flex flex-col justify-between gap-2">
+                                  <div className="space-y-1.5">
+                                    <div className="text-xs font-extrabold text-slate-900 pb-1.5 border-b border-slate-100">
+                                      Keterangan / Rencana Lengkap Staf
+                                    </div>
+                                    <div className="text-xs text-slate-800 whitespace-pre-line leading-relaxed break-words">
+                                      {item.rencanaTarget || '-'}
+                                    </div>
+                                  </div>
+                                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                                    <span>Dikirim: {item.sentAtLabel || '-'}</span>
+                                    <span
+                                      className={`font-mono font-extrabold ${getParColorClass(
+                                        netParOs
+                                      )}`}
+                                    >
+                                      Net PAR: {formatSignedCount(netParAgt)}{' '}
+                                      Agt · {formatSignedRupiah(netParOs)}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })
                 )}
@@ -1443,17 +3167,20 @@ export function LainLainView({
               {managerSentTargets.length > 0 && (
                 <tfoot className="bg-[#08383d] text-white font-extrabold border-t-2 border-cyan-700 sticky bottom-0">
                   <tr>
-                    <td className="py-3 px-3.5 text-left">
-                      TOTAL KESELURUHAN ({managerSentTargets.length})
+                    <td
+                      colSpan={2}
+                      className="py-2.5 px-2.5 text-left whitespace-nowrap"
+                    >
+                      TOTAL ({managerSentTargets.length})
                     </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums">
+                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums">
                       {formatNumberID(managerTotals.am)}
                     </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums">
+                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums">
                       {formatNumberID(managerTotals.ak)}
                     </td>
                     <td
-                      className={`py-3 px-3 text-right font-mono tabular-nums ${
+                      className={`py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums ${
                         managerTotals.net > 0
                           ? 'text-teal-300'
                           : managerTotals.net < 0
@@ -1465,44 +3192,87 @@ export function LainLainView({
                         ? `+${formatNumberID(managerTotals.net)}`
                         : formatNumberID(managerTotals.net)}
                     </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums">
+                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums">
                       {formatNumberID(managerTotals.monitoring)}
                     </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums text-teal-300">
+                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums text-teal-300">
                       {formatNumberID(managerTotals.tpk)}
                     </td>
-                    <td className="py-3 px-3 font-mono tabular-nums">
-                      <div>{formatNumberID(managerTotals.parNaikAgt)} Agt</div>
-                      <div className="text-[11px] text-cyan-200 font-semibold mt-0.5">
-                        {formatRupiah(managerTotals.parNaikOs)}
-                      </div>
+                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums text-teal-300">
+                      {formatRupiah(managerTotals.tpkOs)}
                     </td>
-                    <td className="py-3 px-3 font-mono tabular-nums">
-                      <div>{formatNumberID(managerTotals.parTurunAgt)} Agt</div>
-                      <div className="text-[11px] text-cyan-200 font-semibold mt-0.5">
-                        {formatRupiah(managerTotals.parTurunOs)}
-                      </div>
+                    <td className="py-2.5 px-2.5 font-mono tabular-nums whitespace-nowrap">
+                      <span
+                        className={getParColorClass(
+                          managerTotals.parNaikAgt,
+                          true
+                        )}
+                      >
+                        {formatSignedCount(managerTotals.parNaikAgt)} Agt
+                      </span>
+                      <span className="text-cyan-300/70 font-normal">
+                        {' '}
+                        &amp;{' '}
+                      </span>
+                      <span
+                        className={getParColorClass(
+                          managerTotals.parNaikOs,
+                          true
+                        )}
+                      >
+                        {formatSignedRupiah(managerTotals.parNaikOs)}
+                      </span>
                     </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums">
-                      <div
-                        className={getNetParColorClass(
+                    <td className="py-2.5 px-2.5 font-mono tabular-nums whitespace-nowrap">
+                      <span
+                        className={getParColorClass(
+                          managerTotals.parTurunAgt,
+                          true
+                        )}
+                      >
+                        {formatSignedCount(managerTotals.parTurunAgt)} Agt
+                      </span>
+                      <span className="text-cyan-300/70 font-normal">
+                        {' '}
+                        &amp;{' '}
+                      </span>
+                      <span
+                        className={getParColorClass(
+                          managerTotals.parTurunOs,
+                          true
+                        )}
+                      >
+                        {formatSignedRupiah(managerTotals.parTurunOs)}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                      <span
+                        className={getParColorClass(
                           managerTotals.netParAgt,
                           true
                         )}
                       >
                         {formatSignedCount(managerTotals.netParAgt)} Agt
-                      </div>
-                      <div
-                        className={`text-[11px] font-bold mt-0.5 ${getNetParColorClass(
+                      </span>
+                      <span className="text-cyan-300/70 font-normal">
+                        {' '}
+                        &amp;{' '}
+                      </span>
+                      <span
+                        className={getParColorClass(
                           managerTotals.netParOs,
                           true
-                        )}`}
+                        )}
                       >
                         {formatSignedRupiah(managerTotals.netParOs)}
-                      </div>
+                      </span>
                     </td>
-                    <td className="py-3 px-3.5 text-cyan-200">—</td>
-                    <td className="py-3 px-3 text-center text-cyan-200">—</td>
+                    <td className="py-2.5 px-2.5 text-cyan-200">—</td>
+                    {!readOnly && (
+                      <td className="py-2.5 px-2.5 text-center text-cyan-200">
+                        —
+                      </td>
+                    )}
                   </tr>
                 </tfoot>
               )}
@@ -1514,7 +3284,7 @@ export function LainLainView({
             <div className="text-xs font-extrabold text-[#0f5c63]">
               Jumlah &amp; Total Hasil Keseluruhan Cabang
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
               <div className="bg-white rounded-lg p-3 border border-teal-200/70">
                 <div className="text-[11px] font-semibold text-slate-500">
                   Total Anggota Masuk
@@ -1557,12 +3327,20 @@ export function LainLainView({
                   {formatNumberID(managerTotals.monitoring)}
                 </div>
               </div>
-              <div className="bg-white rounded-lg p-3 border border-teal-200/70 col-span-2 sm:col-span-1">
+              <div className="bg-white rounded-lg p-3 border border-teal-200/70">
                 <div className="text-[11px] font-semibold text-slate-500">
-                  Total TPK
+                  Total Jumlah TPK
                 </div>
                 <div className="text-base font-extrabold font-mono tabular-nums text-[#0f5c63] mt-0.5">
                   {formatNumberID(managerTotals.tpk)}
+                </div>
+              </div>
+              <div className="bg-white rounded-lg p-3 border border-teal-200/70">
+                <div className="text-[11px] font-semibold text-slate-500">
+                  Total Nominal TPK
+                </div>
+                <div className="text-base font-extrabold font-mono tabular-nums text-[#0f5c63] mt-0.5">
+                  {formatRupiah(managerTotals.tpkOs)}
                 </div>
               </div>
             </div>
@@ -1572,18 +3350,28 @@ export function LainLainView({
                 <div className="text-[11px] font-semibold text-slate-500">
                   Total Estimasi Naik PAR
                 </div>
-                <div className="text-sm font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
-                  {formatNumberID(managerTotals.parNaikAgt)} Agt ·{' '}
-                  {formatRupiah(managerTotals.parNaikOs)}
+                <div className="text-sm font-extrabold font-mono tabular-nums mt-0.5">
+                  <span className={getParColorClass(managerTotals.parNaikAgt)}>
+                    {formatSignedCount(managerTotals.parNaikAgt)} Agt
+                  </span>
+                  <span className="text-slate-400"> · </span>
+                  <span className={getParColorClass(managerTotals.parNaikOs)}>
+                    {formatSignedRupiah(managerTotals.parNaikOs)}
+                  </span>
                 </div>
               </div>
               <div className="bg-white rounded-lg p-3 border border-teal-200/70">
                 <div className="text-[11px] font-semibold text-slate-500">
                   Total Estimasi Turun PAR
                 </div>
-                <div className="text-sm font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
-                  {formatNumberID(managerTotals.parTurunAgt)} Agt ·{' '}
-                  {formatRupiah(managerTotals.parTurunOs)}
+                <div className="text-sm font-extrabold font-mono tabular-nums mt-0.5">
+                  <span className={getParColorClass(managerTotals.parTurunAgt)}>
+                    {formatSignedCount(managerTotals.parTurunAgt)} Agt
+                  </span>
+                  <span className="text-slate-400"> · </span>
+                  <span className={getParColorClass(managerTotals.parTurunOs)}>
+                    {formatSignedRupiah(managerTotals.parTurunOs)}
+                  </span>
                 </div>
               </div>
               <div className="bg-white rounded-lg p-3 border border-teal-200/70">
@@ -1591,7 +3379,7 @@ export function LainLainView({
                   Total Net Anggota PAR
                 </div>
                 <div
-                  className={`text-base font-extrabold font-mono tabular-nums mt-0.5 ${getNetParColorClass(
+                  className={`text-base font-extrabold font-mono tabular-nums mt-0.5 ${getParColorClass(
                     managerTotals.netParAgt
                   )}`}
                 >
@@ -1603,7 +3391,7 @@ export function LainLainView({
                   Total Net Outstanding PAR
                 </div>
                 <div
-                  className={`text-base font-extrabold font-mono tabular-nums mt-0.5 ${getNetParColorClass(
+                  className={`text-base font-extrabold font-mono tabular-nums mt-0.5 ${getParColorClass(
                     managerTotals.netParOs
                   )}`}
                 >
@@ -1621,22 +3409,24 @@ export function LainLainView({
           Catatan &amp; Pengumuman Cabang
         </h2>
 
-        <form onSubmit={handleNoteSubmit} className="flex flex-col sm:flex-row gap-2">
-          <input
-            type="text"
-            value={noteInput}
-            onChange={(e) => setNoteInput(e.target.value)}
-            placeholder="Tulis pengumuman atau catatan cabang baru..."
-            className="flex-1 text-xs sm:text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#0f5c63] outline-none min-h-[42px]"
-          />
-          <button
-            type="submit"
-            className="inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Tambah Catatan</span>
-          </button>
-        </form>
+        {!readOnly && (
+          <form onSubmit={handleNoteSubmit} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={noteInput}
+              onChange={(e) => setNoteInput(e.target.value)}
+              placeholder="Tulis pengumuman atau catatan cabang baru..."
+              className="flex-1 text-xs sm:text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#0f5c63] outline-none min-h-[42px]"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Tambah Catatan</span>
+            </button>
+          </form>
+        )}
 
         <div className="divide-y divide-slate-100 border-t border-slate-100">
           {branchNotes.length === 0 ? (
@@ -1650,56 +3440,20 @@ export function LainLainView({
                 className="py-3 flex items-center justify-between gap-4 text-xs sm:text-sm"
               >
                 <span className="text-slate-700 leading-relaxed">{note}</span>
-                <button
-                  type="button"
-                  onClick={() => onDeleteNote(idx)}
-                  className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-800 font-semibold text-xs px-2 py-1 rounded-lg hover:bg-rose-50 transition-colors shrink-0 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Hapus</span>
-                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteNote(idx)}
+                    className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-800 font-semibold text-xs px-2 py-1 rounded-lg hover:bg-rose-50 transition-colors shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus</span>
+                  </button>
+                )}
               </div>
             ))
           )}
         </div>
-      </div>
-
-      {/* Isi Sheet LAIN-LAIN */}
-      <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 space-y-3">
-        <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-          Isi Sheet &ldquo;LAIN-LAIN&rdquo; dari Excel
-        </h2>
-
-        {lainRows.length === 0 ? (
-          <div className="py-8 text-center text-xs text-slate-400 bg-slate-50 rounded-xl border border-slate-200/60">
-            Sheet LAIN-LAIN kosong atau belum ada data tambahan pada file Excel.
-          </div>
-        ) : (
-          <div className="table-scroll-x border border-slate-200 rounded-xl">
-            <table className="w-full min-w-[480px] text-left text-xs border-collapse">
-              <thead className="bg-[#0f5c63] text-white">
-                <tr>
-                  {keys.map((k) => (
-                    <th key={k} className="py-2.5 px-3 font-bold">
-                      {k}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {lainRows.map((r, rIdx) => (
-                  <tr key={rIdx} className="hover:bg-slate-50">
-                    {keys.map((k) => (
-                      <td key={k} className="py-2 px-3 text-slate-700">
-                        {String(r[k] ?? '')}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </div>
     </section>
   );

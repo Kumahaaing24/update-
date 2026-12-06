@@ -5,6 +5,7 @@ export type ViewId =
   | 'pencairan'
   | 'par'
   | 'adm'
+  | 'analisa'
   | 'lainlain';
 
 export type LoanCategory = 'BIASA' | 'KHUSUS_SUDAH' | 'KHUSUS_BELUM';
@@ -96,6 +97,7 @@ export interface RekapRow {
 export interface GenericSheetRow {
   _rowIndex?: number;
   _cols?: (string | number)[];
+  _colHeaders?: string[];
   [key: string]: unknown;
 }
 
@@ -107,6 +109,8 @@ export interface ExcelSheetsMap {
   'BULANAN': RekapRow[];
   'TAHUNAN': RekapRow[];
   'LAIN-LAIN': GenericSheetRow[];
+  'SPL': GenericSheetRow[];
+  'CTAP': GenericSheetRow[];
 }
 
 export interface ExcelDataState {
@@ -118,9 +122,104 @@ export interface ExcelDataState {
   sheets: ExcelSheetsMap;
 }
 
+export interface LainLainRangeConfig {
+  startCol: string;
+  endCol: string;
+  headerRow: number;
+  dataStartRow: number;
+  dataEndRow: number;
+}
+
+export interface MonitoringColumnsConfig {
+  center: string;
+  namaAnggota: string;
+  jenisPinjaman: string;
+  tanggalPencairan: string;
+  namaStaf: string;
+  poin: string;
+  catatanAdmin: string;
+  statusMonitoring: string;
+}
+
+export interface ParColumnsConfig {
+  client: string;
+  center: string;
+  produk: string;
+  tanggalCair: string;
+  loanAmount: string;
+  totalBalance: string;
+  ketPar: string;
+  meetingDay: string;
+  officerName: string;
+  poin: string;
+  tanggal: string;
+  alasanPar: string;
+}
+
+export interface ParThresholdsConfig {
+  sehatMax: number;
+  waspadaMax: number;
+}
+
+export interface PencairanColumnsConfig {
+  center: string;
+  namaAnggota: string;
+  jenisPinjaman: string;
+  jenisTopUp: string;
+  statusPinjaman: string;
+  namaStaf: string;
+  jangkaWaktu: string;
+  tanggalCair: string;
+  jumlahPencairan: string;
+  outstandingPokok: string;
+  netDisburse: string;
+  poin: string;
+}
+
+export interface RekapSheetConfig {
+  startCol: string;
+  endCol: string;
+  headerRow: number;
+  dataStartRow: number;
+  namaStaf: string;
+  parSelesai: string;
+  osPerubahan: string;
+  osPokokTpk: string;
+  netAnggota: string;
+  totalPoin: string;
+}
+
+export interface BulananColumnsConfig {
+  namaStaf: string;
+  parBaru: string;
+  osBerkurang: string;
+  parSelesai: string;
+  osPerubahan: string;
+  nonUmum: string;
+  tpk: string;
+  osPokokTpk: string;
+  netAnggota: string;
+  jumlahMonitoring: string;
+  transParTab: string;
+  totalPoinStaf: string;
+  pctOutstandingPar: string;
+  targetPar: string;
+  outstandingPar: string;
+  pctOutstandingLoan: string;
+  totalOutstanding: string;
+  targetAgt: string;
+  keterangan: string;
+  clien: string;
+  outstanding: string;
+}
+
 export interface AdmChecklistItem {
   done: boolean;
   note: string;
+  adminNote?: string;
+  returnedByAdmin?: boolean;
+  returnedAtMs?: number;
+  returnedByName?: string;
 }
 
 export type AdmChecklistMap = Record<string, AdmChecklistItem>;
@@ -175,6 +274,7 @@ export interface StaffTargetReport {
   ak: string;
   monitoring: string;
   tpk: string;
+  tpkOs?: string;
   parNaikAgt?: string;
   parNaikOs?: string;
   parNaikItems?: ParEstimationEntry[];
@@ -183,11 +283,37 @@ export interface StaffTargetReport {
   parTurunItems?: ParEstimationEntry[];
   netParAgt?: string;
   netParOs?: string;
+  hiddenFromStaff?: boolean;
   rencanaTarget: string;
   status: StaffTargetStatus;
   sentAtLabel: string;
   createdAtLabel?: string;
   createdAtMs?: number;
+}
+
+export interface ManagerAssignedTarget {
+  id: string;
+  staffName: string;
+  staffNik: string;
+  normalizedNik: string;
+  netAnggota: number;
+  monitoring: number;
+  jumlahTpk: number;
+  nominalTpk: number;
+  pu: number;
+  outstandingPar: number;
+  assignedBy: string;
+  assignedRole: 'MANAJER' | 'ASMEN';
+  assignedByUid: string;
+  updatedAtLabel?: string;
+  updatedAtMs?: number;
+}
+
+export interface EligibleTargetStaffOption {
+  nik: string;
+  name: string;
+  position: string;
+  lastLogin: string;
 }
 
 export type NotificationSoundId =

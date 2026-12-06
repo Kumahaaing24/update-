@@ -17,6 +17,14 @@
         "shareRevision": { "type": "integer", "description": "Monotonic timestamp revision incremented when Manager uploads or broadcasts branch results." },
         "sharedAtLabel": { "type": "string", "maxLength": 120, "description": "Human-readable timestamp when branch results were last shared to all staff." },
         "sharedByName": { "type": "string", "maxLength": 120, "description": "Display name of the Manager who shared the latest results." },
+        "lainLainRange": { "type": "object", "description": "Manager-configured column letter and row bounds (startCol, endCol, headerRow, dataStartRow, dataEndRow) for the LAIN-LAIN dynamic sheet." },
+        "monitoringColumns": { "type": "object", "description": "Manager/Asmen/MSA-FSA configured column letters (center, namaAnggota, jenisPinjaman, tanggalPencairan, namaStaf, poin, catatanAdmin, statusMonitoring) for the DETAIL MONITORING sheet." },
+        "parColumns": { "type": "object", "description": "Manager/Asmen/MSA-FSA configured column letters (client, center, produk, tanggalCair, loanAmount, totalBalance, ketPar, meetingDay, officerName, poin, tanggal, alasanPar) for the DETAIL PAR sheet." },
+        "pencairanColumns": { "type": "object", "description": "Manager/Asmen/MSA-FSA configured column letters (center, namaAnggota, jenisPinjaman, jenisTopUp, statusPinjaman, namaStaf, jangkaWaktu, tanggalCair, jumlahPencairan, outstandingPokok, netDisburse, poin) for the DETAIL PENCAIRAN dan TPK sheet." },
+        "bulananColumns": { "type": "object", "description": "Legacy column mapping for BULANAN sheet (retained for backward compatibility)." },
+        "bulananConfig": { "type": "object", "description": "Manager/Asmen/MSA-FSA configured table range (startCol, endCol, headerRow, dataStartRow) and 6 key columns (namaStaf, parSelesai, osPerubahan, osPokokTpk, netAnggota, totalPoin) for the BULANAN sheet." },
+        "tahunanConfig": { "type": "object", "description": "Manager/Asmen/MSA-FSA configured table range (startCol, endCol, headerRow, dataStartRow) and 6 key columns (namaStaf, parSelesai, osPerubahan, osPokokTpk, netAnggota, totalPoin) for the TAHUNAN sheet." },
+        "parThresholds": { "type": "object", "description": "Manager/Asmen configured PAR portfolio health thresholds (sehatMax, waspadaMax) in percent." },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -58,10 +66,13 @@
     },
     "AdmChecklistState": {
       "title": "AdmChecklistState",
-      "description": "Shared ADM and Monitoring completion checklist map and manual notes.",
+      "description": "Shared ADM and Monitoring completion checklist map, manual notes, and admin return-to-pending verification notes.",
       "type": "object",
       "properties": {
-        "items": { "type": "object" },
+        "items": {
+          "type": "object",
+          "description": "Map keyed by rowKey storing done, note, and optional adminNote, returnedByAdmin, returnedAtMs, returnedByName."
+        },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -192,6 +203,7 @@
         "ak": { "type": "string", "maxLength": 120 },
         "monitoring": { "type": "string", "maxLength": 200 },
         "tpk": { "type": "string", "maxLength": 120 },
+        "tpkOs": { "type": "string", "maxLength": 120 },
         "parNaikAgt": { "type": "string", "maxLength": 64 },
         "parNaikOs": { "type": "string", "maxLength": 64 },
         "parNaikItems": { "type": "array", "description": "Bounded list of up to 50 PAR increase estimation entries." },
@@ -200,6 +212,7 @@
         "parTurunItems": { "type": "array", "description": "Bounded list of up to 50 PAR decrease estimation entries." },
         "netParAgt": { "type": "string", "maxLength": 64 },
         "netParOs": { "type": "string", "maxLength": 64 },
+        "hiddenFromStaff": { "type": "boolean", "description": "When true, hides this submitted report from the staff member's own screen while keeping it in Manager/MSA/FSA/Tamu branch totals." },
         "rencanaTarget": { "type": "string", "minLength": 1, "maxLength": 1000 },
         "status": { "type": "string", "enum": ["DRAFT", "SENT"] },
         "sentAtLabel": { "type": "string", "maxLength": 64 },
@@ -224,6 +237,49 @@
         "updatedAt"
       ]
     },
+    "ManagerAssignedTarget": {
+      "title": "ManagerAssignedTarget",
+      "description": "Operational targets assigned by Manager or Asmen to a specific staff NIK (1 document per staff NIK, overwritten on update).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "staffNik": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "normalizedNik": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "netAnggota": { "type": "integer" },
+        "monitoring": { "type": "integer" },
+        "jumlahTpk": { "type": "integer" },
+        "nominalTpk": { "type": "number" },
+        "pu": { "type": "integer" },
+        "outstandingPar": {
+          "type": "number",
+          "description": "Target penurunan Outstanding PAR dalam Rupiah (disimpan negatif atau 0, mis. -2000000)."
+        },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "assignedRole": { "type": "string", "enum": ["MANAJER", "ASMEN"] },
+        "assignedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAtLabel": { "type": "string", "maxLength": 64 },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "staffName",
+        "staffNik",
+        "normalizedNik",
+        "netAnggota",
+        "monitoring",
+        "jumlahTpk",
+        "nominalTpk",
+        "pu",
+        "outstandingPar",
+        "assignedBy",
+        "assignedRole",
+        "assignedByUid",
+        "adminEmail",
+        "updatedAt"
+      ]
+    },
     "StaffMissionBoard": {
       "title": "StaffMissionBoard",
       "description": "Manager-assigned special missions and staff completion checkboxes stored per staff name.",
@@ -239,7 +295,7 @@
     },
     "StaffDirectoryEntry": {
       "title": "StaffDirectoryEntry",
-      "description": "Official branch staff registry created by the Manager (NIK and Name), with email left empty until the staff member binds their Google account.",
+      "description": "Official branch staff and TAMU registry created by Manager/MSA/FSA (NIK, Name, Position, optional pre-registered email) until bound upon Google login.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -431,6 +487,10 @@
     "/staffTargets/{targetId}": {
       "schema": { "$ref": "#/entities/StaffTargetReport" },
       "description": "Staff target drafts and sent target reports for AM, AK, Monitoring, and Rencana Mencapai Target."
+    },
+    "/managerAssignedTargets/{targetId}": {
+      "schema": { "$ref": "#/entities/ManagerAssignedTarget" },
+      "description": "Operational targets assigned by Manager or Asmen keyed uniquely per staff NIK."
     },
     "/staffMissions/{missionId}": {
       "schema": { "$ref": "#/entities/StaffMissionBoard" },

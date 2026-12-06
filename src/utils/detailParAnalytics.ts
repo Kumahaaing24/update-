@@ -1,59 +1,79 @@
 import type { GenericSheetRow } from '../types/branch';
-import { isSummaryRow } from './excelParser';
+import {
+  isSummaryRow,
+  matchesStaffFilter,
+  normalizeStaffName,
+} from './excelParser';
 
-export const DETAIL_PAR_COL = {
-  no: 52, // BA
-  namaStaf: 53, // BB
-  // BC (54) TEAM intentionally ignored
-  jmlRekeningPar: 55, // BD
-  jmlAnggotaPar: 56, // BE
-  tahap1Setor: 57, // BF
-  tahap1Tab: 58, // BG
-  tahap2Setor: 59, // BH
-  tahap2Tab: 60, // BI
-  tahap3Setor: 61, // BJ
-  tahap3Tab: 62, // BK
-  tahap4Setor: 63, // BL
-  tahap4Tab: 64, // BM
-  tahap5Setor: 65, // BN
-  tahap5Tab: 66, // BO
-  tidakBergerakClient: 67, // BP
-  tidakBergerakOs: 68, // BQ
-  belumKetutupClient: 69, // BR
-  belumKetutupOs: 70, // BS
-  tidakFullClient: 71, // BT
-  tidakFullOs: 72, // BU
-  belumBayarClient: 73, // BV
-  belumBayarOs: 74, // BW
-  sulitKetemuClient: 75, // BX
-  sulitKetemuOs: 76, // BY
-  belumTauClient: 77, // BZ
-  belumTauOs: 78, // CA
-  kaburPindahClient: 79, // CB
-  kaburPindahOs: 80, // CC
-  baruClient: 81, // CD
-  baruOs: 82, // CE
-  totalStatusClient: 83, // CF
-  totalStatusOs: 84, // CG
-  seninClient: 85, // CH
-  seninOs: 86, // CI
-  selasaClient: 87, // CJ
-  selasaOs: 88, // CK
-  rabuClient: 89, // CL
-  rabuOs: 90, // CM
-  kamisClient: 91, // CN
-  kamisOs: 92, // CO
-  jumatClient: 93, // CP
-  jumatOs: 94, // CQ
-  khususClient: 95, // CR
-  khususOs: 96, // CS
-  nonTopUpClient: 97, // CT
-  nonTopUpOs: 98, // CU
-  regulerClient: 99, // CV
-  regulerOs: 100, // CW
-  totalJenisClient: 101, // CX
-  totalJenisOs: 102, // CY
+// Pemetaan kolom baku sheet CTAP (rentang A = 0 sampai BL = 63, Baris 1 & 2 Header, Baris 3+ Data Staf)
+export const CTAP_COL = {
+  no: 0, // A
+  namaStaf: 1, // B (NAMA SAF)
+  // C (2) tidak dipakai
+  jmlRekeningPar: 3, // D (JUMLAH REK PAR)
+  jmlAnggotaPar: 4, // E (JUMLAH AGT PAR)
+  tahap1Setor: 5, // F (Minggu Ke-1 Setor)
+  tahap1Tab: 6, // G (Minggu Ke-1 Tab)
+  tahap2Setor: 7, // H (Minggu Ke-2 Setor)
+  tahap2Tab: 8, // I (Minggu Ke-2 Tab)
+  tahap3Setor: 9, // J (Minggu Ke-3 Setor)
+  tahap3Tab: 10, // K (Minggu Ke-3 Tab)
+  tahap4Setor: 11, // L (Minggu Ke-4 Setor)
+  tahap4Tab: 12, // M (Minggu Ke-4 Tab)
+  tahap5Setor: 13, // N (Minggu Ke-5 Setor)
+  tahap5Tab: 14, // O (Minggu Ke-5 Tab)
+  tidakBergerakClient: 15, // P
+  tidakBergerakOs: 16, // Q
+  belumKetutupClient: 17, // R
+  belumKetutupOs: 18, // S
+  tidakFullClient: 19, // T
+  tidakFullOs: 20, // U
+  belumBayarClient: 21, // V
+  belumBayarOs: 22, // W
+  sulitKetemuClient: 23, // X
+  sulitKetemuOs: 24, // Y
+  belumTauClient: 25, // Z
+  belumTauOs: 26, // AA
+  kaburPindahClient: 27, // AB
+  kaburPindahOs: 28, // AC
+  baruClient: 29, // AD
+  baruOs: 30, // AE
+  totalStatusClient: 31, // AF (TOTAL Status Client)
+  totalStatusOs: 32, // AG (TOTAL Status Outstanding)
+  // AH (33) dilewati
+  seninClient: 34, // AI
+  seninOs: 35, // AJ
+  selasaClient: 36, // AK
+  selasaOs: 37, // AL
+  rabuClient: 38, // AM
+  rabuOs: 39, // AN
+  kamisClient: 40, // AO
+  kamisOs: 41, // AP
+  jumatClient: 42, // AQ
+  jumatOs: 43, // AR
+  khususClient: 44, // AS
+  khususOs: 45, // AT
+  nonTopUpClient: 46, // AU
+  nonTopUpOs: 47, // AV
+  regulerClient: 48, // AW
+  regulerOs: 49, // AX
+  totalJenisClient: 50, // AY (TOTAL Kategori Top-Up / Reguler Client)
+  totalJenisOs: 51, // AZ (TOTAL Kategori Top-Up / Reguler Outstanding)
+  pUmumClient: 52, // BA (P.Umum Client)
+  pUmumOs: 53, // BB (P.Umum OS)
+  pMikroBisnisClient: 54, // BC (P.Mikro Bisnis Client)
+  pMikroBisnisOs: 55, // BD (P.Mikro Bisnis OS)
+  pArtaClient: 56, // BE (P.Arta Client)
+  pArtaOs: 57, // BF (P.Arta OS)
+  pRenovasiClient: 58, // BG (P.Renovasi Client)
+  pRenovasiOs: 59, // BH (P.Renovasi OS)
+  ppdClient: 60, // BI (PPD Client)
+  ppdOs: 61, // BJ (PPD OS)
+  pSanitasiClient: 62, // BK (P.Sanitasi Client)
+  pSanitasiOs: 63, // BL (P.Sanitasi OS)
 } as const;
+
+export const DETAIL_PAR_COL = CTAP_COL;
 
 export interface DetailParStaffRow {
   rowKey: string;
@@ -109,6 +129,104 @@ export interface DetailParStaffRow {
   regulerOs: number;
   totalJenisClient: number;
   totalJenisOs: number;
+  pUmumClient: number;
+  pUmumOs: number;
+  pMikroBisnisClient: number;
+  pMikroBisnisOs: number;
+  pArtaClient: number;
+  pArtaOs: number;
+  pRenovasiClient: number;
+  pRenovasiOs: number;
+  ppdClient: number;
+  ppdOs: number;
+  pSanitasiClient: number;
+  pSanitasiOs: number;
+}
+
+export function stripCtapStaffCodePrefix(rawName: string): string {
+  const trimmed = String(rawName || '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!trimmed) return '';
+
+  const parts = trimmed
+    .split(/\s*[-–—:]\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length > 1) {
+    const alphaParts = parts.filter((p) => /[A-Za-z]/.test(p));
+    if (alphaParts.length > 0) {
+      return alphaParts.join(' ');
+    }
+  }
+  return trimmed;
+}
+
+function escapeRegExp(val: string): string {
+  return val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function containsWholeToken(haystack: string, needle: string): boolean {
+  if (!haystack || !needle) return false;
+  const re = new RegExp(`(^|[^a-z0-9])${escapeRegExp(needle)}($|[^a-z0-9])`);
+  return re.test(haystack);
+}
+
+/**
+ * Pencocokan nama fleksibel khusus kolom B (NAMA SAF) sheet CTAP.
+ * Mendukung format dengan kode/NIK di depan nama (misal: "014276/2025 - ASMAD")
+ * menggunakan contains / partial match case-insensitive & trimmed serta pencocokan token fleksibel.
+ */
+export function matchesCtapStaffFilter(
+  rowNamaStaf: unknown,
+  filterName: string | string[] | null | undefined,
+  staffNik?: string | null
+): boolean {
+  const rawCell = normalizeStaffName(rowNamaStaf);
+  if (!rawCell || rawCell === '-' || isSummaryRow(rawCell)) return false;
+
+  const filterList = Array.isArray(filterName)
+    ? filterName
+    : filterName
+    ? [filterName]
+    : [];
+  const validCandidates = filterList
+    .map((v) => normalizeStaffName(v))
+    .filter((v) => Boolean(v) && v !== '-' && v !== 'all');
+  const normNik = normalizeStaffName(staffNik);
+
+  if (validCandidates.length === 0 && !normNik) return true;
+
+  if (normNik && normNik.length >= 4 && rawCell.includes(normNik)) {
+    return true;
+  }
+
+  const nameOnly = normalizeStaffName(
+    stripCtapStaffCodePrefix(String(rowNamaStaf ?? ''))
+  );
+
+  for (const cand of validCandidates) {
+    if (
+      rawCell === cand ||
+      nameOnly === cand ||
+      containsWholeToken(rawCell, cand) ||
+      (nameOnly.length >= 3 && containsWholeToken(cand, nameOnly)) ||
+      (cand.length >= 4 && rawCell.includes(cand)) ||
+      (nameOnly.length >= 4 && cand.includes(nameOnly))
+    ) {
+      return true;
+    }
+
+    if (
+      (nameOnly && matchesStaffFilter(nameOnly, cand)) ||
+      matchesStaffFilter(rawCell, cand)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export function parseParNumericValue(val: unknown): number {
@@ -167,6 +285,7 @@ export function parseParNumericValue(val: unknown): number {
 
 function isNonStaffHeaderOrTotal(val: unknown): boolean {
   const s = String(val || '')
+    .replace(/\u00A0/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .toUpperCase();
@@ -176,11 +295,13 @@ function isNonStaffHeaderOrTotal(val: unknown): boolean {
     'NO',
     'NO.',
     'NAMA',
+    'NAMA SAF',
     'NAMA STAF',
     'NAMA STAFF',
     'NAMA OFFICER',
     'OFFICER',
     'OFFICER NAME',
+    'SAF',
     'STAF',
     'STAFF',
     'TEAM',
@@ -192,8 +313,12 @@ function isNonStaffHeaderOrTotal(val: unknown): boolean {
     'CLIENT',
     'OUTSTANDING',
     'OS',
+    'JUMLAH REK PAR',
+    'JUMLAH AGT PAR',
     'JUMLAH REKENING PAR',
     'JUMLAH ANGGOTA PAR',
+    'REK PAR',
+    'AGT PAR',
     'KETERANGAN',
     'REKAP',
   ]);
@@ -210,6 +335,7 @@ function isNonStaffHeaderOrTotal(val: unknown): boolean {
 
 function isSubheaderCell(val: unknown): boolean {
   const s = String(val || '')
+    .replace(/\u00A0/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .toUpperCase();
@@ -230,15 +356,16 @@ export function extractDetailParRows(rawRows: GenericSheetRow[]): DetailParStaff
   const result: DetailParStaffRow[] = [];
 
   rawRows.forEach((row, idx) => {
-    // Only read from Excel row 3 downward when _rowIndex is tracked
+    // Sheet CTAP: Baris 1 & Baris 2 adalah Header, Baris 3 ke bawah adalah data staf
     if (typeof row._rowIndex === 'number' && row._rowIndex < 3) {
       return;
     }
 
     const cols = Array.isArray(row._cols) ? row._cols : [];
-    if (cols.length <= DETAIL_PAR_COL.namaStaf) return;
+    if (cols.length <= CTAP_COL.namaStaf) return;
 
-    const namaRaw = String(cols[DETAIL_PAR_COL.namaStaf] ?? '')
+    const namaRaw = String(cols[CTAP_COL.namaStaf] ?? '')
+      .replace(/\u00A0/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
 
@@ -246,34 +373,34 @@ export function extractDetailParRows(rawRows: GenericSheetRow[]): DetailParStaff
 
     // Guard against row-2 subheader rows when _rowIndex is missing from older cache
     if (
-      isSubheaderCell(cols[DETAIL_PAR_COL.tahap1Setor]) ||
-      isSubheaderCell(cols[DETAIL_PAR_COL.tahap1Tab]) ||
-      isSubheaderCell(cols[DETAIL_PAR_COL.tidakBergerakClient]) ||
-      isSubheaderCell(cols[DETAIL_PAR_COL.tidakBergerakOs])
+      isSubheaderCell(cols[CTAP_COL.tahap1Setor]) ||
+      isSubheaderCell(cols[CTAP_COL.tahap1Tab]) ||
+      isSubheaderCell(cols[CTAP_COL.tidakBergerakClient]) ||
+      isSubheaderCell(cols[CTAP_COL.tidakBergerakOs])
     ) {
       return;
     }
 
-    const noVal = String(cols[DETAIL_PAR_COL.no] ?? '').trim();
+    const noVal = String(cols[CTAP_COL.no] ?? '').trim();
     const n = (colIdx: number) => parseParNumericValue(cols[colIdx]);
 
-    const tahap1Setor = n(DETAIL_PAR_COL.tahap1Setor);
-    const tahap1Tab = n(DETAIL_PAR_COL.tahap1Tab);
-    const tahap2Setor = n(DETAIL_PAR_COL.tahap2Setor);
-    const tahap2Tab = n(DETAIL_PAR_COL.tahap2Tab);
-    const tahap3Setor = n(DETAIL_PAR_COL.tahap3Setor);
-    const tahap3Tab = n(DETAIL_PAR_COL.tahap3Tab);
-    const tahap4Setor = n(DETAIL_PAR_COL.tahap4Setor);
-    const tahap4Tab = n(DETAIL_PAR_COL.tahap4Tab);
-    const tahap5Setor = n(DETAIL_PAR_COL.tahap5Setor);
-    const tahap5Tab = n(DETAIL_PAR_COL.tahap5Tab);
+    const tahap1Setor = n(CTAP_COL.tahap1Setor);
+    const tahap1Tab = n(CTAP_COL.tahap1Tab);
+    const tahap2Setor = n(CTAP_COL.tahap2Setor);
+    const tahap2Tab = n(CTAP_COL.tahap2Tab);
+    const tahap3Setor = n(CTAP_COL.tahap3Setor);
+    const tahap3Tab = n(CTAP_COL.tahap3Tab);
+    const tahap4Setor = n(CTAP_COL.tahap4Setor);
+    const tahap4Tab = n(CTAP_COL.tahap4Tab);
+    const tahap5Setor = n(CTAP_COL.tahap5Setor);
+    const tahap5Tab = n(CTAP_COL.tahap5Tab);
 
     result.push({
       rowKey: `${idx}_${namaRaw}`,
       no: noVal || String(result.length + 1),
       namaStaf: namaRaw,
-      jmlRekeningPar: n(DETAIL_PAR_COL.jmlRekeningPar),
-      jmlAnggotaPar: n(DETAIL_PAR_COL.jmlAnggotaPar),
+      jmlRekeningPar: n(CTAP_COL.jmlRekeningPar),
+      jmlAnggotaPar: n(CTAP_COL.jmlAnggotaPar),
       tahap1Setor,
       tahap1Tab,
       tahap2Setor,
@@ -286,49 +413,63 @@ export function extractDetailParRows(rawRows: GenericSheetRow[]): DetailParStaff
       tahap5Tab,
       totalSetor: tahap1Setor + tahap2Setor + tahap3Setor + tahap4Setor + tahap5Setor,
       totalTab: tahap1Tab + tahap2Tab + tahap3Tab + tahap4Tab + tahap5Tab,
-      tidakBergerakClient: n(DETAIL_PAR_COL.tidakBergerakClient),
-      tidakBergerakOs: n(DETAIL_PAR_COL.tidakBergerakOs),
-      belumKetutupClient: n(DETAIL_PAR_COL.belumKetutupClient),
-      belumKetutupOs: n(DETAIL_PAR_COL.belumKetutupOs),
-      tidakFullClient: n(DETAIL_PAR_COL.tidakFullClient),
-      tidakFullOs: n(DETAIL_PAR_COL.tidakFullOs),
-      belumBayarClient: n(DETAIL_PAR_COL.belumBayarClient),
-      belumBayarOs: n(DETAIL_PAR_COL.belumBayarOs),
-      sulitKetemuClient: n(DETAIL_PAR_COL.sulitKetemuClient),
-      sulitKetemuOs: n(DETAIL_PAR_COL.sulitKetemuOs),
-      belumTauClient: n(DETAIL_PAR_COL.belumTauClient),
-      belumTauOs: n(DETAIL_PAR_COL.belumTauOs),
-      kaburPindahClient: n(DETAIL_PAR_COL.kaburPindahClient),
-      kaburPindahOs: n(DETAIL_PAR_COL.kaburPindahOs),
-      baruClient: n(DETAIL_PAR_COL.baruClient),
-      baruOs: n(DETAIL_PAR_COL.baruOs),
-      totalStatusClient: n(DETAIL_PAR_COL.totalStatusClient),
-      totalStatusOs: n(DETAIL_PAR_COL.totalStatusOs),
-      seninClient: n(DETAIL_PAR_COL.seninClient),
-      seninOs: n(DETAIL_PAR_COL.seninOs),
-      selasaClient: n(DETAIL_PAR_COL.selasaClient),
-      selasaOs: n(DETAIL_PAR_COL.selasaOs),
-      rabuClient: n(DETAIL_PAR_COL.rabuClient),
-      rabuOs: n(DETAIL_PAR_COL.rabuOs),
-      kamisClient: n(DETAIL_PAR_COL.kamisClient),
-      kamisOs: n(DETAIL_PAR_COL.kamisOs),
-      jumatClient: n(DETAIL_PAR_COL.jumatClient),
-      jumatOs: n(DETAIL_PAR_COL.jumatOs),
-      khususClient: n(DETAIL_PAR_COL.khususClient),
-      khususOs: n(DETAIL_PAR_COL.khususOs),
-      nonTopUpClient: n(DETAIL_PAR_COL.nonTopUpClient),
-      nonTopUpOs: n(DETAIL_PAR_COL.nonTopUpOs),
-      regulerClient: n(DETAIL_PAR_COL.regulerClient),
-      regulerOs: n(DETAIL_PAR_COL.regulerOs),
-      totalJenisClient: n(DETAIL_PAR_COL.totalJenisClient),
-      totalJenisOs: n(DETAIL_PAR_COL.totalJenisOs),
+      tidakBergerakClient: n(CTAP_COL.tidakBergerakClient),
+      tidakBergerakOs: n(CTAP_COL.tidakBergerakOs),
+      belumKetutupClient: n(CTAP_COL.belumKetutupClient),
+      belumKetutupOs: n(CTAP_COL.belumKetutupOs),
+      tidakFullClient: n(CTAP_COL.tidakFullClient),
+      tidakFullOs: n(CTAP_COL.tidakFullOs),
+      belumBayarClient: n(CTAP_COL.belumBayarClient),
+      belumBayarOs: n(CTAP_COL.belumBayarOs),
+      sulitKetemuClient: n(CTAP_COL.sulitKetemuClient),
+      sulitKetemuOs: n(CTAP_COL.sulitKetemuOs),
+      belumTauClient: n(CTAP_COL.belumTauClient),
+      belumTauOs: n(CTAP_COL.belumTauOs),
+      kaburPindahClient: n(CTAP_COL.kaburPindahClient),
+      kaburPindahOs: n(CTAP_COL.kaburPindahOs),
+      baruClient: n(CTAP_COL.baruClient),
+      baruOs: n(CTAP_COL.baruOs),
+      totalStatusClient: n(CTAP_COL.totalStatusClient),
+      totalStatusOs: n(CTAP_COL.totalStatusOs),
+      seninClient: n(CTAP_COL.seninClient),
+      seninOs: n(CTAP_COL.seninOs),
+      selasaClient: n(CTAP_COL.selasaClient),
+      selasaOs: n(CTAP_COL.selasaOs),
+      rabuClient: n(CTAP_COL.rabuClient),
+      rabuOs: n(CTAP_COL.rabuOs),
+      kamisClient: n(CTAP_COL.kamisClient),
+      kamisOs: n(CTAP_COL.kamisOs),
+      jumatClient: n(CTAP_COL.jumatClient),
+      jumatOs: n(CTAP_COL.jumatOs),
+      khususClient: n(CTAP_COL.khususClient),
+      khususOs: n(CTAP_COL.khususOs),
+      nonTopUpClient: n(CTAP_COL.nonTopUpClient),
+      nonTopUpOs: n(CTAP_COL.nonTopUpOs),
+      regulerClient: n(CTAP_COL.regulerClient),
+      regulerOs: n(CTAP_COL.regulerOs),
+      totalJenisClient: n(CTAP_COL.totalJenisClient),
+      totalJenisOs: n(CTAP_COL.totalJenisOs),
+      pUmumClient: n(CTAP_COL.pUmumClient),
+      pUmumOs: n(CTAP_COL.pUmumOs),
+      pMikroBisnisClient: n(CTAP_COL.pMikroBisnisClient),
+      pMikroBisnisOs: n(CTAP_COL.pMikroBisnisOs),
+      pArtaClient: n(CTAP_COL.pArtaClient),
+      pArtaOs: n(CTAP_COL.pArtaOs),
+      pRenovasiClient: n(CTAP_COL.pRenovasiClient),
+      pRenovasiOs: n(CTAP_COL.pRenovasiOs),
+      ppdClient: n(CTAP_COL.ppdClient),
+      ppdOs: n(CTAP_COL.ppdOs),
+      pSanitasiClient: n(CTAP_COL.pSanitasiClient),
+      pSanitasiOs: n(CTAP_COL.pSanitasiOs),
     });
   });
 
   return result;
 }
 
-export function sumDetailParRows(rows: DetailParStaffRow[]): Omit<DetailParStaffRow, 'rowKey' | 'no' | 'namaStaf'> {
+export function sumDetailParRows(
+  rows: DetailParStaffRow[]
+): Omit<DetailParStaffRow, 'rowKey' | 'no' | 'namaStaf'> {
   return rows.reduce(
     (acc, r) => ({
       jmlRekeningPar: acc.jmlRekeningPar + r.jmlRekeningPar,
@@ -381,6 +522,18 @@ export function sumDetailParRows(rows: DetailParStaffRow[]): Omit<DetailParStaff
       regulerOs: acc.regulerOs + r.regulerOs,
       totalJenisClient: acc.totalJenisClient + r.totalJenisClient,
       totalJenisOs: acc.totalJenisOs + r.totalJenisOs,
+      pUmumClient: acc.pUmumClient + r.pUmumClient,
+      pUmumOs: acc.pUmumOs + r.pUmumOs,
+      pMikroBisnisClient: acc.pMikroBisnisClient + r.pMikroBisnisClient,
+      pMikroBisnisOs: acc.pMikroBisnisOs + r.pMikroBisnisOs,
+      pArtaClient: acc.pArtaClient + r.pArtaClient,
+      pArtaOs: acc.pArtaOs + r.pArtaOs,
+      pRenovasiClient: acc.pRenovasiClient + r.pRenovasiClient,
+      pRenovasiOs: acc.pRenovasiOs + r.pRenovasiOs,
+      ppdClient: acc.ppdClient + r.ppdClient,
+      ppdOs: acc.ppdOs + r.ppdOs,
+      pSanitasiClient: acc.pSanitasiClient + r.pSanitasiClient,
+      pSanitasiOs: acc.pSanitasiOs + r.pSanitasiOs,
     }),
     {
       jmlRekeningPar: 0,
@@ -433,6 +586,18 @@ export function sumDetailParRows(rows: DetailParStaffRow[]): Omit<DetailParStaff
       regulerOs: 0,
       totalJenisClient: 0,
       totalJenisOs: 0,
+      pUmumClient: 0,
+      pUmumOs: 0,
+      pMikroBisnisClient: 0,
+      pMikroBisnisOs: 0,
+      pArtaClient: 0,
+      pArtaOs: 0,
+      pRenovasiClient: 0,
+      pRenovasiOs: 0,
+      ppdClient: 0,
+      ppdOs: 0,
+      pSanitasiClient: 0,
+      pSanitasiOs: 0,
     }
   );
 }

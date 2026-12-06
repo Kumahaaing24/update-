@@ -118,6 +118,8 @@ export const EMPTY_SHEETS: ExcelSheetsMap = {
   BULANAN: [],
   TAHUNAN: [],
   'LAIN-LAIN': [],
+  SPL: [],
+  CTAP: [],
 };
 
 export const DEFAULT_BRANCH_NOTES: string[] = [

@@ -26,7 +26,11 @@ import {
   normalizeIdentityText,
   normalizeNikText,
 } from '../utils/authCrypto';
-import { isMsaOrFsaPosition } from '../utils/excelParser';
+import {
+  isAsmenPosition,
+  isMsaOrFsaPosition,
+  isTamuPosition,
+} from '../utils/excelParser';
 import { formatNowShort } from '../utils/formatters';
 
 export interface AccessLoginPayload {
@@ -76,7 +80,7 @@ export function AuthView({
   const [nik, setNik] = useState('');
   const [name, setName] = useState('');
   const [jabatan, setJabatan] = useState<
-    'MANAJER' | 'ASMEN' | 'MSA/FSA' | 'STAF LAPANG'
+    'MANAJER' | 'ASMEN' | 'MSA/FSA' | 'STAF LAPANG' | 'TAMU'
   >('STAF LAPANG');
   const [connectingGoogle, setConnectingGoogle] = useState(false);
   const [accessCode, setAccessCode] = useState('');
@@ -560,22 +564,41 @@ export function AuthView({
           localMatch?.position ||
           cloudMatch?.position ||
           jabatan;
-        const resolvedAccessMode: 'FULL' | 'SELECTED' = isMsaOrFsaPosition(
-          resolvedPosition
-        )
-          ? 'FULL'
-          : entry.accessMode || 'SELECTED';
+
+        const isRegisteredTamu = isTamuPosition(resolvedPosition);
+        if (jabatan === 'TAMU' && !isRegisteredTamu) {
+          setErrorMsg(
+            `Login gagal. Bagian yang tidak cocok: Jabatan. NIK dan Nama ini terdaftar sebagai ${resolvedPosition}, bukan TAMU.`
+          );
+          return;
+        }
+        if (jabatan !== 'TAMU' && isRegisteredTamu) {
+          setErrorMsg(
+            'Login gagal. Bagian yang tidak cocok: Jabatan. NIK dan Nama ini terdaftar sebagai TAMU, silakan pilih jabatan TAMU.'
+          );
+          return;
+        }
+
+        const resolvedAccessMode: 'FULL' | 'SELECTED' =
+          isMsaOrFsaPosition(resolvedPosition) ||
+          isAsmenPosition(resolvedPosition) ||
+          isRegisteredTamu
+            ? 'FULL'
+            : 'SELECTED';
+        const candidateAssigned = String(
+          localMatch?.assignedStaff || cloudMatch?.assignedStaff || ''
+        ).trim();
         const resolvedAssignedStaff =
           resolvedAccessMode === 'FULL'
             ? 'ALL'
-            : localMatch?.assignedStaff ||
-              cloudMatch?.assignedStaff ||
-              resolvedName;
+            : candidateAssigned && candidateAssigned.toUpperCase() !== 'ALL'
+            ? candidateAssigned
+            : resolvedName;
 
         await completeStaffLogin({
           resolvedNik,
           resolvedName,
-          resolvedPosition,
+          resolvedPosition: isRegisteredTamu ? 'TAMU' : resolvedPosition,
           resolvedAccessMode,
           resolvedAssignedStaff,
           savedSession: entry.savedSession !== false,
@@ -609,9 +632,15 @@ export function AuthView({
               return;
             }
 
-            if (!nameMatches || emailMismatch || !codeValid) {
+            const resolvedPos = dirEntry.position || jabatan;
+            const isRegisteredTamu = isTamuPosition(resolvedPos);
+            const positionMatchesTamu =
+              (jabatan === 'TAMU') === isRegisteredTamu;
+
+            if (!nameMatches || emailMismatch || !codeValid || !positionMatchesTamu) {
               const mismatches: string[] = [];
               if (!nameMatches) mismatches.push('Nama Staf');
+              if (!positionMatchesTamu) mismatches.push('Jabatan');
               if (emailMismatch) mismatches.push('Email (Akun Google)');
               if (!codeValid) mismatches.push('Kode Akses');
               setErrorMsg(
@@ -620,21 +649,24 @@ export function AuthView({
               return;
             }
 
-            // NIK, Nama Staf, Email, and Kode Akses all match staffDirectory!
-            const resolvedPos = dirEntry.position || jabatan;
-            const resolvedAccess: 'FULL' | 'SELECTED' = isMsaOrFsaPosition(
-              resolvedPos
-            )
-              ? 'FULL'
-              : dirEntry.accessMode || 'SELECTED';
+            // NIK, Nama Staf, Jabatan, Email, and Kode Akses all match staffDirectory!
+            const resolvedAccess: 'FULL' | 'SELECTED' =
+              isMsaOrFsaPosition(resolvedPos) ||
+              isAsmenPosition(resolvedPos) ||
+              isRegisteredTamu
+                ? 'FULL'
+                : 'SELECTED';
+            const dirAssigned = String(dirEntry.assignedStaff || '').trim();
             const resolvedAssigned =
               resolvedAccess === 'FULL'
                 ? 'ALL'
-                : dirEntry.assignedStaff || dirEntry.name;
+                : dirAssigned && dirAssigned.toUpperCase() !== 'ALL'
+                ? dirAssigned
+                : dirEntry.name;
             await completeStaffLogin({
               resolvedNik: dirEntry.nik,
               resolvedName: dirEntry.name.toUpperCase(),
-              resolvedPosition: resolvedPos,
+              resolvedPosition: isRegisteredTamu ? 'TAMU' : resolvedPos,
               resolvedAccessMode: resolvedAccess,
               resolvedAssignedStaff: resolvedAssigned,
               savedSession: dirEntry.savedSession !== false,
@@ -721,21 +753,38 @@ export function AuthView({
 
           const resolvedName = found.name.toUpperCase();
           const resolvedPos = found.position || jabatan;
-          const resolvedAccess: 'FULL' | 'SELECTED' = isMsaOrFsaPosition(
-            resolvedPos
-          )
-            ? 'FULL'
-            : found.accessMode || 'SELECTED';
+          const isRegisteredTamu = isTamuPosition(resolvedPos);
+          if (jabatan === 'TAMU' && !isRegisteredTamu) {
+            setErrorMsg(
+              `Login gagal. Bagian yang tidak cocok: Jabatan. NIK dan Nama ini terdaftar sebagai ${resolvedPos}, bukan TAMU.`
+            );
+            return;
+          }
+          if (jabatan !== 'TAMU' && isRegisteredTamu) {
+            setErrorMsg(
+              'Login gagal. Bagian yang tidak cocok: Jabatan. NIK dan Nama ini terdaftar sebagai TAMU, silakan pilih jabatan TAMU.'
+            );
+            return;
+          }
+          const resolvedAccess: 'FULL' | 'SELECTED' =
+            isMsaOrFsaPosition(resolvedPos) ||
+            isAsmenPosition(resolvedPos) ||
+            isRegisteredTamu
+              ? 'FULL'
+              : 'SELECTED';
+          const foundAssigned = String(found.assignedStaff || '').trim();
           const resolvedAssigned =
             resolvedAccess === 'FULL'
               ? 'ALL'
-              : found.assignedStaff || resolvedName;
+              : foundAssigned && foundAssigned.toUpperCase() !== 'ALL'
+              ? foundAssigned
+              : resolvedName;
 
           onAccessLoginSuccess({
             nik: resolvedNik,
             name: resolvedName,
             email: cleanEmail,
-            position: resolvedPos,
+            position: isRegisteredTamu ? 'TAMU' : resolvedPos,
             accessMode: resolvedAccess,
             assignedStaff: resolvedAssigned,
             isOwner: false,
@@ -760,6 +809,9 @@ export function AuthView({
         const mismatches: string[] = [];
         if (!nikMatches) mismatches.push('NIK');
         if (!nameMatches) mismatches.push('Nama Staf');
+        if ((jabatan === 'TAMU') !== isTamuPosition(dirByEmail.position)) {
+          mismatches.push('Jabatan');
+        }
         if (!codeValid) mismatches.push('Kode Akses');
         if (mismatches.length === 0) mismatches.push('NIK', 'Nama Staf');
         setErrorMsg(
@@ -899,7 +951,8 @@ export function AuthView({
                     val === 'MANAJER' ||
                     val === 'ASMEN' ||
                     val === 'MSA/FSA' ||
-                    val === 'STAF LAPANG'
+                    val === 'STAF LAPANG' ||
+                    val === 'TAMU'
                   ) {
                     setJabatan(val);
                   }
@@ -911,6 +964,7 @@ export function AuthView({
                 <option value="ASMEN">ASMEN</option>
                 <option value="MSA/FSA">MSA/FSA</option>
                 <option value="STAF LAPANG">STAF LAPANG</option>
+                <option value="TAMU">TAMU</option>
               </select>
             </div>
 

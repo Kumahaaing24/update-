@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   Download,
@@ -79,14 +80,15 @@ export function PWAInstallButton({ variant = 'hero' }: PWAInstallButtonProps) {
         </span>
       </button>
 
-      {showGuide && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Panduan Instalasi Aplikasi"
-        >
-          <div className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 p-6 space-y-4 text-slate-900 animate-view">
+      {showGuide &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-3"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Panduan Instalasi Aplikasi"
+          >
+            <div className="w-full max-w-md max-h-[85vh] overflow-y-auto overflow-x-hidden bg-white border border-slate-200 shadow-2xl rounded-2xl p-6 space-y-4 text-slate-900 animate-view">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-extrabold text-slate-900">
                 {isIOS
@@ -144,8 +146,9 @@ export function PWAInstallButton({ variant = 'hero' }: PWAInstallButtonProps) {
               Mengerti
             </button>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </>
   );
 }

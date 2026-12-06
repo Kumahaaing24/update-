@@ -1,23 +1,944 @@
 import * as XLSX from 'xlsx';
 import { REKAP_COL_MAP } from '../constants/loanMargins';
 import type {
+  BulananColumnsConfig,
   ExcelSheetsMap,
   GenericSheetRow,
+  LainLainRangeConfig,
+  MonitoringColumnsConfig,
+  ParColumnsConfig,
+  ParThresholdsConfig,
+  PencairanColumnsConfig,
   ProgresPeriod,
   RekapRow,
+  RekapSheetConfig,
   UserProfile,
 } from '../types/branch';
 
+export const DEFAULT_MONITORING_COLUMNS: MonitoringColumnsConfig = {
+  center: 'F',
+  namaAnggota: 'E',
+  jenisPinjaman: 'I',
+  tanggalPencairan: 'H',
+  namaStaf: 'N',
+  poin: 'U',
+  catatanAdmin: 'R',
+  statusMonitoring: 'Q',
+};
+
+export const DEFAULT_PAR_COLUMNS: ParColumnsConfig = {
+  client: 'E',
+  center: 'C',
+  produk: 'G',
+  tanggalCair: 'K',
+  loanAmount: 'I',
+  totalBalance: 'AI',
+  ketPar: 'AJ',
+  meetingDay: 'AK',
+  officerName: 'AM',
+  poin: 'AS',
+  tanggal: 'AV',
+  alasanPar: 'AT',
+};
+
+export const DEFAULT_PENCAIRAN_COLUMNS: PencairanColumnsConfig = {
+  center: 'A',
+  namaAnggota: 'F',
+  jenisPinjaman: 'I',
+  jenisTopUp: 'S',
+  statusPinjaman: 'L',
+  namaStaf: 'J',
+  jangkaWaktu: 'Q',
+  tanggalCair: 'H',
+  jumlahPencairan: 'T',
+  outstandingPokok: 'V',
+  netDisburse: 'W',
+  poin: 'AO',
+};
+
+export const DEFAULT_BULANAN_COLUMNS: BulananColumnsConfig = {
+  namaStaf: 'A',
+  parBaru: 'C',
+  osBerkurang: 'D',
+  parSelesai: 'E',
+  osPerubahan: 'F',
+  nonUmum: 'H',
+  tpk: 'I',
+  osPokokTpk: 'J',
+  netAnggota: 'L',
+  jumlahMonitoring: 'M',
+  transParTab: 'N',
+  totalPoinStaf: 'P',
+  pctOutstandingPar: 'Q',
+  targetPar: 'R',
+  outstandingPar: 'S',
+  pctOutstandingLoan: 'T',
+  totalOutstanding: 'U',
+  targetAgt: 'V',
+  keterangan: 'W',
+  clien: 'X',
+  outstanding: 'Y',
+};
+
+export const DEFAULT_REKAP_SHEET_CONFIG: RekapSheetConfig = {
+  startCol: 'A',
+  endCol: 'Y',
+  headerRow: 1,
+  dataStartRow: 2,
+  namaStaf: 'A',
+  parSelesai: 'E',
+  osPerubahan: 'F',
+  osPokokTpk: 'J',
+  netAnggota: 'L',
+  totalPoin: 'P',
+};
+
+export const DEFAULT_LAIN_LAIN_RANGE: LainLainRangeConfig = {
+  startCol: 'A',
+  endCol: 'Q',
+  headerRow: 1,
+  dataStartRow: 2,
+  dataEndRow: 0,
+};
+
+export function excelColLetterToIndex(colRef: string): number {
+  const clean = String(colRef || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z]/g, '');
+  if (!clean) return -1;
+  let result = 0;
+  for (let i = 0; i < clean.length; i++) {
+    result = result * 26 + (clean.charCodeAt(i) - 64);
+  }
+  return result - 1;
+}
+
+export function indexToExcelColLetter(idx: number): string {
+  if (!Number.isFinite(idx) || idx < 0) return 'A';
+  let n = Math.floor(idx);
+  let out = '';
+  while (n >= 0) {
+    out = String.fromCharCode((n % 26) + 65) + out;
+    n = Math.floor(n / 26) - 1;
+  }
+  return out;
+}
+
+export function sanitizeLainLainRange(
+  raw?: Partial<LainLainRangeConfig> | null
+): LainLainRangeConfig {
+  const cleanCol = (val: unknown, fallback: string): string => {
+    const letters = String(val ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '')
+      .slice(0, 3);
+    if (!letters) return fallback;
+    const idx = excelColLetterToIndex(letters);
+    if (idx < 0 || idx > 119) return fallback;
+    return letters;
+  };
+
+  let startCol = cleanCol(raw?.startCol, DEFAULT_LAIN_LAIN_RANGE.startCol);
+  let endCol = cleanCol(raw?.endCol, DEFAULT_LAIN_LAIN_RANGE.endCol);
+  if (excelColLetterToIndex(endCol) < excelColLetterToIndex(startCol)) {
+    const tmp = startCol;
+    startCol = endCol;
+    endCol = tmp;
+  }
+
+  const parsedHeader = Number(raw?.headerRow);
+  const headerRow =
+    Number.isFinite(parsedHeader) && parsedHeader >= 1
+      ? Math.min(1000, Math.floor(parsedHeader))
+      : DEFAULT_LAIN_LAIN_RANGE.headerRow;
+
+  const parsedDataStart = Number(raw?.dataStartRow);
+  const dataStartRow =
+    Number.isFinite(parsedDataStart) && parsedDataStart >= 1
+      ? Math.min(5000, Math.floor(parsedDataStart))
+      : DEFAULT_LAIN_LAIN_RANGE.dataStartRow;
+
+  const parsedDataEnd = Number(raw?.dataEndRow);
+  let dataEndRow =
+    Number.isFinite(parsedDataEnd) && parsedDataEnd > 0
+      ? Math.min(5000, Math.floor(parsedDataEnd))
+      : 0;
+  if (dataEndRow > 0 && dataEndRow < dataStartRow) {
+    dataEndRow = dataStartRow;
+  }
+
+  return {
+    startCol,
+    endCol,
+    headerRow,
+    dataStartRow,
+    dataEndRow,
+  };
+}
+
+export function sanitizeMonitoringColumns(
+  raw?: Partial<MonitoringColumnsConfig> | null
+): MonitoringColumnsConfig {
+  const cleanCol = (val: unknown, fallback: string): string => {
+    const letters = String(val ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '')
+      .slice(0, 3);
+    if (!letters) return fallback;
+    const idx = excelColLetterToIndex(letters);
+    if (idx < 0 || idx > 119) return fallback;
+    return letters;
+  };
+
+  return {
+    center: cleanCol(raw?.center, DEFAULT_MONITORING_COLUMNS.center),
+    namaAnggota: cleanCol(
+      raw?.namaAnggota,
+      DEFAULT_MONITORING_COLUMNS.namaAnggota
+    ),
+    jenisPinjaman: cleanCol(
+      raw?.jenisPinjaman,
+      DEFAULT_MONITORING_COLUMNS.jenisPinjaman
+    ),
+    tanggalPencairan: cleanCol(
+      raw?.tanggalPencairan,
+      DEFAULT_MONITORING_COLUMNS.tanggalPencairan
+    ),
+    namaStaf: cleanCol(raw?.namaStaf, DEFAULT_MONITORING_COLUMNS.namaStaf),
+    poin: cleanCol(raw?.poin, DEFAULT_MONITORING_COLUMNS.poin),
+    catatanAdmin: cleanCol(
+      raw?.catatanAdmin,
+      DEFAULT_MONITORING_COLUMNS.catatanAdmin
+    ),
+    statusMonitoring: cleanCol(
+      raw?.statusMonitoring,
+      DEFAULT_MONITORING_COLUMNS.statusMonitoring
+    ),
+  };
+}
+
+function getMonitoringCellByCol(
+  r: GenericSheetRow,
+  colLetter: string,
+  defaultLetter: string,
+  fallbackKeys: string[] = []
+): unknown {
+  const cleanLetter =
+    String(colLetter || defaultLetter)
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '') || defaultLetter;
+  const colIdx = excelColLetterToIndex(cleanLetter);
+  const cols = Array.isArray(r._cols) ? r._cols : null;
+  if (cols !== null && colIdx >= 0) {
+    const cellVal = cols[colIdx];
+    if (
+      cellVal !== undefined &&
+      cellVal !== null &&
+      String(cellVal).trim() !== ''
+    ) {
+      return cellVal;
+    }
+  }
+  if (colIdx >= 0) {
+    const colKeyVal = r[`COL_${colIdx}`];
+    if (
+      colKeyVal !== undefined &&
+      colKeyVal !== null &&
+      String(colKeyVal).trim() !== ''
+    ) {
+      return colKeyVal;
+    }
+  }
+  if (cleanLetter === defaultLetter && fallbackKeys.length > 0) {
+    for (const k of fallbackKeys) {
+      if (
+        r[k] !== undefined &&
+        r[k] !== null &&
+        String(r[k]).trim() !== ''
+      ) {
+        return r[k];
+      }
+    }
+    const normFallbacks = new Set(
+      fallbackKeys.map((k) => k.replace(/\s+/g, ' ').trim().toLowerCase())
+    );
+    for (const [objKey, objVal] of Object.entries(r)) {
+      if (objKey.startsWith('_')) continue;
+      const normKey = objKey.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (
+        normFallbacks.has(normKey) &&
+        objVal !== undefined &&
+        objVal !== null &&
+        String(objVal).trim() !== ''
+      ) {
+        return objVal;
+      }
+    }
+    if (cols !== null && Array.isArray(r._colHeaders) && colIdx >= cols.length) {
+      const hdrIdx = r._colHeaders.findIndex((h) =>
+        normFallbacks.has(
+          String(h ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+        )
+      );
+      if (hdrIdx >= 0 && cols[hdrIdx] !== undefined && cols[hdrIdx] !== null) {
+        return cols[hdrIdx];
+      }
+    }
+  }
+  return '';
+}
+
+export function getMonitoringColQStatus(
+  r: GenericSheetRow,
+  statusColLetter: string = DEFAULT_MONITORING_COLUMNS.statusMonitoring
+): string {
+  const raw = getMonitoringCellByCol(
+    r,
+    statusColLetter,
+    DEFAULT_MONITORING_COLUMNS.statusMonitoring,
+    ['Status Monitoring', 'STATUS MONITORING', 'COL_16']
+  );
+  return String(raw ?? '').replace(/\s+/g, ' ').trim();
+}
+
+export function getMonitoringColRNote(
+  r: GenericSheetRow,
+  noteColLetter: string = DEFAULT_MONITORING_COLUMNS.catatanAdmin
+): string {
+  const raw = getMonitoringCellByCol(
+    r,
+    noteColLetter,
+    DEFAULT_MONITORING_COLUMNS.catatanAdmin,
+    ['Catatan Admin', 'CATATAN ADMIN', 'Catatan', 'CATATAN', 'COL_17']
+  );
+  return String(raw ?? '').replace(/\s+/g, ' ').trim();
+}
+
+export function getMonitoringRowFields(
+  r: GenericSheetRow,
+  columns?: Partial<MonitoringColumnsConfig> | null
+) {
+  const cfg = sanitizeMonitoringColumns(columns);
+  const center =
+    String(
+      getMonitoringCellByCol(r, cfg.center, DEFAULT_MONITORING_COLUMNS.center, [
+        'Ctr.',
+        'Ctr',
+      ]) ?? ''
+    ).trim() || '-';
+  const namaAnggota = String(
+    getMonitoringCellByCol(
+      r,
+      cfg.namaAnggota,
+      DEFAULT_MONITORING_COLUMNS.namaAnggota,
+      ['Nama Anggota']
+    ) ?? ''
+  ).trim();
+  const jenisPinjaman =
+    String(
+      getMonitoringCellByCol(
+        r,
+        cfg.jenisPinjaman,
+        DEFAULT_MONITORING_COLUMNS.jenisPinjaman,
+        ['Jenis Pinjaman', 'Product Name', 'Produk']
+      ) ?? ''
+    ).trim() || '-';
+  const rawTglCair = getMonitoringCellByCol(
+    r,
+    cfg.tanggalPencairan,
+    DEFAULT_MONITORING_COLUMNS.tanggalPencairan,
+    ['Tgl. Pencairan']
+  );
+  const cols = Array.isArray(r._cols) ? r._cols : null;
+  const hari = String(
+    cols !== null && cols[14] !== undefined && cols[14] !== ''
+      ? cols[14]
+      : r['HARI MINGGON'] || '-'
+  ).trim();
+  const namaStaf =
+    String(
+      getMonitoringCellByCol(
+        r,
+        cfg.namaStaf,
+        DEFAULT_MONITORING_COLUMNS.namaStaf,
+        ['Nama Staf', 'NAMA STAF', 'Officer Name']
+      ) ?? ''
+    ).trim() || '-';
+  const poin = String(
+    getMonitoringCellByCol(r, cfg.poin, DEFAULT_MONITORING_COLUMNS.poin, [
+      'Poin',
+      'POIN',
+    ]) ?? ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+  const colRNote = getMonitoringColRNote(r, cfg.catatanAdmin);
+  const statusMonitoring = getMonitoringColQStatus(r, cfg.statusMonitoring);
+
+  return {
+    center,
+    namaAnggota,
+    jenisPinjaman,
+    rawTglCair,
+    hari,
+    namaStaf,
+    poin,
+    colRNote,
+    statusMonitoring,
+  };
+}
+
+export function sanitizeParColumns(
+  raw?: Partial<ParColumnsConfig> | null
+): ParColumnsConfig {
+  const cleanCol = (val: unknown, fallback: string): string => {
+    const letters = String(val ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '')
+      .slice(0, 3);
+    if (!letters) return fallback;
+    const idx = excelColLetterToIndex(letters);
+    if (idx < 0 || idx > 119) return fallback;
+    return letters;
+  };
+
+  return {
+    client: cleanCol(raw?.client, DEFAULT_PAR_COLUMNS.client),
+    center: cleanCol(raw?.center, DEFAULT_PAR_COLUMNS.center),
+    produk: cleanCol(raw?.produk, DEFAULT_PAR_COLUMNS.produk),
+    tanggalCair: cleanCol(raw?.tanggalCair, DEFAULT_PAR_COLUMNS.tanggalCair),
+    loanAmount: cleanCol(raw?.loanAmount, DEFAULT_PAR_COLUMNS.loanAmount),
+    totalBalance: cleanCol(raw?.totalBalance, DEFAULT_PAR_COLUMNS.totalBalance),
+    ketPar: cleanCol(raw?.ketPar, DEFAULT_PAR_COLUMNS.ketPar),
+    meetingDay: cleanCol(raw?.meetingDay, DEFAULT_PAR_COLUMNS.meetingDay),
+    officerName: cleanCol(raw?.officerName, DEFAULT_PAR_COLUMNS.officerName),
+    poin: cleanCol(raw?.poin, DEFAULT_PAR_COLUMNS.poin),
+    tanggal: cleanCol(raw?.tanggal, DEFAULT_PAR_COLUMNS.tanggal),
+    alasanPar: cleanCol(raw?.alasanPar, DEFAULT_PAR_COLUMNS.alasanPar),
+  };
+}
+
+export function getParRowFields(
+  r: GenericSheetRow,
+  columns?: Partial<ParColumnsConfig> | null
+) {
+  const cfg = sanitizeParColumns(columns);
+  const ctr =
+    String(
+      getMonitoringCellByCol(r, cfg.center, DEFAULT_PAR_COLUMNS.center, [
+        'Center ID',
+      ]) ?? ''
+    ).trim() || '-';
+  const clientName = String(
+    getMonitoringCellByCol(r, cfg.client, DEFAULT_PAR_COLUMNS.client, [
+      'Client Name',
+    ]) ?? ''
+  ).trim();
+  const produk =
+    String(
+      getMonitoringCellByCol(r, cfg.produk, DEFAULT_PAR_COLUMNS.produk, [
+        'Product Name',
+      ]) ?? ''
+    ).trim() || '-';
+  const rawLoanAmt = getMonitoringCellByCol(
+    r,
+    cfg.loanAmount,
+    DEFAULT_PAR_COLUMNS.loanAmount,
+    ['Loan Amount']
+  );
+  const rawTglCair = getMonitoringCellByCol(
+    r,
+    cfg.tanggalCair,
+    DEFAULT_PAR_COLUMNS.tanggalCair,
+    ['Disburse Date', 'Disburse\nDate']
+  );
+  const rawTotalBalance = getMonitoringCellByCol(
+    r,
+    cfg.totalBalance,
+    DEFAULT_PAR_COLUMNS.totalBalance,
+    ['Total Balance']
+  );
+  const ketPar =
+    String(
+      getMonitoringCellByCol(r, cfg.ketPar, DEFAULT_PAR_COLUMNS.ketPar, [
+        'Ket PAR',
+        'KET PAR',
+      ]) ?? ''
+    ).trim() || '-';
+  const meetingDay =
+    String(
+      getMonitoringCellByCol(
+        r,
+        cfg.meetingDay,
+        DEFAULT_PAR_COLUMNS.meetingDay,
+        ['Meeting Day', 'MEETING DAY']
+      ) ?? ''
+    ).trim() || '-';
+  const officerName =
+    String(
+      getMonitoringCellByCol(
+        r,
+        cfg.officerName,
+        DEFAULT_PAR_COLUMNS.officerName,
+        ['Officer Name', 'OFFICER NAME', 'Nama Staf', 'NAMA STAF']
+      ) ?? ''
+    ).trim() || '-';
+  const poin = String(
+    getMonitoringCellByCol(r, cfg.poin, DEFAULT_PAR_COLUMNS.poin, [
+      'Poin',
+      'POIN',
+    ]) ?? ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+  const rawTanggal = getMonitoringCellByCol(
+    r,
+    cfg.tanggal,
+    DEFAULT_PAR_COLUMNS.tanggal,
+    ['Tanggal', 'TANGGAL', 'Tanggal PAR', 'TANGGAL PAR', 'Tgl PAR', 'Date']
+  );
+  const alasanPar = String(
+    getMonitoringCellByCol(r, cfg.alasanPar, DEFAULT_PAR_COLUMNS.alasanPar, [
+      'Alasan PAR',
+      'ALASAN PAR',
+      'Alasan',
+      'ALASAN',
+      'Penyebab PAR',
+      'PENYEBAB PAR',
+    ]) ?? ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    clientName,
+    ctr,
+    produk,
+    rawTglCair,
+    rawLoanAmt,
+    rawTotalBalance,
+    ketPar,
+    meetingDay,
+    officerName,
+    poin,
+    rawTanggal,
+    alasanPar,
+  };
+}
+
+export function sanitizePencairanColumns(
+  raw?: Partial<PencairanColumnsConfig> | null
+): PencairanColumnsConfig {
+  const cleanCol = (val: unknown, fallback: string): string => {
+    const letters = String(val ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '')
+      .slice(0, 3);
+    if (!letters) return fallback;
+    const idx = excelColLetterToIndex(letters);
+    if (idx < 0 || idx > 119) return fallback;
+    return letters;
+  };
+
+  return {
+    center: cleanCol(raw?.center, DEFAULT_PENCAIRAN_COLUMNS.center),
+    namaAnggota: cleanCol(
+      raw?.namaAnggota,
+      DEFAULT_PENCAIRAN_COLUMNS.namaAnggota
+    ),
+    jenisPinjaman: cleanCol(
+      raw?.jenisPinjaman,
+      DEFAULT_PENCAIRAN_COLUMNS.jenisPinjaman
+    ),
+    jenisTopUp: cleanCol(
+      raw?.jenisTopUp,
+      DEFAULT_PENCAIRAN_COLUMNS.jenisTopUp
+    ),
+    statusPinjaman: cleanCol(
+      raw?.statusPinjaman,
+      DEFAULT_PENCAIRAN_COLUMNS.statusPinjaman
+    ),
+    namaStaf: cleanCol(raw?.namaStaf, DEFAULT_PENCAIRAN_COLUMNS.namaStaf),
+    jangkaWaktu: cleanCol(
+      raw?.jangkaWaktu,
+      DEFAULT_PENCAIRAN_COLUMNS.jangkaWaktu
+    ),
+    tanggalCair: cleanCol(
+      raw?.tanggalCair,
+      DEFAULT_PENCAIRAN_COLUMNS.tanggalCair
+    ),
+    jumlahPencairan: cleanCol(
+      raw?.jumlahPencairan,
+      DEFAULT_PENCAIRAN_COLUMNS.jumlahPencairan
+    ),
+    outstandingPokok: cleanCol(
+      raw?.outstandingPokok,
+      DEFAULT_PENCAIRAN_COLUMNS.outstandingPokok
+    ),
+    netDisburse: cleanCol(
+      raw?.netDisburse,
+      DEFAULT_PENCAIRAN_COLUMNS.netDisburse
+    ),
+    poin: cleanCol(raw?.poin, DEFAULT_PENCAIRAN_COLUMNS.poin),
+  };
+}
+
+export function sanitizeBulananColumns(
+  raw?: Partial<BulananColumnsConfig> | null
+): BulananColumnsConfig {
+  const cleanCol = (val: unknown, fallback: string): string => {
+    const letters = String(val ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '')
+      .slice(0, 3);
+    if (!letters) return fallback;
+    const idx = excelColLetterToIndex(letters);
+    if (idx < 0 || idx > 119) return fallback;
+    return letters;
+  };
+
+  return {
+    namaStaf: cleanCol(raw?.namaStaf, DEFAULT_BULANAN_COLUMNS.namaStaf),
+    parBaru: cleanCol(raw?.parBaru, DEFAULT_BULANAN_COLUMNS.parBaru),
+    osBerkurang: cleanCol(
+      raw?.osBerkurang,
+      DEFAULT_BULANAN_COLUMNS.osBerkurang
+    ),
+    parSelesai: cleanCol(raw?.parSelesai, DEFAULT_BULANAN_COLUMNS.parSelesai),
+    osPerubahan: cleanCol(
+      raw?.osPerubahan,
+      DEFAULT_BULANAN_COLUMNS.osPerubahan
+    ),
+    nonUmum: cleanCol(raw?.nonUmum, DEFAULT_BULANAN_COLUMNS.nonUmum),
+    tpk: cleanCol(raw?.tpk, DEFAULT_BULANAN_COLUMNS.tpk),
+    osPokokTpk: cleanCol(raw?.osPokokTpk, DEFAULT_BULANAN_COLUMNS.osPokokTpk),
+    netAnggota: cleanCol(raw?.netAnggota, DEFAULT_BULANAN_COLUMNS.netAnggota),
+    jumlahMonitoring: cleanCol(
+      raw?.jumlahMonitoring,
+      DEFAULT_BULANAN_COLUMNS.jumlahMonitoring
+    ),
+    transParTab: cleanCol(
+      raw?.transParTab,
+      DEFAULT_BULANAN_COLUMNS.transParTab
+    ),
+    totalPoinStaf: cleanCol(
+      raw?.totalPoinStaf,
+      DEFAULT_BULANAN_COLUMNS.totalPoinStaf
+    ),
+    pctOutstandingPar: cleanCol(
+      raw?.pctOutstandingPar,
+      DEFAULT_BULANAN_COLUMNS.pctOutstandingPar
+    ),
+    targetPar: cleanCol(raw?.targetPar, DEFAULT_BULANAN_COLUMNS.targetPar),
+    outstandingPar: cleanCol(
+      raw?.outstandingPar,
+      DEFAULT_BULANAN_COLUMNS.outstandingPar
+    ),
+    pctOutstandingLoan: cleanCol(
+      raw?.pctOutstandingLoan,
+      DEFAULT_BULANAN_COLUMNS.pctOutstandingLoan
+    ),
+    totalOutstanding: cleanCol(
+      raw?.totalOutstanding,
+      DEFAULT_BULANAN_COLUMNS.totalOutstanding
+    ),
+    targetAgt: cleanCol(raw?.targetAgt, DEFAULT_BULANAN_COLUMNS.targetAgt),
+    keterangan: cleanCol(raw?.keterangan, DEFAULT_BULANAN_COLUMNS.keterangan),
+    clien: cleanCol(raw?.clien, DEFAULT_BULANAN_COLUMNS.clien),
+    outstanding: cleanCol(
+      raw?.outstanding,
+      DEFAULT_BULANAN_COLUMNS.outstanding
+    ),
+  };
+}
+
+export function sanitizeRekapSheetConfig(
+  raw?: Partial<RekapSheetConfig> | null
+): RekapSheetConfig {
+  const cleanCol = (val: unknown, fallback: string): string => {
+    const letters = String(val ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '')
+      .slice(0, 3);
+    if (!letters) return fallback;
+    const idx = excelColLetterToIndex(letters);
+    if (idx < 0 || idx > 119) return fallback;
+    return letters;
+  };
+
+  let startCol = cleanCol(raw?.startCol, DEFAULT_REKAP_SHEET_CONFIG.startCol);
+  let endCol = cleanCol(raw?.endCol, DEFAULT_REKAP_SHEET_CONFIG.endCol);
+  if (excelColLetterToIndex(endCol) < excelColLetterToIndex(startCol)) {
+    const tmp = startCol;
+    startCol = endCol;
+    endCol = tmp;
+  }
+
+  const parsedHeader = Number(raw?.headerRow);
+  const headerRow =
+    Number.isFinite(parsedHeader) && parsedHeader >= 1
+      ? Math.min(1000, Math.floor(parsedHeader))
+      : DEFAULT_REKAP_SHEET_CONFIG.headerRow;
+
+  const parsedDataStart = Number(raw?.dataStartRow);
+  const dataStartRow =
+    Number.isFinite(parsedDataStart) && parsedDataStart >= 1
+      ? Math.min(5000, Math.floor(parsedDataStart))
+      : DEFAULT_REKAP_SHEET_CONFIG.dataStartRow;
+
+  return {
+    startCol,
+    endCol,
+    headerRow,
+    dataStartRow,
+    namaStaf: cleanCol(raw?.namaStaf, DEFAULT_REKAP_SHEET_CONFIG.namaStaf),
+    parSelesai: cleanCol(
+      raw?.parSelesai,
+      DEFAULT_REKAP_SHEET_CONFIG.parSelesai
+    ),
+    osPerubahan: cleanCol(
+      raw?.osPerubahan,
+      DEFAULT_REKAP_SHEET_CONFIG.osPerubahan
+    ),
+    osPokokTpk: cleanCol(
+      raw?.osPokokTpk,
+      DEFAULT_REKAP_SHEET_CONFIG.osPokokTpk
+    ),
+    netAnggota: cleanCol(
+      raw?.netAnggota,
+      DEFAULT_REKAP_SHEET_CONFIG.netAnggota
+    ),
+    totalPoin: cleanCol(raw?.totalPoin, DEFAULT_REKAP_SHEET_CONFIG.totalPoin),
+  };
+}
+
+export function getRekapCellByCol(
+  row: RekapRow,
+  colLetter: string,
+  defaultLetter: string
+): unknown {
+  const cleanLetter =
+    String(colLetter || defaultLetter)
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '') || defaultLetter;
+  const colIdx = excelColLetterToIndex(cleanLetter);
+  if (Array.isArray(row._cols) && colIdx >= 0) {
+    const val = row._cols[colIdx];
+    if (val !== undefined && val !== null && val !== '') {
+      return val;
+    }
+    if (colIdx < row._cols.length && cleanLetter !== defaultLetter) {
+      return val ?? '';
+    }
+  }
+  if (cleanLetter === defaultLetter && colIdx >= 0) {
+    return getRekapCell(row, colIdx);
+  }
+  return '';
+}
+
+export function getBulananCellByCol(
+  row: RekapRow,
+  colLetter: string,
+  defaultLetter: string
+): unknown {
+  return getRekapCellByCol(row, colLetter, defaultLetter);
+}
+
+export function getPencairanRowFields(
+  r: GenericSheetRow,
+  columns?: Partial<PencairanColumnsConfig> | null
+) {
+  const cfg = sanitizePencairanColumns(columns);
+  const center =
+    String(
+      getMonitoringCellByCol(r, cfg.center, DEFAULT_PENCAIRAN_COLUMNS.center, [
+        'CenterID',
+        'Center ID',
+        'Ctr.',
+        'Ctr',
+      ]) ?? ''
+    ).trim() || '-';
+  const namaAnggota = String(
+    getMonitoringCellByCol(
+      r,
+      cfg.namaAnggota,
+      DEFAULT_PENCAIRAN_COLUMNS.namaAnggota,
+      ['Nama Anggota']
+    ) ?? ''
+  ).trim();
+  const jenisPinjaman = String(
+    getMonitoringCellByCol(
+      r,
+      cfg.jenisPinjaman,
+      DEFAULT_PENCAIRAN_COLUMNS.jenisPinjaman,
+      ['Product Name', 'Jenis Pinjaman']
+    ) ?? ''
+  ).trim();
+  const jenisTopUp = String(
+    getMonitoringCellByCol(
+      r,
+      cfg.jenisTopUp,
+      DEFAULT_PENCAIRAN_COLUMNS.jenisTopUp,
+      ['Jenis Top Up', 'Top Up']
+    ) ?? ''
+  ).trim();
+  const statusPinjaman = String(
+    getMonitoringCellByCol(
+      r,
+      cfg.statusPinjaman,
+      DEFAULT_PENCAIRAN_COLUMNS.statusPinjaman,
+      [
+        'Status Pinjaman',
+        'STATUS PINJAMAN',
+        'Status',
+        'STATUS',
+        'Status Pencairan',
+      ]
+    ) ?? ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+  const namaStaf =
+    String(
+      getMonitoringCellByCol(
+        r,
+        cfg.namaStaf,
+        DEFAULT_PENCAIRAN_COLUMNS.namaStaf,
+        ['Nama Staf', 'NAMA STAF', 'Officer Name', 'OFFICER NAME']
+      ) ?? ''
+    ).trim() || '-';
+  const jangkaWaktu =
+    String(
+      getMonitoringCellByCol(
+        r,
+        cfg.jangkaWaktu,
+        DEFAULT_PENCAIRAN_COLUMNS.jangkaWaktu,
+        ['Jk_Waktu', 'JW', 'Jangka Waktu']
+      ) ?? ''
+    ).trim() || '-';
+  const rawTglCair = getMonitoringCellByCol(
+    r,
+    cfg.tanggalCair,
+    DEFAULT_PENCAIRAN_COLUMNS.tanggalCair,
+    ['Disburse Date', 'Disburse \nDate', 'Tanggal Cair']
+  );
+  const rawJumlahPencairan = getMonitoringCellByCol(
+    r,
+    cfg.jumlahPencairan,
+    DEFAULT_PENCAIRAN_COLUMNS.jumlahPencairan,
+    ['Jumlah Pencairan', 'Loan Amount']
+  );
+  const rawOutstandingPokok = getMonitoringCellByCol(
+    r,
+    cfg.outstandingPokok,
+    DEFAULT_PENCAIRAN_COLUMNS.outstandingPokok,
+    ['OS Pokok', 'OS Pokok TPK', 'Outstanding Pokok']
+  );
+  const rawNetDisburse = getMonitoringCellByCol(
+    r,
+    cfg.netDisburse,
+    DEFAULT_PENCAIRAN_COLUMNS.netDisburse,
+    ['Net Disburse']
+  );
+  const poin = String(
+    getMonitoringCellByCol(r, cfg.poin, DEFAULT_PENCAIRAN_COLUMNS.poin, [
+      'Poin',
+      'POIN',
+    ]) ?? ''
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return {
+    center,
+    namaAnggota,
+    jenisPinjaman,
+    jenisTopUp,
+    statusPinjaman,
+    namaStaf,
+    jangkaWaktu,
+    rawTglCair,
+    rawJumlahPencairan,
+    rawOutstandingPokok,
+    rawNetDisburse,
+    poin,
+  };
+}
+
+export function getSheetRowsCaseInsensitive(
+  sheets: ExcelSheetsMap | Record<string, unknown> | null | undefined,
+  targetSheetName: string
+): GenericSheetRow[] {
+  if (!sheets || typeof sheets !== 'object') return [];
+  const record = sheets as Record<string, unknown>;
+  if (Array.isArray(record[targetSheetName])) {
+    return record[targetSheetName] as GenericSheetRow[];
+  }
+  const targetNorm = targetSheetName
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  for (const [key, val] of Object.entries(record)) {
+    if (
+      key.replace(/\s+/g, ' ').trim().toUpperCase() === targetNorm &&
+      Array.isArray(val)
+    ) {
+      return val as GenericSheetRow[];
+    }
+  }
+  return [];
+}
+
+export function isMonitoringStatusOke(statusVal: unknown): boolean {
+  const normalized = String(statusVal ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  return normalized === 'OKE';
+}
+
+export function isMonitoringItemCompleted(
+  statusColQ: unknown,
+  checkState?: { done?: boolean; returnedByAdmin?: boolean } | null
+): boolean {
+  if (checkState?.returnedByAdmin) return false;
+  return isMonitoringStatusOke(statusColQ) || Boolean(checkState?.done);
+}
+
 export function isSummaryRow(nameVal: unknown): boolean {
-  const s = String(nameVal || '').trim().toUpperCase();
+  const s = String(nameVal || '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
   return (
     s === '' ||
+    s === '-' ||
     s === 'TOTAL' ||
+    s === 'TOTAL CABANG' ||
     s === 'SUBTOTAL' ||
+    s === 'SUB TOTAL' ||
     s === 'GRAND TOTAL' ||
     s === 'JUMLAH' ||
+    s === 'JUMLAH CABANG' ||
     s === 'KOMULATIF' ||
-    s === 'KUMULATIF'
+    s === 'KUMULATIF' ||
+    s === 'CABANG' ||
+    s.startsWith('TOTAL ') ||
+    s.startsWith('SUBTOTAL ') ||
+    s.startsWith('SUB TOTAL') ||
+    s.startsWith('GRAND TOTAL') ||
+    s.startsWith('JUMLAH ')
   );
 }
 
@@ -49,27 +970,30 @@ function isTahunanHeaderOrSummary(val: unknown): boolean {
   );
 }
 
+export function isRekapNonStaffLabel(val: unknown): boolean {
+  return isTahunanHeaderOrSummary(val);
+}
+
 export function normalizeRekapSheetRows(
   rows: unknown[],
-  sheetName: string
+  sheetName: string,
+  namaStafColIdx?: number
 ): RekapRow[] {
   if (!Array.isArray(rows) || rows.length === 0) return [];
-  const isTahunanSheet = sheetName.trim().toUpperCase() === 'TAHUNAN';
+  const effectiveNamaIdx =
+    typeof namaStafColIdx === 'number' && namaStafColIdx >= 0
+      ? namaStafColIdx
+      : REKAP_COL_MAP.namaStaf;
 
   if (rows[0] && !Array.isArray(rows[0]) && typeof rows[0] === 'object') {
-    if (isTahunanSheet) {
-      return (rows as RekapRow[]).filter((r) => {
-        const cols = Array.isArray(r._cols) ? r._cols : [];
-        const rawA = String(r['NAMA STAF'] ?? cols[0] ?? '').trim();
-        const rawAA = String(cols[26] ?? '').trim();
-        const validA = Boolean(rawA && !isTahunanHeaderOrSummary(rawA));
-        const validAA = Boolean(rawAA && !isTahunanHeaderOrSummary(rawAA));
-        return validA || validAA;
-      });
-    }
-    return (rows as RekapRow[]).filter(
-      (r) => !isSummaryRow(r['NAMA STAF'] ?? (Array.isArray(r._cols) ? r._cols[0] : ''))
-    );
+    return (rows as RekapRow[]).filter((r) => {
+      const cols = Array.isArray(r._cols) ? r._cols : [];
+      const namaVal =
+        effectiveNamaIdx === REKAP_COL_MAP.namaStaf
+          ? cols[effectiveNamaIdx] ?? r['NAMA STAF'] ?? ''
+          : cols[effectiveNamaIdx] ?? '';
+      return !isTahunanHeaderOrSummary(namaVal);
+    });
   }
 
   const rawHeaders = Array.isArray(rows[0]) ? (rows[0] as unknown[]) : [];
@@ -81,9 +1005,12 @@ export function normalizeRekapSheetRows(
   for (let c = 0; c < maxCols; c++) {
     const hVal =
       rawHeaders[c] !== undefined && rawHeaders[c] !== null
-        ? String(rawHeaders[c]).trim()
+        ? String(rawHeaders[c])
+            .replace(/[\r\n]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
         : '';
-    colHeaders.push(hVal || `KOLOM_${c + 1}`);
+    colHeaders.push(hVal);
   }
 
   const out: RekapRow[] = [];
@@ -92,37 +1019,26 @@ export function normalizeRekapSheetRows(
     if (!Array.isArray(rowArr)) continue;
 
     const cols: (string | number)[] = [];
+    let hasAnyValue = false;
     for (let c = 0; c < maxCols; c++) {
       const val = rowArr[c];
-      cols[c] = val !== undefined && val !== null ? (val as string | number) : '';
-    }
-
-    const namaA = String(cols[REKAP_COL_MAP.namaStaf] || '').trim();
-    const namaAA = isTahunanSheet ? String(cols[26] || '').trim() : '';
-
-    if (isTahunanSheet) {
-      const validA = Boolean(namaA && !isTahunanHeaderOrSummary(namaA));
-      const validAA = Boolean(namaAA && !isTahunanHeaderOrSummary(namaAA));
-      if (!validA && !validAA) continue;
-      if (!validA && validAA) {
-        const rawAP = String(cols[41] ?? '').trim();
-        if (rawAP && /[A-Za-z]{2,}/.test(rawAP) && !/^Rp/i.test(rawAP)) {
-          continue;
-        }
+      const cell = val !== undefined && val !== null ? (val as string | number) : '';
+      cols[c] = cell;
+      if (String(cell).trim() !== '') {
+        hasAnyValue = true;
       }
-    } else {
-      if (isSummaryRow(namaA)) continue;
     }
 
-    const namaStaf =
-      namaA && !isTahunanHeaderOrSummary(namaA) ? namaA : namaAA;
+    if (!hasAnyValue) continue;
+    const namaA = String(cols[REKAP_COL_MAP.namaStaf] || '').trim();
+    if (namaA !== '' && isSummaryRow(namaA)) continue;
 
     out.push({
       _sheet: sheetName,
       _rowIndex: r + 1,
       _cols: cols,
       _colHeaders: colHeaders,
-      'NAMA STAF': namaStaf,
+      'NAMA STAF': namaA,
       TEAM: String(cols[REKAP_COL_MAP.team] || '').trim(),
       'PAR BARU': cols[REKAP_COL_MAP.parBaru],
       'OS BERKURANG': cols[REKAP_COL_MAP.osBerkurang],
@@ -140,6 +1056,95 @@ export function normalizeRekapSheetRows(
     });
   }
   return out;
+}
+
+function cleanAutoHeaderCell(val: unknown): string {
+  const s = String(val ?? '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s || /^(KOLOM|COL)[_\s]*\d+$/i.test(s)) return '';
+  return s;
+}
+
+export function extractRekapSheetData(
+  rawRows: unknown[],
+  sheetName: ProgresPeriod,
+  config?: Partial<RekapSheetConfig> | null
+): {
+  config: RekapSheetConfig;
+  headerCells: string[];
+  dataRows: RekapRow[];
+} {
+  const cfg = sanitizeRekapSheetConfig(config);
+  if (!Array.isArray(rawRows) || rawRows.length === 0) {
+    return { config: cfg, headerCells: [], dataRows: [] };
+  }
+
+  const rows: RekapRow[] = Array.isArray(rawRows[0])
+    ? normalizeRekapSheetRows(rawRows, sheetName)
+    : (rawRows as RekapRow[]);
+
+  if (rows.length === 0) {
+    return { config: cfg, headerCells: [], dataRows: [] };
+  }
+
+  let topHeadersRaw: unknown[] = [];
+  for (const r of rows) {
+    if (Array.isArray(r._colHeaders) && r._colHeaders.length > 0) {
+      topHeadersRaw = r._colHeaders;
+      break;
+    }
+  }
+  const topHeaders = topHeadersRaw.map(cleanAutoHeaderCell);
+
+  const indexedRows = rows.map((row, idx) => ({
+    row,
+    rowNum:
+      typeof row._rowIndex === 'number' && Number.isFinite(row._rowIndex)
+        ? row._rowIndex
+        : idx + 2,
+  }));
+
+  let headerCells: string[] = [];
+  if (cfg.headerRow === 1) {
+    headerCells = topHeaders;
+  } else {
+    const matchedHeaderRow = indexedRows.find(
+      (entry) => entry.rowNum === cfg.headerRow
+    );
+    if (matchedHeaderRow && Array.isArray(matchedHeaderRow.row._cols)) {
+      headerCells = matchedHeaderRow.row._cols.map(cleanAutoHeaderCell);
+    }
+  }
+
+  const candidateRows: RekapRow[] = [];
+  if (cfg.dataStartRow === 1 && cfg.headerRow !== 1 && topHeaders.length > 0) {
+    candidateRows.push({
+      _sheet: sheetName,
+      _rowIndex: 1,
+      _cols: topHeadersRaw.map((v) =>
+        v !== undefined && v !== null ? (v as string | number) : ''
+      ),
+      _colHeaders: topHeaders,
+    });
+  }
+
+  indexedRows.forEach(({ row, rowNum }) => {
+    if (rowNum >= cfg.dataStartRow && rowNum !== cfg.headerRow) {
+      candidateRows.push(row);
+    }
+  });
+
+  const dataRows = candidateRows.filter((r) => {
+    const nama = String(
+      getRekapCellByCol(r, cfg.namaStaf, DEFAULT_REKAP_SHEET_CONFIG.namaStaf) ??
+        ''
+    ).trim();
+    return Boolean(nama) && !isTahunanHeaderOrSummary(nama);
+  });
+
+  return { config: cfg, headerCells, dataRows };
 }
 
 export function normalizeGenericSheetRows(rows: unknown[]): GenericSheetRow[] {
@@ -169,6 +1174,7 @@ export function normalizeGenericSheetRows(rows: unknown[]): GenericSheetRow[] {
     const obj: GenericSheetRow = {
       _rowIndex: r + 1,
       _cols: rowArr as (string | number)[],
+      _colHeaders: headers,
     };
     headers.forEach((h, idx) => {
       if (!(h in obj)) {
@@ -226,104 +1232,438 @@ export function isMsaOrFsaProfile(profile: Partial<UserProfile>): boolean {
   );
 }
 
+export function isTamuPosition(posOrRole?: string | null): boolean {
+  const s = String(posOrRole || '')
+    .toUpperCase()
+    .trim();
+  if (!s) return false;
+  return s === 'TAMU' || /\bTAMU\b/.test(s);
+}
+
+export function isTamuProfile(profile: Partial<UserProfile>): boolean {
+  return isTamuPosition(profile.position) || isTamuPosition(profile.role);
+}
+
+export function isAsmenPosition(posOrRole?: string | null): boolean {
+  const s = String(posOrRole || '')
+    .toUpperCase()
+    .trim();
+  if (!s || isTamuPosition(s)) return false;
+  return (
+    /\bASMEN\b/.test(s) ||
+    s.includes('ASISTEN MANAJER') ||
+    s.includes('ASISTEN MANAGER')
+  );
+}
+
+export function isAsmenProfile(profile: Partial<UserProfile>): boolean {
+  return isAsmenPosition(profile.position) || isAsmenPosition(profile.role);
+}
+
+export function isManagerTitlePosition(posOrRole?: string | null): boolean {
+  const s = String(posOrRole || '')
+    .toUpperCase()
+    .trim();
+  if (!s || isTamuPosition(s) || isAsmenPosition(s)) return false;
+  return (
+    s.includes('MANAGER') ||
+    s.includes('MANAJER') ||
+    s.includes('ADMIN')
+  );
+}
+
+export function isStafLapangPosition(posOrRole?: string | null): boolean {
+  const s = String(posOrRole || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  if (
+    !s ||
+    isTamuPosition(s) ||
+    isAsmenPosition(s) ||
+    isMsaOrFsaPosition(s) ||
+    isManagerTitlePosition(s)
+  ) {
+    return false;
+  }
+  return (
+    s.includes('STAF') ||
+    s.includes('STAFF') ||
+    s.includes('LAPANG') ||
+    s.includes('FIELD') ||
+    /\b(AO|FO)\b/.test(s)
+  );
+}
+
+export function isStafLapangProfile(profile: Partial<UserProfile>): boolean {
+  if (
+    isTamuProfile(profile) ||
+    isAsmenProfile(profile) ||
+    isMsaOrFsaProfile(profile) ||
+    isManagerTitlePosition(profile.position) ||
+    isManagerTitlePosition(profile.role)
+  ) {
+    return false;
+  }
+  return (
+    isStafLapangPosition(profile.position) || isStafLapangPosition(profile.role)
+  );
+}
+
+export type UserRoleScope =
+  | 'MANAJER'
+  | 'ASMEN'
+  | 'MSA_FSA'
+  | 'TAMU'
+  | 'STAF_LAPANG';
+
+export function resolveUserRoleScope(
+  profile: Partial<UserProfile>,
+  cloudAccessStatus?: string
+): UserRoleScope {
+  if (isTamuProfile(profile)) return 'TAMU';
+  if (
+    isManagerTitlePosition(profile.position) ||
+    isManagerTitlePosition(profile.role)
+  ) {
+    return 'MANAJER';
+  }
+  if (isAsmenProfile(profile)) return 'ASMEN';
+  if (isMsaOrFsaProfile(profile)) return 'MSA_FSA';
+  if (isStafLapangProfile(profile)) return 'STAF_LAPANG';
+
+  const hasExplicitPosOrRole = Boolean(
+    String(profile.position || '').trim() || String(profile.role || '').trim()
+  );
+  if (!hasExplicitPosOrRole && cloudAccessStatus === 'ADMIN') {
+    return 'MANAJER';
+  }
+  return 'STAF_LAPANG';
+}
+
 export function isManagerOrAdminProfile(
   profile: UserProfile,
   cloudAccessStatus?: string
 ): boolean {
-  if (cloudAccessStatus === 'ADMIN') return true;
-  if (isMsaOrFsaProfile(profile)) return true;
-  const role = String(profile.role || '').toUpperCase();
-  const pos = String(profile.position || '').toUpperCase();
+  const scope = resolveUserRoleScope(profile, cloudAccessStatus);
+  return scope === 'MANAJER' || scope === 'ASMEN' || scope === 'MSA_FSA';
+}
+
+export function normalizeStaffName(val: unknown): string {
+  return String(val ?? '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function stripStaffPunctuation(normVal: string): string {
+  return normVal
+    .replace(/[.,/\\_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const CANONICAL_NAME_GROUPS: ReadonlyArray<ReadonlySet<string>> = [
+  new Set([
+    'm',
+    'moh',
+    'muh',
+    'moch',
+    'mohd',
+    'muhd',
+    'muhammad',
+    'mohammad',
+    'mochammad',
+    'muhamad',
+    'mohamad',
+    'mochamad',
+  ]),
+  new Set(['abd', 'abdul', 'abdur', 'abdulah', 'abdullah']),
+  new Set(['ach', 'ahm', 'ahmad', 'achmad', 'akhmad']),
+  new Set(['s', 'st', 'siti', 'sri']),
+];
+
+function isPrefixGroupToken(tok: string): boolean {
   return (
-    role.includes('MANAGER') ||
-    role.includes('MANAJER') ||
-    role.includes('ADMIN') ||
-    pos.includes('MANAGER') ||
-    pos.includes('MANAJER') ||
-    pos.includes('ADMIN')
+    tok.length <= 1 ||
+    CANONICAL_NAME_GROUPS.some((group) => group.has(tok))
   );
 }
 
+function areStaffTokensEquivalent(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if ((a.length === 1 && b.startsWith(a)) || (b.length === 1 && a.startsWith(b))) {
+    return true;
+  }
+  for (const group of CANONICAL_NAME_GROUPS) {
+    if (group.has(a) && group.has(b)) {
+      return true;
+    }
+  }
+  if (
+    (a.length >= 3 && b.startsWith(a)) ||
+    (b.length >= 3 && a.startsWith(b))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function matchesSingleStaffCandidate(normRow: string, normFilter: string): boolean {
+  if (!normFilter) return true;
+  if (!normRow || normRow === '-' || isSummaryRow(normRow)) {
+    return false;
+  }
+
+  if (normRow === normFilter) {
+    return true;
+  }
+
+  const cleanRow = stripStaffPunctuation(normRow);
+  const cleanFilter = stripStaffPunctuation(normFilter);
+  if (!cleanRow || !cleanFilter) return false;
+
+  if (cleanRow === cleanFilter) {
+    return true;
+  }
+
+  const rowTokens = cleanRow.split(' ').filter(Boolean);
+  const filterTokens = cleanFilter.split(' ').filter(Boolean);
+
+  if (rowTokens.length === 0 || filterTokens.length === 0) {
+    return false;
+  }
+
+  // Exact full-token / clean substring containment (e.g. "asmad" vs "m asmad" or "muhammad asmad")
+  if (filterTokens.length === 1 && cleanFilter.length >= 3) {
+    if (
+      rowTokens.includes(cleanFilter) ||
+      (cleanFilter.length >= 4 && cleanRow.includes(cleanFilter))
+    ) {
+      return true;
+    }
+  }
+  if (rowTokens.length === 1 && cleanRow.length >= 3) {
+    if (
+      filterTokens.includes(cleanRow) ||
+      (cleanRow.length >= 4 && cleanFilter.includes(cleanRow))
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    filterTokens.length >= 2 &&
+    rowTokens.length >= 2 &&
+    (cleanRow.includes(cleanFilter) || cleanFilter.includes(cleanRow))
+  ) {
+    return true;
+  }
+
+  // Initial / abbreviation token matching (e.g. "M. Asmad" <-> "Muhammad Asmad", "Moh. Asmad", "M. Asmad S.")
+  const shorter =
+    filterTokens.length <= rowTokens.length ? filterTokens : rowTokens;
+  const longer =
+    filterTokens.length <= rowTokens.length ? rowTokens : filterTokens;
+
+  const usedLonger = new Set<number>();
+  let hasDistinctiveMatch = false;
+
+  for (const sTok of shorter) {
+    let matchedIdx = -1;
+    let matchedDistinctive = false;
+
+    // Prefer exact match first
+    for (let i = 0; i < longer.length; i++) {
+      if (usedLonger.has(i)) continue;
+      if (sTok === longer[i]) {
+        matchedIdx = i;
+        matchedDistinctive = sTok.length >= 3 && !isPrefixGroupToken(sTok);
+        break;
+      }
+    }
+
+    // Fallback to initial / canonical group / prefix match
+    if (matchedIdx === -1) {
+      for (let i = 0; i < longer.length; i++) {
+        if (usedLonger.has(i)) continue;
+        const lTok = longer[i];
+        if (areStaffTokensEquivalent(sTok, lTok)) {
+          matchedIdx = i;
+          if (
+            !isPrefixGroupToken(sTok) &&
+            !isPrefixGroupToken(lTok) &&
+            Math.min(sTok.length, lTok.length) >= 4
+          ) {
+            matchedDistinctive = true;
+          }
+          break;
+        }
+      }
+    }
+
+    if (matchedIdx === -1) {
+      return false;
+    }
+    usedLonger.add(matchedIdx);
+    if (matchedDistinctive) {
+      hasDistinctiveMatch = true;
+    }
+  }
+
+  return hasDistinctiveMatch;
+}
+
+export interface GlobalStaffSessionFilter {
+  roleScope: UserRoleScope;
+  isFullBranchAccess: boolean;
+  canEditBranchConfig: boolean;
+  isReadOnlyGuest: boolean;
+  isStaffRestricted: boolean;
+  displayName: string | null;
+  candidates: string[];
+  matches: (rowStaffName: unknown) => boolean;
+}
+
+export function createGlobalStaffSessionFilter(
+  profile: UserProfile,
+  cloudAccessStatus?: string
+): GlobalStaffSessionFilter {
+  const roleScope = resolveUserRoleScope(profile, cloudAccessStatus);
+
+  if (
+    roleScope === 'MANAJER' ||
+    roleScope === 'ASMEN' ||
+    roleScope === 'MSA_FSA'
+  ) {
+    return {
+      roleScope,
+      isFullBranchAccess: true,
+      canEditBranchConfig: true,
+      isReadOnlyGuest: false,
+      isStaffRestricted: false,
+      displayName: null,
+      candidates: [],
+      matches: () => true,
+    };
+  }
+
+  if (roleScope === 'TAMU') {
+    return {
+      roleScope,
+      isFullBranchAccess: true,
+      canEditBranchConfig: false,
+      isReadOnlyGuest: true,
+      isStaffRestricted: false,
+      displayName: null,
+      candidates: [],
+      matches: () => true,
+    };
+  }
+
+  const rawCandidates = [profile.name, profile.assignedStaff];
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+
+  for (const raw of rawCandidates) {
+    const norm = normalizeStaffName(raw);
+    if (!norm || norm === '-' || norm === 'all' || seen.has(norm)) continue;
+    seen.add(norm);
+    candidates.push(norm);
+  }
+
+  const cleanName = String(profile.name || '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleanAssigned = String(profile.assignedStaff || '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const displayRaw =
+    cleanName && cleanName !== '-'
+      ? cleanName
+      : cleanAssigned && cleanAssigned.toUpperCase() !== 'ALL'
+      ? cleanAssigned
+      : '';
+  const displayName = displayRaw ? displayRaw.toUpperCase() : null;
+
+  return {
+    roleScope: 'STAF_LAPANG',
+    isFullBranchAccess: false,
+    canEditBranchConfig: false,
+    isReadOnlyGuest: false,
+    isStaffRestricted: true,
+    displayName,
+    candidates,
+    matches: (rowStaffName: unknown) => {
+      if (candidates.length === 0) return false;
+      const normRow = normalizeStaffName(rowStaffName);
+      if (!normRow || normRow === '-' || isSummaryRow(normRow)) {
+        return false;
+      }
+      return candidates.some((cand) =>
+        matchesSingleStaffCandidate(normRow, cand)
+      );
+    },
+  };
+}
+
 export function getStaffAccessFilter(profile: UserProfile): string | null {
-  if (isMsaOrFsaProfile(profile)) {
-    return null;
-  }
-
-  const role = String(profile.role || '').toUpperCase();
-  const pos = String(profile.position || '').toUpperCase();
-  const accessMode = String(profile.accessMode || 'FULL').toUpperCase();
-
-  const isManagerOrAdminRole =
-    role.includes('MANAGER') ||
-    role.includes('MANAJER') ||
-    role.includes('ADMIN') ||
-    pos.includes('MANAGER') ||
-    pos.includes('MANAJER') ||
-    pos.includes('ADMIN');
-
-  if (isManagerOrAdminRole && accessMode !== 'SELECTED') {
-    return null;
-  }
-
-  const isStaffRole = role.includes('STAF') || pos.includes('STAF');
-
-  if (accessMode === 'FULL' || (!isStaffRole && accessMode !== 'SELECTED')) {
-    return null;
-  }
-
-  const targetStaff = String(profile.assignedStaff || '').trim();
-  const userName = String(profile.name || '').trim();
-  const resolved =
-    targetStaff && targetStaff.toUpperCase() !== 'ALL'
-      ? targetStaff
-      : userName;
-  const normalized = resolved.replace(/\s+/g, ' ').trim().toUpperCase();
-  return normalized || null;
+  const sessionFilter = createGlobalStaffSessionFilter(profile);
+  return sessionFilter.isStaffRestricted ? sessionFilter.displayName : null;
 }
 
 export function matchesStaffFilter(
   rowStaffName: unknown,
-  filterName: string | null
+  filterName: string | string[] | null
 ): boolean {
-  if (!filterName) return true;
-  const normRow = String(rowStaffName || '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toUpperCase();
-  if (!normRow || normRow === '-' || isSummaryRow(normRow)) {
-    return false;
+  if (filterName === null || filterName === undefined) return true;
+  if (Array.isArray(filterName)) {
+    const valid = filterName
+      .map((v) => normalizeStaffName(v))
+      .filter((v) => Boolean(v) && v !== '-' && v !== 'all');
+    if (valid.length === 0) return true;
+    const normRow = normalizeStaffName(rowStaffName);
+    if (!normRow || normRow === '-' || isSummaryRow(normRow)) return false;
+    return valid.some((cand) => matchesSingleStaffCandidate(normRow, cand));
   }
-  return (
-    normRow === filterName ||
-    normRow.includes(filterName) ||
-    filterName.includes(normRow)
-  );
+  const normFilter = normalizeStaffName(filterName);
+  if (!normFilter) return true;
+  const normRow = normalizeStaffName(rowStaffName);
+  return matchesSingleStaffCandidate(normRow, normFilter);
 }
 
 export function getAccessibleRekapRows(
   sheets: ExcelSheetsMap,
   sheetName: ProgresPeriod,
-  profile: UserProfile
+  profile: UserProfile,
+  sheetConfig?: Partial<RekapSheetConfig> | null
 ): RekapRow[] {
-  const rawRows = sheets[sheetName] || [];
-  const normalized = normalizeRekapSheetRows(rawRows, sheetName);
-  const filterName = getStaffAccessFilter(profile);
+  const rawRows = getSheetRowsCaseInsensitive(sheets, sheetName);
+  const { config, dataRows } = extractRekapSheetData(
+    rawRows,
+    sheetName,
+    sheetConfig
+  );
+  const sessionFilter = createGlobalStaffSessionFilter(profile);
 
-  const validStaffRows = normalized.filter((r) => {
-    const nama =
-      Array.isArray(r._cols) && r._cols.length > 0
-        ? String(r._cols[REKAP_COL_MAP.namaStaf] ?? '').trim()
-        : String(getRekapCell(r, REKAP_COL_MAP.namaStaf) || '').trim();
-    return !isSummaryRow(nama);
-  });
-
-  if (!filterName) {
-    return validStaffRows;
+  if (sessionFilter.isFullBranchAccess) {
+    return dataRows;
   }
 
-  return validStaffRows.filter((r) =>
-    matchesStaffFilter(getRekapCell(r, REKAP_COL_MAP.namaStaf), filterName)
-  );
+  return dataRows.filter((r) => {
+    const nama = String(
+      getRekapCellByCol(
+        r,
+        config.namaStaf,
+        DEFAULT_REKAP_SHEET_CONFIG.namaStaf
+      ) ?? ''
+    ).trim();
+    return sessionFilter.matches(nama);
+  });
 }
 
 export function parseWorkbookArrayBuffer(
@@ -340,12 +1680,16 @@ export function parseWorkbookArrayBuffer(
     BULANAN: [],
     TAHUNAN: [],
     'LAIN-LAIN': [],
+    SPL: [],
+    CTAP: [],
   };
 
   let hasExactDetailPar = false;
+  let hasExactDetailPencairan = false;
+  let hasExactLainLain = false;
 
   workbook.SheetNames.forEach((sheetName) => {
-    const upperName = sheetName.trim().toUpperCase();
+    const upperName = sheetName.replace(/\s+/g, ' ').trim().toUpperCase();
     const worksheet = workbook.Sheets[sheetName];
     const rawMatrix = XLSX.utils.sheet_to_json(worksheet, {
       header: 1,
@@ -355,11 +1699,32 @@ export function parseWorkbookArrayBuffer(
 
     if (upperName === 'BULANAN' || upperName === 'TAHUNAN') {
       parsedSheets[upperName] = normalizeRekapSheetRows(rawMatrix, upperName);
+    } else if (upperName === 'SPL') {
+      // Sheet SPL: rentang kolom A (0) sampai AG (32), Baris 1 Header, Baris 2+ Data Staf
+      const splMatrix = rawMatrix.map((row) =>
+        Array.isArray(row) ? row.slice(0, 33) : []
+      );
+      parsedSheets['SPL'] = normalizeGenericSheetRows(splMatrix);
+    } else if (upperName === 'CTAP') {
+      // Sheet CTAP: rentang kolom A (0) sampai BL (63), Baris 1 & 2 Header, Baris 3+ Data Staf
+      const ctapMatrix = rawMatrix.map((row) =>
+        Array.isArray(row) ? row.slice(0, 64) : []
+      );
+      parsedSheets['CTAP'] = normalizeGenericSheetRows(ctapMatrix);
     } else {
       const jsonRows = normalizeGenericSheetRows(rawMatrix);
       if (upperName === 'DETAIL PAR') {
         parsedSheets['DETAIL PAR'] = jsonRows;
         hasExactDetailPar = true;
+      } else if (
+        upperName === 'DETAIL PENCAIRAN DAN TPK' ||
+        upperName === 'DETAIL PENCAIRAN & TPK'
+      ) {
+        parsedSheets['DETAIL PENCAIRAN DAN TPK'] = jsonRows;
+        hasExactDetailPencairan = true;
+      } else if (upperName === 'LAIN-LAIN' || upperName === 'LAIN LAIN') {
+        parsedSheets['LAIN-LAIN'] = jsonRows;
+        hasExactLainLain = true;
       } else if (upperName in parsedSheets) {
         (parsedSheets as unknown as Record<string, unknown>)[upperName] = jsonRows;
       } else if (upperName.includes('PAR')) {
@@ -369,14 +1734,19 @@ export function parseWorkbookArrayBuffer(
       } else if (upperName.includes('MONITOR')) {
         parsedSheets['DETAIL MONITORING'] = jsonRows;
       } else if (upperName.includes('PENCAIRAN')) {
-        parsedSheets['DETAIL PENCAIRAN DAN TPK'] = jsonRows;
+        if (
+          !hasExactDetailPencairan &&
+          parsedSheets['DETAIL PENCAIRAN DAN TPK'].length === 0
+        ) {
+          parsedSheets['DETAIL PENCAIRAN DAN TPK'] = jsonRows;
+        }
       } else if (upperName.includes('ADM')) {
         parsedSheets['ADM'] = jsonRows;
       } else if (upperName.includes('BULAN')) {
         parsedSheets['BULANAN'] = normalizeRekapSheetRows(rawMatrix, 'BULANAN');
       } else if (upperName.includes('TAHUN')) {
         parsedSheets['TAHUNAN'] = normalizeRekapSheetRows(rawMatrix, 'TAHUNAN');
-      } else {
+      } else if (!hasExactLainLain && parsedSheets['LAIN-LAIN'].length === 0) {
         parsedSheets['LAIN-LAIN'] = jsonRows;
       }
     }
@@ -386,4 +1756,36 @@ export function parseWorkbookArrayBuffer(
     sheets: parsedSheets,
     sheetCount: workbook.SheetNames.length,
   };
+}
+
+export const DEFAULT_PAR_THRESHOLDS: ParThresholdsConfig = {
+  sehatMax: 5,
+  waspadaMax: 10,
+};
+
+export function sanitizeParThresholds(
+  raw?: Partial<ParThresholdsConfig> | null
+): ParThresholdsConfig {
+  const rawSehat = Number(raw?.sehatMax);
+  const rawWaspada = Number(raw?.waspadaMax);
+  const sehatMax =
+    Number.isFinite(rawSehat) && rawSehat > 0 && rawSehat < 100
+      ? Math.round(rawSehat * 100) / 100
+      : DEFAULT_PAR_THRESHOLDS.sehatMax;
+  const waspadaMax =
+    Number.isFinite(rawWaspada) && rawWaspada > sehatMax && rawWaspada <= 100
+      ? Math.round(rawWaspada * 100) / 100
+      : Math.max(
+          DEFAULT_PAR_THRESHOLDS.waspadaMax,
+          Math.round((sehatMax + 1) * 100) / 100
+        );
+  if (waspadaMax <= sehatMax || waspadaMax > 100) {
+    return { ...DEFAULT_PAR_THRESHOLDS };
+  }
+  return { sehatMax, waspadaMax };
+}
+
+export function formatThresholdPctValue(val: number): string {
+  const safe = Number.isFinite(val) ? Math.round(val * 100) / 100 : 0;
+  return String(safe).replace('.', ',');
 }

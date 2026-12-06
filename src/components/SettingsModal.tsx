@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowLeft,
   BarChart3,
   Bell,
   BellRing,
+  ChevronDown,
   ChevronRight,
   Check,
   CloudUpload,
@@ -14,11 +16,14 @@ import {
   LogOut,
   Mail,
   RefreshCw,
+  Search,
   Send,
   Settings,
+  ShieldCheck,
   Trash2,
   Upload,
   UserCheck,
+  UserPlus,
   Users,
   Volume2,
   X,
@@ -35,6 +40,7 @@ import type {
   RebuildLoginIndexesResult,
 } from '../services/branchSync';
 import type {
+  AdmChecklistMap,
   AdminNotification,
   ExcelDataState,
   LoanCategory,
@@ -54,9 +60,16 @@ import {
   playNotificationSound,
 } from '../utils/notificationSound';
 import {
+  getSheetRowsCaseInsensitive,
+  isAsmenPosition,
+  isAsmenProfile,
   isMsaOrFsaPosition,
   isMsaOrFsaProfile,
+  isTamuPosition,
+  isTamuProfile,
 } from '../utils/excelParser';
+import { registerBackgroundReportSync } from '../utils/backgroundSync';
+import { getDailyMonitoringAndAdmAlert } from '../utils/staffReminders';
 import { OfflineReadinessBadge, PWAInstallButton } from './PWAInstallButton';
 
 function detectStandaloneOrApk(): boolean {
@@ -99,6 +112,7 @@ interface SettingsModalProps {
   profile: UserProfile;
   ownerConfig: OwnerConfig;
   excelData: ExcelDataState;
+  admChecklist?: AdmChecklistMap;
   staffList: StaffMember[];
   marginTables: MarginTables;
   adminNotifications: AdminNotification[];
@@ -139,6 +153,7 @@ interface SettingsModalProps {
   onAddStaff: (staff: {
     nik: string;
     name: string;
+    email?: string;
     position: string;
     accessMode: 'FULL' | 'SELECTED';
     assignedStaff: string;
@@ -185,6 +200,7 @@ export function SettingsModal({
   profile,
   ownerConfig,
   excelData,
+  admChecklist = {},
   staffList,
   marginTables,
   adminNotifications,
@@ -236,6 +252,7 @@ export function SettingsModal({
 
   const [newNik, setNewNik] = useState('');
   const [newName, setNewName] = useState('');
+  const [newEmail, setNewEmail] = useState('');
   const [newPosition, setNewPosition] = useState('STAF LAPANG');
   const [newAccess, setNewAccess] = useState<'FULL' | 'SELECTED'>('SELECTED');
   const [newRemember, setNewRemember] = useState(true);
@@ -255,6 +272,9 @@ export function SettingsModal({
     number | null
   >(null);
   const [confirmResetStaff, setConfirmResetStaff] = useState(false);
+  const [confirmClearExcel, setConfirmClearExcel] = useState(false);
+  const [excelInputResetKey, setExcelInputResetKey] = useState(0);
+  const excelFileInputRef = useRef<HTMLInputElement | null>(null);
   const [staffAddError, setStaffAddError] = useState<string | null>(null);
   const [editingOwner, setEditingOwner] = useState(false);
   const [draftOwnerNik, setDraftOwnerNik] = useState(ownerConfig.nik);
@@ -278,6 +298,12 @@ export function SettingsModal({
     ok: boolean;
     message: string;
   } | null>(null);
+  const [staffSubTab, setStaffSubTab] = useState<'list' | 'add' | 'system'>(
+    'list'
+  );
+  const [staffSearchQuery, setStaffSearchQuery] = useState('');
+  const [showCloudMembers, setShowCloudMembers] = useState(false);
+  const [accountSearchQuery, setAccountSearchQuery] = useState('');
 
   const [marginTab, setMarginTab] = useState<LoanCategory>('BIASA');
   const [draftMargins, setDraftMargins] = useState<
@@ -298,6 +324,7 @@ export function SettingsModal({
     setConfirmDeleteCloudUid(null);
     setConfirmDeleteLocalIdx(null);
     setConfirmResetStaff(false);
+    setConfirmClearExcel(false);
     setConfirmStaffLogoutOpen(false);
     setRepairIndexFeedback(null);
     setBrowserNotifPermission(readBrowserNotificationPermission());
@@ -309,6 +336,14 @@ export function SettingsModal({
     setDraftOwnerName(ownerConfig.name);
     setDraftOwnerEmail(ownerConfig.email || '');
     setDraftAccessCode(branchAccessCode);
+    if (section === 'staff') {
+      setStaffSubTab('list');
+      setStaffSearchQuery('');
+      setShowCloudMembers(false);
+    }
+    if (section === 'account') {
+      setAccountSearchQuery('');
+    }
     if (section === 'texthome') {
       setEditMotivation(profile.motivation);
     } else if (
@@ -379,7 +414,13 @@ export function SettingsModal({
     };
   }, [open]);
 
-  if (!open) return null;
+  if (!open || isTamuProfile(profile)) return null;
+
+  const dailyNotifPreview = getDailyMonitoringAndAdmAlert(
+    excelData.sheets,
+    admChecklist,
+    profile
+  );
 
   const normalizeNik = (nik?: string) => String(nik || '').trim().toUpperCase();
   const isRealLoginTimestamp = (lastLogin?: string) => {
@@ -458,6 +499,7 @@ export function SettingsModal({
     hasCloudManagerAccess ||
     normalizeNik(profile.nik) === normalizeNik(ownerConfig.nik) ||
     isMsaOrFsaProfile(profile) ||
+    isAsmenProfile(profile) ||
     String(profile.role || '').toUpperCase().includes('MANAGER') ||
     String(profile.role || '').toUpperCase().includes('MANAJER') ||
     String(profile.role || '').toUpperCase().includes('ADMIN') ||
@@ -547,6 +589,7 @@ export function SettingsModal({
 
     if (currentPerm === 'granted') {
       onUpdateNotificationSettings({ notifyDueReminder: true });
+      void registerBackgroundReportSync();
       return;
     }
 
@@ -561,6 +604,7 @@ export function SettingsModal({
       setBrowserNotifPermission(result);
       if (result === 'granted') {
         onUpdateNotificationSettings({ notifyDueReminder: true });
+        void registerBackgroundReportSync();
       } else {
         onUpdateNotificationSettings({ notifyDueReminder: false });
       }
@@ -571,9 +615,9 @@ export function SettingsModal({
     }
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3"
       role="dialog"
       aria-modal="true"
       aria-label={
@@ -582,9 +626,15 @@ export function SettingsModal({
           : sectionTitles[section]
       }
     >
-      <div className="bg-white w-full max-w-2xl rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col animate-view relative">
+      <div
+        className={`w-full max-w-md ${
+          section === 'staff' || section === 'notif' || section === 'account'
+            ? 'sm:max-w-3xl lg:max-w-4xl'
+            : 'sm:max-w-2xl'
+        } max-h-[85vh] overflow-y-auto overflow-x-hidden bg-white border border-slate-200 shadow-2xl rounded-2xl flex flex-col animate-view relative`}
+      >
         {/* Header */}
-        <div className="px-5 py-4 flex items-center justify-between bg-[#0f5c63] text-white">
+        <div className="sticky top-0 z-20 shrink-0 px-5 py-4 flex items-center justify-between bg-[#0f5c63] text-white">
           <div className="flex items-center gap-3">
             {section !== 'menu' ? (
               <button
@@ -615,7 +665,7 @@ export function SettingsModal({
         </div>
 
         {/* Body */}
-        <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-3 bg-white">
+        <div className="p-4 sm:p-5 flex-1 space-y-3 bg-white">
           {section === 'menu' && (
             <div className="space-y-2.5">
               {/* 1. Text home (Khusus Manajer) */}
@@ -629,12 +679,9 @@ export function SettingsModal({
                     <div className="w-11 h-11 rounded-lg bg-white text-[#0f5c63] flex items-center justify-center shrink-0">
                       <FileText className="w-5 h-5" />
                     </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-white text-sm">
+                    <div className="min-w-0 text-left">
+                      <div className="text-base sm:text-lg font-bold text-white leading-tight">
                         Text home
-                      </div>
-                      <div className="text-xs text-cyan-100/85">
-                        Ubah teks di bawah kalimat Selamat datang
                       </div>
                     </div>
                   </div>
@@ -653,18 +700,15 @@ export function SettingsModal({
                     <div className="w-11 h-11 rounded-lg bg-white text-[#0f5c63] flex items-center justify-center shrink-0">
                       <Users className="w-5 h-5" />
                     </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-white text-sm">
+                    <div className="min-w-0 text-left">
+                      <div className="text-base sm:text-lg font-bold text-white leading-tight">
                         Daftar staf &amp; Kode Akses{' '}
-                        {hasCloudManagerAccess && pendingCloudRequests.length > 0 && (
-                          <span className="ml-1 text-amber-300 font-mono">
-                            ({pendingCloudRequests.length} permintaan)
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-cyan-100/85">
-                        Atur Kode Akses login, tambah/hapus staf resmi &amp; cek
-                        status login
+                        {hasCloudManagerAccess &&
+                          pendingCloudRequests.length > 0 && (
+                            <span className="ml-1 text-xs sm:text-sm text-amber-300 font-mono">
+                              ({pendingCloudRequests.length} permintaan)
+                            </span>
+                          )}
                       </div>
                     </div>
                   </div>
@@ -683,12 +727,9 @@ export function SettingsModal({
                     <div className="w-11 h-11 rounded-lg bg-white text-[#0f5c63] flex items-center justify-center shrink-0">
                       <CloudUpload className="w-5 h-5" />
                     </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-white text-sm">
+                    <div className="min-w-0 text-left">
+                      <div className="text-base sm:text-lg font-bold text-white leading-tight">
                         Upload data excel / CSV
-                      </div>
-                      <div className="text-xs text-cyan-100/85">
-                        Unggah Excel/CSV &amp; bagikan hasil real-time ke semua staf
                       </div>
                     </div>
                   </div>
@@ -707,17 +748,14 @@ export function SettingsModal({
                     <div className="w-11 h-11 rounded-lg bg-white text-[#0f5c63] flex items-center justify-center shrink-0">
                       <Bell className="w-5 h-5" />
                     </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-white text-sm">
+                    <div className="min-w-0 text-left">
+                      <div className="text-base sm:text-lg font-bold text-white leading-tight">
                         Notifikasi{' '}
                         {unreadCount > 0 && (
-                          <span className="ml-1 text-amber-300 font-mono">
+                          <span className="ml-1 text-xs sm:text-sm text-amber-300 font-mono">
                             ({unreadCount} baru)
                           </span>
                         )}
-                      </div>
-                      <div className="text-xs text-cyan-100/85">
-                        Pengaturan pengingat &amp; tes notifikasi real-time
                       </div>
                     </div>
                   </div>
@@ -736,12 +774,9 @@ export function SettingsModal({
                     <div className="w-11 h-11 rounded-lg bg-white text-[#0f5c63] flex items-center justify-center shrink-0">
                       <BarChart3 className="w-5 h-5" />
                     </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-white text-sm">
+                    <div className="min-w-0 text-left">
+                      <div className="text-base sm:text-lg font-bold text-white leading-tight">
                         Table margin
-                      </div>
-                      <div className="text-xs text-cyan-100/85">
-                        Ubah persentase margin Pinjaman Biasa &amp; Khusus
                       </div>
                     </div>
                   </div>
@@ -760,14 +795,9 @@ export function SettingsModal({
                     <div className="w-11 h-11 rounded-lg bg-[#fbd9d9] text-[#c53030] flex items-center justify-center shrink-0">
                       <LogOut className="w-5 h-5" />
                     </div>
-                    <div className="min-w-0">
-                      <div className="font-bold text-[#c53030] text-sm">
+                    <div className="min-w-0 text-left">
+                      <div className="text-base sm:text-lg font-bold text-[#c53030] leading-tight">
                         Logout / Ganti Akun
-                      </div>
-                      <div className="text-xs text-[#a16161]">
-                        {cloudUserEmail
-                          ? `Terhubung: ${cloudUserEmail} · Logout atau ganti akun`
-                          : 'Logout ke halaman login atau ganti akun aktif'}
                       </div>
                     </div>
                   </div>
@@ -855,6 +885,18 @@ export function SettingsModal({
                         lalu aktifkan kembali tombol di atas.
                       </div>
                     )}
+
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 border-l-4 border-l-[#0f5c63] space-y-1">
+                      <div className="text-[10px] font-extrabold tracking-wide uppercase text-[#0f5c63]">
+                        Pratinjau Notifikasi Hari Ini
+                      </div>
+                      <div className="text-xs font-extrabold text-slate-900 leading-snug">
+                        {dailyNotifPreview.title}
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        {dailyNotifPreview.body}
+                      </p>
+                    </div>
                   </div>
                 </div>
               )}
@@ -985,917 +1027,14 @@ export function SettingsModal({
           )}
 
           {/* SUB-PANEL: STAFF */}
-          {isManagerView && section === 'staff' && (
-            <div className="space-y-4">
-              {/* Pengaturan Kode Akses Login Aplikasi (Khusus Manajer Cabang) */}
-              {isManagerView && (
-                <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-200 space-y-3">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="flex items-start gap-2.5">
-                      <div className="w-9 h-9 rounded-lg bg-[#0f5c63] text-white flex items-center justify-center shrink-0">
-                        <KeyRound className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <div className="text-xs font-extrabold text-slate-900">
-                          Pengaturan Kode Akses Masuk Aplikasi
-                        </div>
-                        <div className="text-[11px] text-slate-600 mt-0.5">
-                          Bagikan kode ini kepada staf resmi cabang untuk masuk
-                          di halaman Login.
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 font-mono text-xs font-extrabold text-[#0f5c63] tracking-wider">
-                        {branchAccessCode}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(branchAccessCode);
-                            setCopiedAccessCode(true);
-                            setTimeout(() => setCopiedAccessCode(false), 2000);
-                          } catch {
-                            // ignore clipboard error
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer"
-                        title="Salin Kode Akses"
-                      >
-                        {copiedAccessCode ? (
-                          <>
-                            <Check className="w-3 h-3 text-[#0f5c63]" />
-                            <span>Tersalin</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" />
-                            <span>Salin</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  {accessCodeError && (
-                    <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
-                      <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-                      <span>{accessCodeError}</span>
-                    </div>
-                  )}
-
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="text"
-                      value={draftAccessCode}
-                      onChange={(e) => {
-                        setDraftAccessCode(e.target.value.toUpperCase());
-                        if (accessCodeError) setAccessCodeError(null);
-                      }}
-                      placeholder="Contoh: KMD2026"
-                      maxLength={32}
-                      className="flex-1 text-xs font-mono font-bold tracking-wider uppercase px-3 py-2.5 rounded-xl border border-slate-300 bg-white outline-none focus:border-[#0f5c63]"
-                    />
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={savingAccessCode}
-                        onClick={async () => {
-                          const clean = draftAccessCode
-                            .trim()
-                            .replace(/\s+/g, '')
-                            .toUpperCase();
-                          if (clean.length < 3) {
-                            setAccessCodeError(
-                              'Kode Akses minimal 3 karakter huruf atau angka.'
-                            );
-                            return;
-                          }
-                          setSavingAccessCode(true);
-                          try {
-                            const ok = await onUpdateAccessCode(clean, false);
-                            if (ok) {
-                              setDraftAccessCode(clean);
-                            }
-                          } finally {
-                            setSavingAccessCode(false);
-                          }
-                        }}
-                        className="px-3.5 py-2.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
-                      >
-                        {savingAccessCode ? 'Menyimpan...' : 'Simpan Kode'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingAccessCode}
-                        onClick={async () => {
-                          const randomSuffix = Math.floor(
-                            1000 + Math.random() * 9000
-                          );
-                          const resetCode = `KMD${randomSuffix}`;
-                          setSavingAccessCode(true);
-                          try {
-                            const ok = await onUpdateAccessCode(resetCode, true);
-                            if (ok) {
-                              setDraftAccessCode(resetCode);
-                              setAccessCodeError(null);
-                            }
-                          } finally {
-                            setSavingAccessCode(false);
-                          }
-                        }}
-                        className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl bg-white border border-amber-300 hover:bg-amber-100/70 disabled:opacity-60 text-amber-900 text-xs font-bold transition-colors cursor-pointer"
-                        title="Buat Kode Akses baru secara otomatis"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span>Reset Kode</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Pemilik Aplikasi & Manajer Cabang */}
-              <div className="p-4 rounded-xl bg-[#eaf6f7] border border-teal-200 space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-extrabold text-[#0f5c63]">
-                      Pemilik Aplikasi &amp; Manajer Cabang
-                    </div>
-                    <div className="text-sm font-extrabold text-slate-900 mt-1">
-                      {ownerConfig.name}{' '}
-                      <span className="text-xs font-mono font-semibold text-teal-800">
-                        · NIK: {ownerConfig.nik}
-                      </span>
-                    </div>
-                    {(ownerConfig.email || (hasPrimaryOwnerAuthority ? cloudUserEmail : '')) && (
-                      <div className="text-[11px] text-teal-900 mt-0.5 inline-flex items-center gap-1">
-                        <Mail className="w-3 h-3 text-[#0f5c63]" />
-                        <span>
-                          {ownerConfig.email ||
-                            (hasPrimaryOwnerAuthority
-                              ? cloudUserEmail
-                              : BOOTSTRAP_ADMIN_EMAIL)}
-                        </span>
-                      </div>
-                    )}
-                    {!hasPrimaryOwnerAuthority && (
-                      <div className="text-[11px] text-teal-800 mt-1">
-                        Hak kepemilikan utama terkunci khusus untuk akun Google Manajer ({BOOTSTRAP_ADMIN_EMAIL}).
-                      </div>
-                    )}
-                  </div>
-                  {hasPrimaryOwnerAuthority ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftOwnerNik(ownerConfig.nik);
-                        setDraftOwnerName(ownerConfig.name);
-                        setDraftOwnerEmail(
-                          ownerConfig.email || cloudUserEmail || ''
-                        );
-                        setTransferPickNik('');
-                        setEditingOwner((prev) => !prev);
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-[#0f5c63] hover:bg-[#0b474d] text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
-                    >
-                      {editingOwner ? 'Tutup Form' : 'Ganti / Pindah Pemilik'}
-                    </button>
-                  ) : (
-                    <span className="px-2.5 py-1 rounded-lg bg-white border border-teal-300 text-[#0f5c63] text-[11px] font-bold shrink-0">
-                      Pemilik Utama Terkunci
-                    </span>
-                  )}
-                </div>
-
-                {hasPrimaryOwnerAuthority && editingOwner && (
-                  <div className="p-3 rounded-xl bg-white border border-teal-200 space-y-2.5 text-xs">
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                        Pindahkan ke Staf Terdaftar (Opsional)
-                      </label>
-                      <select
-                        value={transferPickNik}
-                        onChange={(e) => {
-                          const pickedNik = e.target.value;
-                          setTransferPickNik(pickedNik);
-                          const found = staffList.find(
-                            (st) =>
-                              normalizeNik(st.nik) === normalizeNik(pickedNik)
-                          );
-                          if (found) {
-                            setDraftOwnerNik(found.nik);
-                            setDraftOwnerName(found.name);
-                            if (found.email) {
-                              setDraftOwnerEmail(found.email);
-                            }
-                          }
-                        }}
-                        className="w-full text-xs px-3 py-2 rounded-lg border border-slate-300 bg-slate-50 outline-none focus:border-[#0f5c63]"
-                      >
-                        <option value="">
-                          -- Pilih staf untuk memindahkan kepemilikan atau isi manual di bawah --
-                        </option>
-                        {staffList
-                          .filter(
-                            (st) =>
-                              Boolean(st.nik) &&
-                              normalizeNik(st.nik) !==
-                                normalizeNik(ownerConfig.nik)
-                          )
-                          .map((st, idx) => (
-                            <option key={`${st.nik}_${idx}`} value={st.nik}>
-                              {st.name} (NIK: {st.nik} · {st.position})
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                          NIK Pemilik
-                        </label>
-                        <input
-                          type="text"
-                          value={draftOwnerNik}
-                          onChange={(e) => setDraftOwnerNik(e.target.value)}
-                          placeholder="Contoh: 002446/2016"
-                          className="w-full text-xs font-mono px-3 py-2 rounded-lg border border-slate-300 bg-white outline-none focus:border-[#0f5c63]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                          Nama Lengkap Pemilik
-                        </label>
-                        <input
-                          type="text"
-                          value={draftOwnerName}
-                          onChange={(e) => setDraftOwnerName(e.target.value)}
-                          placeholder="Contoh: Indra Ramadhan"
-                          className="w-full text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white outline-none focus:border-[#0f5c63]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                          Email Pemilik (Validasi Login)
-                        </label>
-                        <input
-                          type="email"
-                          value={draftOwnerEmail}
-                          onChange={(e) => setDraftOwnerEmail(e.target.value)}
-                          placeholder="email@gmail.com"
-                          className="w-full text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white outline-none focus:border-[#0f5c63]"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingOwner(false);
-                          setTransferPickNik('');
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
-                      >
-                        Batal
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const ok = onUpdateOwner({
-                            nik: draftOwnerNik,
-                            name: draftOwnerName,
-                            email: draftOwnerEmail,
-                          });
-                          if (ok) {
-                            setEditingOwner(false);
-                            setTransferPickNik('');
-                          }
-                        }}
-                        className="px-3.5 py-1.5 rounded-lg bg-[#0f5c63] hover:bg-[#0b474d] text-white font-bold cursor-pointer"
-                      >
-                        Simpan / Pindahkan Pemilik
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Perbaiki Indeks Login (Khusus Pemilik Utama / Manajer Cabang) */}
-              {hasPrimaryOwnerAuthority && onRepairLoginIndexes && (
-                <div className="p-4 rounded-xl bg-white border border-teal-200 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-extrabold text-slate-900">
-                        Pemulihan Indeks Login Normal
-                      </div>
-                      <div className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
-                        Bangun ulang{' '}
-                        <span className="font-mono">accessCodeIndex</span>,{' '}
-                        <span className="font-mono">staffLoginIndex</span>, dan{' '}
-                        <span className="font-mono">googleEmailIndex</span> dari{' '}
-                        <span className="font-mono">branchConfig</span>,{' '}
-                        <span className="font-mono">branchAccess</span>, dan{' '}
-                        <span className="font-mono">staffDirectory</span> tanpa
-                        menghapus data yang ada, serta samakan email pemilik.
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={repairingLoginIndexes}
-                      onClick={async () => {
-                        if (repairingLoginIndexes) return;
-                        setRepairingLoginIndexes(true);
-                        setRepairIndexFeedback(null);
-                        try {
-                          const res = await onRepairLoginIndexes();
-                          if (res) {
-                            setRepairIndexFeedback({
-                              ok: true,
-                              message: `Berhasil: ${res.staffLoginIndexCount} staffLoginIndex, ${res.googleEmailIndexCount} googleEmailIndex, dan ${res.accessCodeIndexCount} accessCodeIndex diperbarui. Email pemilik seragam: ${res.ownerEmail}.`,
-                            });
-                          } else {
-                            setRepairIndexFeedback({
-                              ok: false,
-                              message:
-                                'Pastikan akun Google Admin Utama sedang terhubung untuk memperbaiki indeks login.',
-                            });
-                          }
-                        } catch {
-                          setRepairIndexFeedback({
-                            ok: false,
-                            message:
-                              'Gagal membangun ulang indeks login. Periksa koneksi internet Anda lalu coba lagi.',
-                          });
-                        } finally {
-                          setRepairingLoginIndexes(false);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${
-                          repairingLoginIndexes ? 'animate-spin' : ''
-                        }`}
-                      />
-                      <span>
-                        {repairingLoginIndexes
-                          ? 'Memperbaiki Indeks...'
-                          : 'Perbaiki Indeks Login'}
-                      </span>
-                    </button>
-                  </div>
-
-                  {repairIndexFeedback && (
-                    <div
-                      className={`p-2.5 rounded-lg border text-[11px] font-semibold flex items-start gap-2 ${
-                        repairIndexFeedback.ok
-                          ? 'bg-teal-50 border-teal-200 text-[#0f5c63]'
-                          : 'bg-rose-50 border-rose-200 text-rose-800'
-                      }`}
-                    >
-                      {repairIndexFeedback.ok ? (
-                        <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                      ) : (
-                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                      )}
-                      <span className="leading-relaxed">
-                        {repairIndexFeedback.message}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Permintaan Akses Staf Online (Real-Time) */}
-              {hasCloudManagerAccess && (
-                <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 space-y-3">
-                  <div className="text-xs font-extrabold text-amber-950">
-                    Permintaan Akses Staf Online ({pendingCloudRequests.length})
-                  </div>
-                  {pendingCloudRequests.length === 0 ? (
-                    <div className="text-xs text-amber-800">
-                      Belum ada permintaan akses staf baru yang menunggu
-                      persetujuan.
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {pendingCloudRequests.map((req) => {
-                        const pos = reqPositions[req.uid] || 'STAF LAPANG';
-                        const isMsaFsaReq = isMsaOrFsaPosition(pos);
-                        const mode = isMsaFsaReq
-                          ? 'FULL'
-                          : reqAccessModes[req.uid] || 'SELECTED';
-                        const tgt = mode === 'FULL' ? 'ALL' : req.name;
-                        const reqNikInfo = getNikLoginStatus(req.nik);
-                        return (
-                          <div
-                            key={req.uid}
-                            className="p-3 rounded-xl bg-white border border-amber-200 space-y-2 text-xs"
-                          >
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <div>
-                                <div className="font-extrabold text-slate-900">
-                                  {req.name}{' '}
-                                  <span className="font-mono text-slate-500">
-                                    · NIK: {req.nik}
-                                  </span>
-                                </div>
-                                <div className="text-slate-500">{req.email}</div>
-                                {reqNikInfo.exists && (
-                                  <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 flex items-center gap-1.5">
-                                    <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
-                                    <span>
-                                      NIK {req.nik} sudah terdaftar ({reqNikInfo.name})
-                                      {reqNikInfo.loggedIn
-                                        ? ` dan sudah login (${reqNikInfo.lastLogin})`
-                                        : ' — belum login'}
-                                      .
-                                    </span>
-                                  </div>
-                                )}
-                              </div>
-                              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0f5c63] cursor-pointer select-none shrink-0">
-                                <input
-                                  type="checkbox"
-                                  checked={mode === 'FULL'}
-                                  disabled={isMsaFsaReq}
-                                  onChange={(e) => {
-                                    if (isMsaFsaReq) return;
-                                    setReqAccessModes((p) => ({
-                                      ...p,
-                                      [req.uid]: e.target.checked
-                                        ? 'FULL'
-                                        : 'SELECTED',
-                                    }));
-                                  }}
-                                  className="w-4 h-4 accent-[#0f5c63] rounded cursor-pointer disabled:cursor-not-allowed"
-                                />
-                                <span>Akses Semua Fitur</span>
-                              </label>
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <select
-                                value={pos}
-                                onChange={(e) => {
-                                  const nextPos = e.target.value;
-                                  setReqPositions((p) => ({
-                                    ...p,
-                                    [req.uid]: nextPos,
-                                  }));
-                                  if (
-                                    isMsaOrFsaPosition(nextPos) ||
-                                    nextPos === 'MANAJER' ||
-                                    nextPos === 'ASMEN'
-                                  ) {
-                                    setReqAccessModes((p) => ({
-                                      ...p,
-                                      [req.uid]: 'FULL',
-                                    }));
-                                  } else if (nextPos === 'STAF LAPANG') {
-                                    setReqAccessModes((p) => ({
-                                      ...p,
-                                      [req.uid]: 'SELECTED',
-                                    }));
-                                  }
-                                }}
-                                className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50"
-                              >
-                                <option value="MANAJER">MANAJER</option>
-                                <option value="ASMEN">ASMEN</option>
-                                <option value="MSA/FSA">MSA/FSA</option>
-                                <option value="STAF LAPANG">STAF LAPANG</option>
-                              </select>
-                              <div className="flex gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onApproveCloudRequest(req, pos, mode, tgt)
-                                  }
-                                  className="px-3 py-1.5 rounded-lg bg-[#0f5c63] hover:bg-[#0b474d] text-white font-bold cursor-pointer"
-                                >
-                                  Setujui Akses
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onRejectCloudRequest(req.uid)}
-                                  className="px-3 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 font-bold cursor-pointer"
-                                >
-                                  Tolak
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Staf Terdaftar Online (Firestore) */}
-              {hasCloudManagerAccess && cloudMembers.length > 0 && (
-                <div className="p-4 rounded-xl bg-teal-50/40 border border-teal-200 space-y-2.5">
-                  <div className="text-xs font-extrabold text-teal-950">
-                    Staf Terhubung Online ({cloudMembers.length})
-                  </div>
-                  <div className="space-y-2 max-h-64 overflow-y-auto">
-                    {cloudMembers.map((m) => {
-                      const cloudHasLoggedIn = isRealLoginTimestamp(m.lastLogin);
-                      const isConfirmingDelete = confirmDeleteCloudUid === m.uid;
-                      const isOwnerCloudRow =
-                        m.email?.trim().toLowerCase() ===
-                          BOOTSTRAP_ADMIN_EMAIL.toLowerCase() ||
-                        (Boolean(m.nik) &&
-                          normalizeNik(m.nik) === normalizeNik(ownerConfig.nik));
-                      const isMsaFsaMember = isMsaOrFsaPosition(m.position);
-                      const hasStandardPos =
-                        m.position === 'MANAJER' ||
-                        m.position === 'ASMEN' ||
-                        m.position === 'MSA/FSA' ||
-                        m.position === 'STAF LAPANG';
-                      return (
-                        <div
-                          key={m.uid}
-                          className="p-3 rounded-xl bg-white border border-slate-200 text-xs space-y-2"
-                        >
-                          <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="font-bold text-slate-900">
-                                {m.name}{' '}
-                                <span className="font-mono text-slate-500">
-                                  ({m.nik})
-                                </span>
-                              </div>
-                              <div className="text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
-                                <span>{m.email} ·</span>
-                                {isOwnerCloudRow ? (
-                                  <span className="font-semibold text-[#0f5c63]">
-                                    {m.position}
-                                  </span>
-                                ) : (
-                                  <select
-                                    aria-label={`Ubah jabatan online ${m.name}`}
-                                    value={m.position || 'STAF LAPANG'}
-                                    onChange={(e) => {
-                                      const nextPos = e.target.value;
-                                      const forceFull =
-                                        isMsaOrFsaPosition(nextPos) ||
-                                        nextPos === 'MANAJER';
-                                      onUpdateCloudMember(m, {
-                                        position: nextPos,
-                                        ...(forceFull
-                                          ? {
-                                              accessMode: 'FULL',
-                                              assignedStaff: 'ALL',
-                                            }
-                                          : {}),
-                                      });
-                                    }}
-                                    className="text-[11px] font-bold px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-slate-800 outline-none focus:border-[#0f5c63]"
-                                  >
-                                    {!hasStandardPos && m.position && (
-                                      <option value={m.position}>
-                                        {m.position}
-                                      </option>
-                                    )}
-                                    <option value="MANAJER">MANAJER</option>
-                                    <option value="ASMEN">ASMEN</option>
-                                    <option value="MSA/FSA">MSA/FSA</option>
-                                    <option value="STAF LAPANG">
-                                      STAF LAPANG
-                                    </option>
-                                  </select>
-                                )}
-                              </div>
-                              <div className="mt-1">
-                                {cloudHasLoggedIn ? (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200 text-[11px] font-semibold">
-                                    <UserCheck className="w-3 h-3 shrink-0" />
-                                    <span>
-                                      NIK {m.nik} Sudah Login · {m.lastLogin} (
-                                      {m.device || 'Perangkat'})
-                                    </span>
-                                  </span>
-                                ) : (
-                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-semibold">
-                                    <span>
-                                      Terdaftar · Belum Login (
-                                      {m.lastLogin || 'Baru Disetujui'})
-                                    </span>
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                            {isOwnerCloudRow ? (
-                              <span className="px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-[#0f5c63] text-[11px] font-bold shrink-0">
-                                Pemilik Utama · Terkunci
-                              </span>
-                            ) : (
-                              <div className="flex flex-col items-end gap-1.5 shrink-0">
-                                <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onUpdateCloudMember(m, { active: !m.active })
-                                    }
-                                    className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
-                                      m.active
-                                        ? 'bg-teal-100 text-teal-800'
-                                        : 'bg-rose-100 text-rose-700'
-                                    }`}
-                                  >
-                                    {m.active ? 'Aktif' : 'Nonaktif'}
-                                  </button>
-                                  {!isConfirmingDelete && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteCloudUid(m.uid)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold transition-colors cursor-pointer"
-                                      title="Hapus staf terdaftar"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                      <span>Hapus</span>
-                                    </button>
-                                  )}
-                                </div>
-                                <label
-                                  className={`inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#0f5c63] select-none ${
-                                    isMsaFsaMember
-                                      ? 'opacity-80 cursor-not-allowed'
-                                      : 'cursor-pointer'
-                                  }`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={isMsaFsaMember || m.accessMode === 'FULL'}
-                                    disabled={isMsaFsaMember}
-                                    onChange={(e) => {
-                                      if (isMsaFsaMember) return;
-                                      const isFull = e.target.checked;
-                                      onUpdateCloudMember(m, {
-                                        accessMode: isFull ? 'FULL' : 'SELECTED',
-                                        assignedStaff: isFull ? 'ALL' : m.name,
-                                      });
-                                    }}
-                                    className="w-3.5 h-3.5 accent-[#0f5c63] rounded cursor-pointer disabled:cursor-not-allowed"
-                                  />
-                                  <span>Akses Semua Fitur</span>
-                                </label>
-                              </div>
-                            )}
-                          </div>
-
-                          {!isOwnerCloudRow && isConfirmingDelete && (
-                            <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-[11px] font-semibold text-rose-900">
-                                Hapus akses staf <strong>{m.name}</strong> (NIK:{' '}
-                                {m.nik})?
-                              </span>
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onDeleteCloudMember(m);
-                                    setConfirmDeleteCloudUid(null);
-                                  }}
-                                  className="px-2.5 py-1 rounded-md bg-rose-700 hover:bg-rose-800 text-white font-bold text-[11px] cursor-pointer"
-                                >
-                                  Ya, Hapus
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteCloudUid(null)}
-                                  className="px-2.5 py-1 rounded-md bg-white border border-slate-300 text-slate-700 font-bold text-[11px] cursor-pointer"
-                                >
-                                  Batal
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Pendaftaran Staf Resmi Cabang */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-extrabold text-slate-800">
-                      Pendaftaran Staf Baru (Data Resmi Cabang)
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
-                      Wajib isi NIK dan Nama Staf. Email dibiarkan kosong hingga
-                      staf login pertama kali menggunakan Kode Akses.
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <label
-                      className={`inline-flex items-center gap-1.5 text-xs font-semibold text-[#0f5c63] select-none ${
-                        isMsaOrFsaPosition(newPosition)
-                          ? 'opacity-80 cursor-not-allowed'
-                          : 'cursor-pointer'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={
-                          isMsaOrFsaPosition(newPosition) || newAccess === 'FULL'
-                        }
-                        disabled={isMsaOrFsaPosition(newPosition)}
-                        onChange={(e) => {
-                          if (isMsaOrFsaPosition(newPosition)) return;
-                          setNewAccess(e.target.checked ? 'FULL' : 'SELECTED');
-                        }}
-                        className="w-4 h-4 accent-[#0f5c63] rounded cursor-pointer disabled:cursor-not-allowed"
-                      />
-                      <span>Akses Semua Fitur</span>
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-800 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={newRemember}
-                        onChange={(e) => setNewRemember(e.target.checked)}
-                        className="w-4 h-4 accent-teal-800 rounded cursor-pointer"
-                      />
-                      <span>Simpan sesi otomatis</span>
-                    </label>
-                  </div>
-                </div>
-
-                {staffAddError && (
-                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
-                    <span>{staffAddError}</span>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={newNik}
-                    onChange={(e) => {
-                      setNewNik(e.target.value);
-                      if (staffAddError) setStaffAddError(null);
-                    }}
-                    placeholder="NIK Wajib Diisi (contoh: 00245/2026)..."
-                    className="text-xs px-3 py-2.5 rounded-xl border border-slate-300 bg-white outline-none focus:border-teal-700 font-mono"
-                  />
-                  <input
-                    type="text"
-                    value={newName}
-                    onChange={(e) => {
-                      setNewName(e.target.value);
-                      if (staffAddError) setStaffAddError(null);
-                    }}
-                    placeholder="Nama staf wajib diisi..."
-                    className="text-xs px-3 py-2.5 rounded-xl border border-slate-300 bg-white outline-none focus:border-teal-700"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <select
-                    value={newPosition}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setNewPosition(val);
-                      if (
-                        isMsaOrFsaPosition(val) ||
-                        val === 'MANAJER' ||
-                        val === 'ASMEN'
-                      ) {
-                        setNewAccess('FULL');
-                      } else if (val === 'STAF LAPANG') {
-                        setNewAccess('SELECTED');
-                      }
-                    }}
-                    className="text-xs px-3 py-2.5 rounded-xl border border-slate-300 outline-none bg-white focus:border-teal-700"
-                  >
-                    <option value="MANAJER">JABATAN: MANAJER</option>
-                    <option value="ASMEN">JABATAN: ASMEN</option>
-                    <option value="MSA/FSA">JABATAN: MSA/FSA</option>
-                    <option value="STAF LAPANG">JABATAN: STAF LAPANG</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!newNik.trim()) {
-                        setStaffAddError(
-                          'NIK wajib diisi untuk pendaftaran staf resmi cabang.'
-                        );
-                        return;
-                      }
-                      if (!newName.trim()) {
-                        setStaffAddError('Nama staf wajib diisi.');
-                        return;
-                      }
-                      setStaffAddError(null);
-                      const effectiveAccess: 'FULL' | 'SELECTED' =
-                        isMsaOrFsaPosition(newPosition) ? 'FULL' : newAccess;
-                      const added = onAddStaff({
-                        nik: newNik.trim(),
-                        name: newName.trim(),
-                        position: newPosition,
-                        accessMode: effectiveAccess,
-                        assignedStaff:
-                          effectiveAccess === 'FULL' ? 'ALL' : newName.trim(),
-                        savedSession: newRemember,
-                      });
-                      if (added) {
-                        setNewNik('');
-                        setNewName('');
-                        setNewPosition('STAF LAPANG');
-                        setNewAccess('SELECTED');
-                      }
-                    }}
-                    className="text-xs font-bold py-2.5 px-3 rounded-xl bg-teal-800 text-white hover:bg-teal-900 transition-colors cursor-pointer"
-                  >
-                    + Daftarkan Staf
-                  </button>
-                </div>
-
-                {newNikStatus.exists && (
-                  <div
-                    className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
-                      newNikStatus.loggedIn
-                        ? 'bg-rose-50 border-rose-200 text-rose-900'
-                        : 'bg-amber-50 border-amber-200 text-amber-900'
-                    }`}
-                  >
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <div className="space-y-0.5">
-                      <div className="font-bold">
-                        {newNikStatus.loggedIn
-                          ? `NIK ${newNikStatus.nik} (${newNikStatus.name}) sudah terdaftar dan SUDAH LOGIN`
-                          : `NIK ${newNikStatus.nik} (${newNikStatus.name}) sudah terdaftar`}
-                      </div>
-                      <div className="text-[11px] opacity-90">
-                        {newNikStatus.loggedIn
-                          ? `Login terakhir: ${newNikStatus.lastLogin} · ${newNikStatus.device}. Jika ada kesalahan pendaftaran, hapus entri sebelumnya dengan modul Hapus di bawah.`
-                          : 'Status saat ini: belum login. Jika ada kesalahan input, hapus entri lama dengan modul Hapus di bawah terlebih dahulu.'}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="text-xs font-extrabold text-slate-800">
-                  Daftar Staf Terdaftar ({staffList.length})
-                </div>
-                {staffList.some(
-                  (st) =>
-                    !st.isOwner &&
-                    normalizeNik(st.nik) !== normalizeNik(ownerConfig.nik)
-                ) &&
-                  !confirmResetStaff && (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmResetStaff(true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Reset Daftar Staf</span>
-                    </button>
-                  )}
-              </div>
-
-              {confirmResetStaff && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold text-rose-900">
-                    Kosongkan seluruh staf non-pemilik &amp; akun staf terdaftar
-                    (Pemilik tetap tersimpan)?
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onResetStaffList();
-                        setConfirmResetStaff(false);
-                      }}
-                      className="px-2.5 py-1 rounded-md bg-rose-700 hover:bg-rose-800 text-white font-bold text-[11px] cursor-pointer"
-                    >
-                      Ya, Kosongkan
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmResetStaff(false)}
-                      className="px-2.5 py-1 rounded-md bg-white border border-slate-300 text-slate-700 font-bold text-[11px] cursor-pointer"
-                    >
-                      Batal
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div className="space-y-2.5 max-h-80 overflow-y-auto">
-                {staffList.map((st, idx) => {
+          {isManagerView &&
+            section === 'staff' &&
+            (() => {
+              const normalizedSearch = staffSearchQuery.trim().toLowerCase();
+              const filteredStaffEntries = staffList
+                .map((st, idx) => ({ st, idx }))
+                .filter(({ st }) => {
+                  if (!normalizedSearch) return true;
                   const matchedCloud = st.nik
                     ? cloudMembers.find(
                         (m) => normalizeNik(m.nik) === normalizeNik(st.nik)
@@ -1906,256 +1045,484 @@ export function SettingsModal({
                         (acc) => normalizeNik(acc.nik) === normalizeNik(st.nik)
                       )
                     : undefined;
-                  const staffEmail = matchedReg?.email || st.email || matchedCloud?.email;
-                  const cloudLoggedIn = matchedCloud
-                    ? isRealLoginTimestamp(matchedCloud.lastLogin)
-                    : false;
-                  const localLoggedIn = isRealLoginTimestamp(st.lastLogin);
-                  const isLoggedIn = cloudLoggedIn || localLoggedIn;
-                  const displayLogin = cloudLoggedIn
-                    ? matchedCloud!.lastLogin
-                    : st.lastLogin || '-';
-                  const displayDevice = cloudLoggedIn
-                    ? matchedCloud!.device || st.device || '-'
-                    : st.device || '-';
-                  const isConfirmingLocalDelete = confirmDeleteLocalIdx === idx;
-                  const isOwnerRow =
-                    Boolean(st.isOwner) ||
-                    (Boolean(st.nik) &&
-                      normalizeNik(st.nik) === normalizeNik(ownerConfig.nik)) ||
-                    (staffEmail || '').trim().toLowerCase() ===
-                      BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
-                  const isMsaFsaStaff = isMsaOrFsaPosition(st.position);
-                  const hasStandardPosOption =
-                    st.position === 'MANAJER' ||
-                    st.position === 'ASMEN' ||
-                    st.position === 'MSA/FSA' ||
-                    st.position === 'STAF LAPANG';
-
+                  const emailText =
+                    matchedReg?.email || st.email || matchedCloud?.email || '';
                   return (
-                    <div
-                      key={`${st.nik}_${st.name}_${idx}`}
-                      className={`p-3.5 rounded-xl border space-y-2.5 text-xs ${
-                        isOwnerRow
-                          ? 'border-teal-300 bg-teal-50/30'
-                          : 'border-slate-200 bg-white'
+                    st.name.toLowerCase().includes(normalizedSearch) ||
+                    (st.nik || '').toLowerCase().includes(normalizedSearch) ||
+                    (st.position || '').toLowerCase().includes(normalizedSearch) ||
+                    emailText.toLowerCase().includes(normalizedSearch)
+                  );
+                });
+
+              const filteredCloudMembers = cloudMembers.filter((m) => {
+                if (!normalizedSearch) return true;
+                return (
+                  m.name.toLowerCase().includes(normalizedSearch) ||
+                  (m.nik || '').toLowerCase().includes(normalizedSearch) ||
+                  (m.email || '').toLowerCase().includes(normalizedSearch) ||
+                  (m.position || '').toLowerCase().includes(normalizedSearch)
+                );
+              });
+
+              return (
+                <div className="space-y-4">
+                  {/* Header Ringkas 2 Kolom: Profil Pemilik & Kode Akses Cabang */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    {/* Kolom Kiri: Pemilik Aplikasi & Manajer Cabang */}
+                    <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-3">
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <div className="w-9 h-9 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
+                            <ShieldCheck className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-teal-800">
+                              Pemilik &amp; Manajer Cabang
+                            </div>
+                            <div className="text-sm font-extrabold text-slate-900 mt-0.5 truncate">
+                              {ownerConfig.name}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-600 mt-0.5">
+                              <span className="font-mono font-semibold text-slate-700">
+                                NIK {ownerConfig.nik}
+                              </span>
+                              {(ownerConfig.email ||
+                                (hasPrimaryOwnerAuthority
+                                  ? cloudUserEmail
+                                  : '')) && (
+                                <span className="inline-flex items-center gap-1 text-slate-600 truncate">
+                                  <Mail className="w-3 h-3 text-teal-800 shrink-0" />
+                                  <span className="truncate">
+                                    {ownerConfig.email ||
+                                      (hasPrimaryOwnerAuthority
+                                        ? cloudUserEmail
+                                        : BOOTSTRAP_ADMIN_EMAIL)}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {hasPrimaryOwnerAuthority ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDraftOwnerNik(ownerConfig.nik);
+                              setDraftOwnerName(ownerConfig.name);
+                              setDraftOwnerEmail(
+                                ownerConfig.email || cloudUserEmail || ''
+                              );
+                              setTransferPickNik('');
+                              setEditingOwner((prev) => !prev);
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg bg-teal-800 hover:bg-teal-900 text-white text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+                          >
+                            {editingOwner ? 'Tutup Form' : 'Ganti / Pindah Pemilik'}
+                          </button>
+                        ) : (
+                          <span className="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-bold shrink-0">
+                            Pemilik Utama Terkunci
+                          </span>
+                        )}
+                      </div>
+
+                      {!hasPrimaryOwnerAuthority && (
+                        <div className="text-[11px] text-slate-500 pt-2 border-t border-slate-100">
+                          Hak kepemilikan utama terkunci untuk akun Manajer (
+                          {BOOTSTRAP_ADMIN_EMAIL}).
+                        </div>
+                      )}
+
+                      {hasPrimaryOwnerAuthority && editingOwner && (
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                              Pindahkan ke Staf Terdaftar (Opsional)
+                            </label>
+                            <select
+                              value={transferPickNik}
+                              onChange={(e) => {
+                                const pickedNik = e.target.value;
+                                setTransferPickNik(pickedNik);
+                                const found = staffList.find(
+                                  (st) =>
+                                    normalizeNik(st.nik) ===
+                                    normalizeNik(pickedNik)
+                                );
+                                if (found) {
+                                  setDraftOwnerNik(found.nik);
+                                  setDraftOwnerName(found.name);
+                                  if (found.email) {
+                                    setDraftOwnerEmail(found.email);
+                                  }
+                                }
+                              }}
+                              className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                            >
+                              <option value="">
+                                -- Pilih staf atau isi manual di bawah --
+                              </option>
+                              {staffList
+                                .filter(
+                                  (st) =>
+                                    Boolean(st.nik) &&
+                                    normalizeNik(st.nik) !==
+                                      normalizeNik(ownerConfig.nik)
+                                )
+                                .map((st, idx) => (
+                                  <option key={`${st.nik}_${idx}`} value={st.nik}>
+                                    {st.name} (NIK: {st.nik} · {st.position})
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                                NIK Pemilik
+                              </label>
+                              <input
+                                type="text"
+                                value={draftOwnerNik}
+                                onChange={(e) => setDraftOwnerNik(e.target.value)}
+                                placeholder="002446/2016"
+                                className="w-full text-xs font-mono px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                                Nama Lengkap
+                              </label>
+                              <input
+                                type="text"
+                                value={draftOwnerName}
+                                onChange={(e) =>
+                                  setDraftOwnerName(e.target.value)
+                                }
+                                placeholder="Nama pemilik"
+                                className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                                Email Login
+                              </label>
+                              <input
+                                type="email"
+                                value={draftOwnerEmail}
+                                onChange={(e) =>
+                                  setDraftOwnerEmail(e.target.value)
+                                }
+                                placeholder="email@gmail.com"
+                                className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingOwner(false);
+                                setTransferPickNik('');
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const ok = onUpdateOwner({
+                                  nik: draftOwnerNik,
+                                  name: draftOwnerName,
+                                  email: draftOwnerEmail,
+                                });
+                                if (ok) {
+                                  setEditingOwner(false);
+                                  setTransferPickNik('');
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-teal-800 hover:bg-teal-900 text-white font-bold cursor-pointer"
+                            >
+                              Simpan / Pindahkan Pemilik
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Kolom Kanan: Pengaturan Kode Akses Masuk Aplikasi */}
+                    <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-2.5">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5">
+                          <div className="w-9 h-9 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
+                            <KeyRound className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-teal-800">
+                              Kode Akses Cabang
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">
+                              Dipakai staf resmi cabang saat masuk aplikasi.
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 font-mono text-xs font-extrabold text-teal-800 tracking-wider">
+                            {branchAccessCode}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(
+                                  branchAccessCode
+                                );
+                                setCopiedAccessCode(true);
+                                setTimeout(
+                                  () => setCopiedAccessCode(false),
+                                  2000
+                                );
+                              } catch {
+                                // ignore clipboard error
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer transition-colors"
+                            title="Salin Kode Akses"
+                          >
+                            {copiedAccessCode ? (
+                              <>
+                                <Check className="w-3 h-3 text-teal-800" />
+                                <span className="text-teal-800">Tersalin</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Salin</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      {accessCodeError && (
+                        <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] flex items-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                          <span>{accessCodeError}</span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={draftAccessCode}
+                          onChange={(e) => {
+                            setDraftAccessCode(e.target.value.toUpperCase());
+                            if (accessCodeError) setAccessCodeError(null);
+                          }}
+                          placeholder="Contoh: BATULICIN2026"
+                          maxLength={32}
+                          className="flex-1 min-w-0 text-xs font-mono font-bold tracking-wider uppercase px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-teal-800"
+                        />
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={savingAccessCode}
+                            onClick={async () => {
+                              const clean = draftAccessCode
+                                .trim()
+                                .replace(/\s+/g, '')
+                                .toUpperCase();
+                              if (clean.length < 3) {
+                                setAccessCodeError(
+                                  'Kode Akses minimal 3 karakter huruf atau angka.'
+                                );
+                                return;
+                              }
+                              setSavingAccessCode(true);
+                              try {
+                                const ok = await onUpdateAccessCode(
+                                  clean,
+                                  false
+                                );
+                                if (ok) {
+                                  setDraftAccessCode(clean);
+                                }
+                              } finally {
+                                setSavingAccessCode(false);
+                              }
+                            }}
+                            className="px-3 py-2 rounded-lg bg-teal-800 hover:bg-teal-900 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            {savingAccessCode ? 'Menyimpan...' : 'Simpan Kode'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingAccessCode}
+                            onClick={async () => {
+                              const randomSuffix = Math.floor(
+                                1000 + Math.random() * 9000
+                              );
+                              const resetCode = `KMD${randomSuffix}`;
+                              setSavingAccessCode(true);
+                              try {
+                                const ok = await onUpdateAccessCode(
+                                  resetCode,
+                                  true
+                                );
+                                if (ok) {
+                                  setDraftAccessCode(resetCode);
+                                  setAccessCodeError(null);
+                                }
+                              } finally {
+                                setSavingAccessCode(false);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                            title="Buat Kode Akses baru secara otomatis"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>Reset Kode</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Navigasi Sub-Tab Bersih (3 Tab) */}
+                  <div
+                    role="tablist"
+                    aria-label="Navigasi Pengelolaan Staf"
+                    className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={staffSubTab === 'list'}
+                      onClick={() => setStaffSubTab('list')}
+                      className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+                        staffSubTab === 'list'
+                          ? 'bg-white text-teal-800 shadow-xs border border-slate-200'
+                          : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <div className="font-extrabold text-slate-900 text-sm flex flex-wrap items-center gap-1.5">
-                            <span>{st.name}</span>
-                            <span className="text-xs font-mono font-medium text-slate-500">
-                              · NIK: {st.nik || '-'}
-                            </span>
-                            {isOwnerRow && (
-                              <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-[#0f5c63] text-white">
-                                Pemilik · Manajer
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-1.5">
-                            <span>Jabatan:</span>
-                            {isOwnerRow ? (
-                              <strong>MANAGER CABANG</strong>
-                            ) : (
-                              <select
-                                aria-label={`Edit jabatan ${st.name}`}
-                                value={st.position || 'STAF LAPANG'}
-                                onChange={(e) => {
-                                  if (onUpdateStaffPosition) {
-                                    onUpdateStaffPosition(idx, e.target.value);
-                                  }
-                                }}
-                                className="text-xs font-bold px-2 py-0.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-900 outline-none focus:border-[#0f5c63]"
-                              >
-                                {!hasStandardPosOption && st.position && (
-                                  <option value={st.position}>
-                                    {st.position}
-                                  </option>
-                                )}
-                                <option value="MANAJER">MANAJER</option>
-                                <option value="ASMEN">ASMEN</option>
-                                <option value="MSA/FSA">MSA/FSA</option>
-                                <option value="STAF LAPANG">STAF LAPANG</option>
-                              </select>
-                            )}
-                            <span>·</span>
-                            <span
-                              className={
-                                isOwnerRow ||
-                                isMsaFsaStaff ||
-                                st.accessMode === 'FULL'
-                                  ? 'text-teal-700 font-semibold'
-                                  : 'text-slate-500 font-medium'
-                              }
-                            >
-                              {isOwnerRow ||
-                              isMsaFsaStaff ||
-                              st.accessMode === 'FULL'
-                                ? 'Akses Semua Fitur'
-                                : 'Akses Standar'}
-                            </span>
-                          </div>
-                          {staffEmail ? (
-                            <div className="text-[11px] text-slate-600 mt-0.5 inline-flex items-center gap-1">
-                              <Mail className="w-3 h-3 text-[#0f5c63]" />
-                              <span>{staffEmail}</span>
-                            </div>
-                          ) : (
-                            !isOwnerRow && (
-                              <div className="text-[11px] text-amber-700 mt-0.5 inline-flex items-center gap-1">
-                                <Mail className="w-3 h-3 text-amber-600" />
-                                <span>
-                                  Email: Belum diisi (menunggu staf login)
-                                </span>
-                              </div>
-                            )
-                          )}
-                          <div className="mt-1.5">
-                            {isLoggedIn ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-200 text-[11px] font-semibold">
-                                <UserCheck className="w-3 h-3 shrink-0" />
-                                <span>
-                                  NIK {st.nik || '-'} Sudah Login · {displayLogin}
-                                </span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-semibold">
-                                <span>Terdaftar · Belum Login</span>
-                              </span>
-                            )}
-                          </div>
-                        </div>
+                      <Users className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Daftar Staf</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono tabular-nums ${
+                          staffSubTab === 'list'
+                            ? 'bg-teal-50 text-teal-800 border border-teal-200'
+                            : 'bg-slate-200/80 text-slate-700'
+                        }`}
+                      >
+                        {staffList.length}
+                      </span>
+                    </button>
 
-                        <div className="flex flex-col items-end gap-2 shrink-0">
-                          {(!isOwnerRow || hasPrimaryOwnerAuthority) && (
-                            <button
-                              type="button"
-                              onClick={() => onLoginAsStaff(idx)}
-                              className="px-3 py-1.5 rounded-lg bg-teal-800 hover:bg-teal-900 text-white font-bold text-xs transition-colors cursor-pointer"
-                            >
-                              Pratinjau Lokal
-                            </button>
-                          )}
-                          <label
-                            className={`inline-flex items-center gap-1.5 text-xs font-semibold text-[#0f5c63] select-none ${
-                              isOwnerRow || isMsaFsaStaff
-                                ? 'opacity-80 cursor-not-allowed'
-                                : 'cursor-pointer'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={
-                                isOwnerRow ||
-                                isMsaFsaStaff ||
-                                st.accessMode === 'FULL'
-                              }
-                              disabled={isOwnerRow || isMsaFsaStaff}
-                              onChange={(e) => {
-                                if (isOwnerRow || isMsaFsaStaff) return;
-                                const isFull = e.target.checked;
-                                onUpdateStaffAccess(
-                                  idx,
-                                  isFull ? 'FULL' : 'SELECTED',
-                                  isFull ? 'ALL' : st.name
-                                );
-                              }}
-                              className="w-4 h-4 accent-[#0f5c63] rounded cursor-pointer disabled:cursor-not-allowed"
-                            />
-                            <span>Akses Semua Fitur</span>
-                          </label>
-                        </div>
-                      </div>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={staffSubTab === 'add'}
+                      onClick={() => setStaffSubTab('add')}
+                      className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+                        staffSubTab === 'add'
+                          ? 'bg-white text-teal-800 shadow-xs border border-slate-200'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Tambah Staf Baru</span>
+                    </button>
 
-                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                        <span>
-                          Login terakhir:{' '}
-                          <strong className="text-slate-700">
-                            {displayLogin}
-                          </strong>{' '}
-                          · Device:{' '}
-                          <strong className="text-slate-700">
-                            {displayDevice}
-                          </strong>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={staffSubTab === 'system'}
+                      onClick={() => setStaffSubTab('system')}
+                      className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+                        staffSubTab === 'system'
+                          ? 'bg-white text-teal-800 shadow-xs border border-slate-200'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Permintaan &amp; Sistem</span>
+                      {pendingCloudRequests.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-mono font-extrabold tabular-nums">
+                          {pendingCloudRequests.length}
                         </span>
-                        {(!isOwnerRow || hasPrimaryOwnerAuthority) && (
-                          <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={st.savedSession !== false}
-                              onChange={(e) =>
-                                onToggleStaffSession(idx, e.target.checked)
-                              }
-                              className="w-3.5 h-3.5 accent-teal-800 rounded cursor-pointer"
-                            />
-                            <span>Simpan sesi</span>
-                          </label>
-                        )}
-                      </div>
+                      )}
+                    </button>
+                  </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {(!isOwnerRow || hasPrimaryOwnerAuthority) && (
+                  {/* TAB 1: DAFTAR STAF */}
+                  {staffSubTab === 'list' && (
+                    <div className="space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="relative flex-1">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={staffSearchQuery}
+                            onChange={(e) => setStaffSearchQuery(e.target.value)}
+                            placeholder="Cari nama, NIK, email, atau jabatan staf..."
+                            className="w-full text-xs pl-8 pr-8 py-2 rounded-lg border border-slate-200 bg-white outline-none focus:border-teal-800"
+                          />
+                          {staffSearchQuery && (
                             <button
                               type="button"
-                              onClick={() => onResetStaffDevice(idx)}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 font-bold hover:bg-slate-200 transition-colors cursor-pointer"
+                              onClick={() => setStaffSearchQuery('')}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                              aria-label="Hapus pencarian"
                             >
-                              Reset Device
-                            </button>
-                          )}
-                          {!isOwnerRow && (
-                            <button
-                              type="button"
-                              onClick={() => onResetStaffEmail(idx)}
-                              className="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-bold hover:bg-amber-100 transition-colors cursor-pointer"
-                            >
-                              Reset Email
+                              <X className="w-3.5 h-3.5" />
                             </button>
                           )}
                         </div>
-                        {isOwnerRow ? (
-                          <span className="text-[11px] font-semibold text-[#0f5c63]">
-                            {hasPrimaryOwnerAuthority
-                              ? 'Pemilik Aktif (Ganti/Pindah di atas)'
-                              : 'Pemilik Utama Terkunci'}
-                          </span>
-                        ) : (
-                          !isConfirmingLocalDelete && (
+
+                        {staffList.some(
+                          (st) =>
+                            !st.isOwner &&
+                            normalizeNik(st.nik) !==
+                              normalizeNik(ownerConfig.nik)
+                        ) &&
+                          !confirmResetStaff && (
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteLocalIdx(idx)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 font-bold hover:bg-rose-100 transition-colors cursor-pointer"
+                              onClick={() => setConfirmResetStaff(true)}
+                              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-rose-700 text-xs font-bold transition-colors cursor-pointer shrink-0"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                              <span>Hapus</span>
+                              <span>Reset Daftar Staf</span>
                             </button>
-                          )
-                        )}
+                          )}
                       </div>
 
-                      {isConfirmingLocalDelete && (
-                        <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-rose-900">
-                            Hapus staf <strong>{st.name}</strong> (NIK:{' '}
-                            {st.nik || '-'}) dari daftar?
+                      {confirmResetStaff && (
+                        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-rose-900">
+                            Kosongkan seluruh staf non-pemilik &amp; akun staf
+                            terdaftar (Pemilik tetap tersimpan)?
                           </span>
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => {
-                                onDeleteStaff(idx);
-                                setConfirmDeleteLocalIdx(null);
+                                onResetStaffList();
+                                setConfirmResetStaff(false);
                               }}
                               className="px-2.5 py-1 rounded-md bg-rose-700 hover:bg-rose-800 text-white font-bold text-[11px] cursor-pointer"
                             >
-                              Ya, Hapus
+                              Ya, Kosongkan
                             </button>
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteLocalIdx(null)}
+                              onClick={() => setConfirmResetStaff(false)}
                               className="px-2.5 py-1 rounded-md bg-white border border-slate-300 text-slate-700 font-bold text-[11px] cursor-pointer"
                             >
                               Batal
@@ -2163,38 +1530,1117 @@ export function SettingsModal({
                           </div>
                         </div>
                       )}
+
+                      {filteredStaffEntries.length === 0 ? (
+                        <div className="p-6 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+                          {staffList.length === 0
+                            ? 'Belum ada staf terdaftar. Tambahkan melalui tab Tambah Staf Baru.'
+                            : 'Tidak ada staf yang cocok dengan pencarian Anda.'}
+                        </div>
+                      ) : (
+                        <div className="space-y-2 max-h-[360px] overflow-y-auto pr-0.5">
+                          {filteredStaffEntries.map(({ st, idx }) => {
+                            const matchedCloud = st.nik
+                              ? cloudMembers.find(
+                                  (m) =>
+                                    normalizeNik(m.nik) === normalizeNik(st.nik)
+                                )
+                              : undefined;
+                            const matchedReg = st.nik
+                              ? registeredAccounts.find(
+                                  (acc) =>
+                                    normalizeNik(acc.nik) ===
+                                    normalizeNik(st.nik)
+                                )
+                              : undefined;
+                            const staffEmail =
+                              matchedReg?.email ||
+                              st.email ||
+                              matchedCloud?.email;
+                            const cloudLoggedIn = matchedCloud
+                              ? isRealLoginTimestamp(matchedCloud.lastLogin)
+                              : false;
+                            const localLoggedIn = isRealLoginTimestamp(
+                              st.lastLogin
+                            );
+                            const isLoggedIn = cloudLoggedIn || localLoggedIn;
+                            const displayLogin = cloudLoggedIn
+                              ? matchedCloud!.lastLogin
+                              : st.lastLogin || '-';
+                            const displayDevice = cloudLoggedIn
+                              ? matchedCloud!.device || st.device || '-'
+                              : st.device || '-';
+                            const isConfirmingLocalDelete =
+                              confirmDeleteLocalIdx === idx;
+                            const isOwnerRow =
+                              Boolean(st.isOwner) ||
+                              (Boolean(st.nik) &&
+                                normalizeNik(st.nik) ===
+                                  normalizeNik(ownerConfig.nik)) ||
+                              (staffEmail || '').trim().toLowerCase() ===
+                                BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+                            const isMsaFsaStaff =
+                              isMsaOrFsaPosition(st.position) ||
+                              isAsmenPosition(st.position);
+                            const isTamuStaff = isTamuPosition(st.position);
+                            const isAutoFullStaff = isMsaFsaStaff || isTamuStaff;
+                            const hasStandardPosOption =
+                              st.position === 'MANAJER' ||
+                              st.position === 'ASMEN' ||
+                              st.position === 'MSA/FSA' ||
+                              st.position === 'STAF LAPANG' ||
+                              st.position === 'TAMU';
+
+                            return (
+                              <div
+                                key={`${st.nik}_${st.name}_${idx}`}
+                                className={`p-3 rounded-xl border bg-white space-y-2 text-xs ${
+                                  isOwnerRow
+                                    ? 'border-teal-300'
+                                    : 'border-slate-200'
+                                }`}
+                              >
+                                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                                  <div className="min-w-0 space-y-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-extrabold text-slate-900 text-sm">
+                                        {st.name}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[11px] font-medium">
+                                        NIK {st.nik || '-'}
+                                      </span>
+                                      {isOwnerRow && (
+                                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-teal-800 text-white">
+                                          Pemilik · Manajer
+                                        </span>
+                                      )}
+                                      {isLoggedIn ? (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
+                                          <UserCheck className="w-3 h-3 shrink-0" />
+                                          <span>Sudah Login · {displayLogin}</span>
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold">
+                                          Terdaftar · Belum Login
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-600">
+                                      <div className="inline-flex items-center gap-1">
+                                        <span className="text-slate-500">
+                                          Jabatan:
+                                        </span>
+                                        {isOwnerRow ? (
+                                          <strong className="text-teal-800">
+                                            MANAGER CABANG
+                                          </strong>
+                                        ) : (
+                                          <select
+                                            aria-label={`Edit jabatan ${st.name}`}
+                                            value={st.position || 'STAF LAPANG'}
+                                            onChange={(e) => {
+                                              if (onUpdateStaffPosition) {
+                                                onUpdateStaffPosition(
+                                                  idx,
+                                                  e.target.value
+                                                );
+                                              }
+                                            }}
+                                            className="text-[11px] font-bold px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-slate-900 outline-none focus:border-teal-800"
+                                          >
+                                            {!hasStandardPosOption &&
+                                              st.position && (
+                                                <option value={st.position}>
+                                                  {st.position}
+                                                </option>
+                                              )}
+                                            <option value="MANAJER">
+                                              MANAJER
+                                            </option>
+                                            <option value="ASMEN">ASMEN</option>
+                                            <option value="MSA/FSA">
+                                              MSA/FSA
+                                            </option>
+                                            <option value="STAF LAPANG">
+                                              STAF LAPANG
+                                            </option>
+                                            <option value="TAMU">TAMU</option>
+                                          </select>
+                                        )}
+                                      </div>
+
+                                      <span className="text-slate-300">|</span>
+
+                                      <span
+                                        className={
+                                          isOwnerRow ||
+                                          isAutoFullStaff ||
+                                          st.accessMode === 'FULL'
+                                            ? 'text-teal-800 font-semibold'
+                                            : 'text-slate-500 font-medium'
+                                        }
+                                      >
+                                        {isTamuStaff
+                                          ? 'Tamu · Baca Saja'
+                                          : isOwnerRow ||
+                                            isMsaFsaStaff ||
+                                            st.accessMode === 'FULL'
+                                          ? 'Akses Semua Fitur'
+                                          : 'Akses Standar'}
+                                      </span>
+
+                                      <span className="text-slate-300">|</span>
+
+                                      {staffEmail ? (
+                                        <span className="inline-flex items-center gap-1 text-slate-600">
+                                          <Mail className="w-3 h-3 text-teal-800 shrink-0" />
+                                          <span>{staffEmail}</span>
+                                        </span>
+                                      ) : (
+                                        !isOwnerRow && (
+                                          <span className="inline-flex items-center gap-1 text-slate-500 italic">
+                                            <Mail className="w-3 h-3 text-slate-400 shrink-0" />
+                                            <span>
+                                              Email menunggu login pertama
+                                            </span>
+                                          </span>
+                                        )
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-start gap-2 shrink-0">
+                                    {(!isOwnerRow || hasPrimaryOwnerAuthority) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onLoginAsStaff(idx)}
+                                        className="px-2.5 py-1.5 rounded-lg bg-teal-800 hover:bg-teal-900 text-white font-bold text-[11px] transition-colors cursor-pointer"
+                                      >
+                                        Pratinjau Lokal
+                                      </button>
+                                    )}
+                                    <label
+                                      className={`inline-flex items-center gap-1.5 text-[11px] font-semibold text-teal-800 select-none ${
+                                        isOwnerRow || isAutoFullStaff
+                                          ? 'opacity-75 cursor-not-allowed'
+                                          : 'cursor-pointer'
+                                      }`}
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={
+                                          isOwnerRow ||
+                                          isAutoFullStaff ||
+                                          st.accessMode === 'FULL'
+                                        }
+                                        disabled={isOwnerRow || isAutoFullStaff}
+                                        onChange={(e) => {
+                                          if (isOwnerRow || isAutoFullStaff)
+                                            return;
+                                          const isFull = e.target.checked;
+                                          onUpdateStaffAccess(
+                                            idx,
+                                            isFull ? 'FULL' : 'SELECTED',
+                                            isFull ? 'ALL' : st.name
+                                          );
+                                        }}
+                                        className="w-3.5 h-3.5 accent-teal-800 rounded cursor-pointer disabled:cursor-not-allowed"
+                                      />
+                                      <span>Akses Semua Fitur</span>
+                                    </label>
+                                  </div>
+                                </div>
+
+                                <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                  <div className="text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                    <span>
+                                      Login terakhir:{' '}
+                                      <strong className="text-slate-700">
+                                        {displayLogin}
+                                      </strong>
+                                    </span>
+                                    <span className="text-slate-300">·</span>
+                                    <span>
+                                      Device:{' '}
+                                      <strong className="text-slate-700">
+                                        {displayDevice}
+                                      </strong>
+                                    </span>
+                                    {(!isOwnerRow ||
+                                      hasPrimaryOwnerAuthority) && (
+                                      <>
+                                        <span className="text-slate-300">
+                                          ·
+                                        </span>
+                                        <label className="inline-flex items-center gap-1 text-slate-700 cursor-pointer">
+                                          <input
+                                            type="checkbox"
+                                            checked={st.savedSession !== false}
+                                            onChange={(e) =>
+                                              onToggleStaffSession(
+                                                idx,
+                                                e.target.checked
+                                              )
+                                            }
+                                            className="w-3.5 h-3.5 accent-teal-800 rounded cursor-pointer"
+                                          />
+                                          <span>Simpan sesi</span>
+                                        </label>
+                                      </>
+                                    )}
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {(!isOwnerRow ||
+                                      hasPrimaryOwnerAuthority) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onResetStaffDevice(idx)}
+                                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition-colors cursor-pointer"
+                                      >
+                                        Reset Device
+                                      </button>
+                                    )}
+                                    {!isOwnerRow && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onResetStaffEmail(idx)}
+                                        className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-[11px] transition-colors cursor-pointer"
+                                      >
+                                        Reset Email
+                                      </button>
+                                    )}
+                                    {isOwnerRow ? (
+                                      <span className="text-[11px] font-semibold text-teal-800 pl-1">
+                                        {hasPrimaryOwnerAuthority
+                                          ? 'Pemilik Aktif'
+                                          : 'Pemilik Terkunci'}
+                                      </span>
+                                    ) : (
+                                      !isConfirmingLocalDelete && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setConfirmDeleteLocalIdx(idx)
+                                          }
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] transition-colors cursor-pointer"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                          <span>Hapus</span>
+                                        </button>
+                                      )
+                                    )}
+                                  </div>
+                                </div>
+
+                                {isConfirmingLocalDelete && (
+                                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-[11px] font-semibold text-rose-900">
+                                      Hapus staf <strong>{st.name}</strong> (NIK:{' '}
+                                      {st.nik || '-'}) dari daftar?
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onDeleteStaff(idx);
+                                          setConfirmDeleteLocalIdx(null);
+                                        }}
+                                        className="px-2.5 py-1 rounded-md bg-rose-700 hover:bg-rose-800 text-white font-bold text-[11px] cursor-pointer"
+                                      >
+                                        Ya, Hapus
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setConfirmDeleteLocalIdx(null)
+                                        }
+                                        className="px-2.5 py-1 rounded-md bg-white border border-slate-300 text-slate-700 font-bold text-[11px] cursor-pointer"
+                                      >
+                                        Batal
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Bagian Sekunder Ringkas: Staf Terhubung Online */}
+                      {hasCloudManagerAccess && cloudMembers.length > 0 && (
+                        <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowCloudMembers((prev) => !prev)
+                            }
+                            className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 bg-slate-50/70 hover:bg-slate-100/80 text-left transition-colors cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-extrabold text-slate-800">
+                                Staf Terhubung Online
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-mono font-bold">
+                                {filteredCloudMembers.length}
+                              </span>
+                            </div>
+                            <ChevronDown
+                              className={`w-4 h-4 text-slate-500 transition-transform ${
+                                showCloudMembers ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {showCloudMembers && (
+                            <div className="p-3 space-y-2 max-h-60 overflow-y-auto border-t border-slate-200">
+                              {filteredCloudMembers.map((m) => {
+                                const cloudHasLoggedIn = isRealLoginTimestamp(
+                                  m.lastLogin
+                                );
+                                const isConfirmingDelete =
+                                  confirmDeleteCloudUid === m.uid;
+                                const isOwnerCloudRow =
+                                  m.email?.trim().toLowerCase() ===
+                                    BOOTSTRAP_ADMIN_EMAIL.toLowerCase() ||
+                                  (Boolean(m.nik) &&
+                                    normalizeNik(m.nik) ===
+                                      normalizeNik(ownerConfig.nik));
+                                const isMsaFsaMember =
+                                  isMsaOrFsaPosition(m.position) ||
+                                  isAsmenPosition(m.position);
+                                const isAutoFullMember =
+                                  isMsaFsaMember || isTamuPosition(m.position);
+                                const hasStandardPos =
+                                  m.position === 'MANAJER' ||
+                                  m.position === 'ASMEN' ||
+                                  m.position === 'MSA/FSA' ||
+                                  m.position === 'STAF LAPANG' ||
+                                  m.position === 'TAMU';
+
+                                return (
+                                  <div
+                                    key={m.uid}
+                                    className="p-2.5 rounded-lg border border-slate-200 bg-white text-xs space-y-2"
+                                  >
+                                    <div className="flex flex-wrap items-start justify-between gap-2">
+                                      <div className="min-w-0 space-y-0.5">
+                                        <div className="font-bold text-slate-900">
+                                          {m.name}{' '}
+                                          <span className="font-mono text-slate-500">
+                                            ({m.nik})
+                                          </span>
+                                        </div>
+                                        <div className="text-slate-500 flex flex-wrap items-center gap-1.5">
+                                          <span>{m.email} ·</span>
+                                          {isOwnerCloudRow ? (
+                                            <span className="font-semibold text-teal-800">
+                                              {m.position}
+                                            </span>
+                                          ) : (
+                                            <select
+                                              aria-label={`Ubah jabatan online ${m.name}`}
+                                              value={m.position || 'STAF LAPANG'}
+                                              onChange={(e) => {
+                                                const nextPos = e.target.value;
+                                                const forceFull =
+                                                  isMsaOrFsaPosition(nextPos) ||
+                                                  isAsmenPosition(nextPos) ||
+                                                  isTamuPosition(nextPos) ||
+                                                  nextPos === 'MANAJER';
+                                                onUpdateCloudMember(m, {
+                                                  position: nextPos,
+                                                  ...(forceFull
+                                                    ? {
+                                                        accessMode: 'FULL',
+                                                        assignedStaff: 'ALL',
+                                                      }
+                                                    : {
+                                                        accessMode: 'SELECTED',
+                                                        assignedStaff: m.name,
+                                                      }),
+                                                });
+                                              }}
+                                              className="text-[11px] font-bold px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-slate-800 outline-none focus:border-teal-800"
+                                            >
+                                              {!hasStandardPos && m.position && (
+                                                <option value={m.position}>
+                                                  {m.position}
+                                                </option>
+                                              )}
+                                              <option value="MANAJER">
+                                                MANAJER
+                                              </option>
+                                              <option value="ASMEN">
+                                                ASMEN
+                                              </option>
+                                              <option value="MSA/FSA">
+                                                MSA/FSA
+                                              </option>
+                                              <option value="STAF LAPANG">
+                                                STAF LAPANG
+                                              </option>
+                                              <option value="TAMU">TAMU</option>
+                                            </select>
+                                          )}
+                                        </div>
+                                        <div className="pt-0.5">
+                                          {cloudHasLoggedIn ? (
+                                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-semibold">
+                                              <UserCheck className="w-3 h-3 shrink-0" />
+                                              <span>
+                                                Sudah Login · {m.lastLogin} (
+                                                {m.device || 'Perangkat'})
+                                              </span>
+                                            </span>
+                                          ) : (
+                                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold">
+                                              Terdaftar · Belum Login (
+                                              {m.lastLogin || 'Baru Disetujui'})
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+
+                                      {isOwnerCloudRow ? (
+                                        <span className="px-2 py-1 rounded-md bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-bold shrink-0">
+                                          Pemilik Utama · Terkunci
+                                        </span>
+                                      ) : (
+                                        <div className="flex flex-col items-end gap-1.5 shrink-0">
+                                          <div className="flex items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                onUpdateCloudMember(m, {
+                                                  active: !m.active,
+                                                })
+                                              }
+                                              className={`px-2 py-1 rounded-md font-bold text-[11px] cursor-pointer ${
+                                                m.active
+                                                  ? 'bg-teal-50 text-teal-800 border border-teal-200'
+                                                  : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                              }`}
+                                            >
+                                              {m.active ? 'Aktif' : 'Nonaktif'}
+                                            </button>
+                                            {!isConfirmingDelete && (
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setConfirmDeleteCloudUid(
+                                                    m.uid
+                                                  )
+                                                }
+                                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] transition-colors cursor-pointer"
+                                                title="Hapus staf terdaftar"
+                                              >
+                                                <Trash2 className="w-3 h-3" />
+                                                <span>Hapus</span>
+                                              </button>
+                                            )}
+                                          </div>
+                                          <label
+                                            className={`inline-flex items-center gap-1 text-[11px] font-semibold text-teal-800 select-none ${
+                                              isAutoFullMember
+                                                ? 'opacity-75 cursor-not-allowed'
+                                                : 'cursor-pointer'
+                                            }`}
+                                          >
+                                            <input
+                                              type="checkbox"
+                                              checked={
+                                                isAutoFullMember ||
+                                                m.accessMode === 'FULL'
+                                              }
+                                              disabled={isAutoFullMember}
+                                              onChange={(e) => {
+                                                if (isAutoFullMember) return;
+                                                const isFull = e.target.checked;
+                                                onUpdateCloudMember(m, {
+                                                  accessMode: isFull
+                                                    ? 'FULL'
+                                                    : 'SELECTED',
+                                                  assignedStaff: isFull
+                                                    ? 'ALL'
+                                                    : m.name,
+                                                });
+                                              }}
+                                              className="w-3.5 h-3.5 accent-teal-800 rounded cursor-pointer disabled:cursor-not-allowed"
+                                            />
+                                            <span>Akses Semua Fitur</span>
+                                          </label>
+                                        </div>
+                                      )}
+                                    </div>
+
+                                    {!isOwnerCloudRow && isConfirmingDelete && (
+                                      <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-[11px] font-semibold text-rose-900">
+                                          Hapus akses staf{' '}
+                                          <strong>{m.name}</strong> (NIK:{' '}
+                                          {m.nik})?
+                                        </span>
+                                        <div className="flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              onDeleteCloudMember(m);
+                                              setConfirmDeleteCloudUid(null);
+                                            }}
+                                            className="px-2.5 py-1 rounded-md bg-rose-700 hover:bg-rose-800 text-white font-bold text-[11px] cursor-pointer"
+                                          >
+                                            Ya, Hapus
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setConfirmDeleteCloudUid(null)
+                                            }
+                                            className="px-2.5 py-1 rounded-md bg-white border border-slate-300 text-slate-700 font-bold text-[11px] cursor-pointer"
+                                          >
+                                            Batal
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+                  )}
+
+                  {/* TAB 2: TAMBAH STAF BARU */}
+                  {staffSubTab === 'add' && (
+                    <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3.5">
+                      <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+                        <div>
+                          <div className="text-xs font-extrabold text-slate-900">
+                            Pendaftaran Staf Baru (Data Resmi Cabang)
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            Wajib isi NIK dan Nama Staf. Email Google opsional
+                            atau terisi otomatis saat login pertama menggunakan
+                            Kode Akses.
+                          </div>
+                        </div>
+                      </div>
+
+                      {staffAddError && (
+                        <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                          <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                          <span>{staffAddError}</span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            NIK Staf <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={newNik}
+                            onChange={(e) => {
+                              setNewNik(e.target.value);
+                              if (staffAddError) setStaffAddError(null);
+                            }}
+                            placeholder="Contoh: 00245/2026"
+                            className="w-full text-xs px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-teal-800 font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            Nama Lengkap Staf{' '}
+                            <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={newName}
+                            onChange={(e) => {
+                              setNewName(e.target.value);
+                              if (staffAddError) setStaffAddError(null);
+                            }}
+                            placeholder="Nama sesuai data cabang"
+                            className="w-full text-xs px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-teal-800"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            Email Google (Opsional)
+                          </label>
+                          <input
+                            type="email"
+                            value={newEmail}
+                            onChange={(e) => {
+                              setNewEmail(e.target.value);
+                              if (staffAddError) setStaffAddError(null);
+                            }}
+                            placeholder="nama@gmail.com"
+                            className="w-full text-xs px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-teal-800"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                            Jabatan
+                          </label>
+                          <select
+                            value={newPosition}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setNewPosition(val);
+                              if (
+                                isMsaOrFsaPosition(val) ||
+                                isTamuPosition(val) ||
+                                val === 'MANAJER' ||
+                                val === 'ASMEN'
+                              ) {
+                                setNewAccess('FULL');
+                              } else if (val === 'STAF LAPANG') {
+                                setNewAccess('SELECTED');
+                              }
+                            }}
+                            className="w-full text-xs px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-teal-800 font-semibold"
+                          >
+                            <option value="MANAJER">MANAJER</option>
+                            <option value="ASMEN">ASMEN</option>
+                            <option value="MSA/FSA">MSA/FSA</option>
+                            <option value="STAF LAPANG">STAF LAPANG</option>
+                            <option value="TAMU">TAMU</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <div className="flex flex-wrap items-center gap-4">
+                          <label
+                            className={`inline-flex items-center gap-1.5 text-xs font-semibold text-teal-800 select-none ${
+                              isMsaOrFsaPosition(newPosition) ||
+                              isAsmenPosition(newPosition) ||
+                              isTamuPosition(newPosition)
+                                ? 'opacity-75 cursor-not-allowed'
+                                : 'cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={
+                                isMsaOrFsaPosition(newPosition) ||
+                                isAsmenPosition(newPosition) ||
+                                isTamuPosition(newPosition) ||
+                                newAccess === 'FULL'
+                              }
+                              disabled={
+                                isMsaOrFsaPosition(newPosition) ||
+                                isAsmenPosition(newPosition) ||
+                                isTamuPosition(newPosition)
+                              }
+                              onChange={(e) => {
+                                if (
+                                  isMsaOrFsaPosition(newPosition) ||
+                                  isAsmenPosition(newPosition) ||
+                                  isTamuPosition(newPosition)
+                                ) {
+                                  return;
+                                }
+                                setNewAccess(
+                                  e.target.checked ? 'FULL' : 'SELECTED'
+                                );
+                              }}
+                              className="w-4 h-4 accent-teal-800 rounded cursor-pointer disabled:cursor-not-allowed"
+                            />
+                            <span>Akses Semua Fitur</span>
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={newRemember}
+                              onChange={(e) => setNewRemember(e.target.checked)}
+                              className="w-4 h-4 accent-teal-800 rounded cursor-pointer"
+                            />
+                            <span>Simpan sesi otomatis</span>
+                          </label>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!newNik.trim()) {
+                              setStaffAddError(
+                                'NIK wajib diisi untuk pendaftaran staf resmi cabang.'
+                              );
+                              return;
+                            }
+                            if (!newName.trim()) {
+                              setStaffAddError('Nama staf wajib diisi.');
+                              return;
+                            }
+                            const cleanNewEmail = newEmail.trim().toLowerCase();
+                            if (
+                              cleanNewEmail &&
+                              !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanNewEmail)
+                            ) {
+                              setStaffAddError(
+                                'Format alamat email tidak valid.'
+                              );
+                              return;
+                            }
+                            if (
+                              cleanNewEmail &&
+                              cleanNewEmail ===
+                                BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+                            ) {
+                              setStaffAddError(
+                                `Email ${BOOTSTRAP_ADMIN_EMAIL} hanya untuk akun Manajer Utama cabang.`
+                              );
+                              return;
+                            }
+                            setStaffAddError(null);
+                            const isGuestPos = isTamuPosition(newPosition);
+                            const effectiveAccess: 'FULL' | 'SELECTED' =
+                              isMsaOrFsaPosition(newPosition) ||
+                              isAsmenPosition(newPosition) ||
+                              isGuestPos
+                                ? 'FULL'
+                                : newAccess;
+                            const added = onAddStaff({
+                              nik: newNik.trim(),
+                              name: newName.trim(),
+                              ...(cleanNewEmail
+                                ? { email: cleanNewEmail }
+                                : {}),
+                              position: newPosition,
+                              accessMode: effectiveAccess,
+                              assignedStaff:
+                                effectiveAccess === 'FULL'
+                                  ? 'ALL'
+                                  : newName.trim(),
+                              savedSession: newRemember,
+                            });
+                            if (added) {
+                              setNewNik('');
+                              setNewName('');
+                              setNewEmail('');
+                              setNewPosition('STAF LAPANG');
+                              setNewAccess('SELECTED');
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold py-2 px-4 rounded-lg bg-teal-800 text-white hover:bg-teal-900 transition-colors cursor-pointer"
+                        >
+                          <UserPlus className="w-3.5 h-3.5" />
+                          <span>+ Daftarkan Staf</span>
+                        </button>
+                      </div>
+
+                      {newNikStatus.exists && (
+                        <div
+                          className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
+                            newNikStatus.loggedIn
+                              ? 'bg-rose-50 border-rose-200 text-rose-900'
+                              : 'bg-slate-50 border-slate-300 text-slate-800'
+                          }`}
+                        >
+                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                          <div className="space-y-0.5">
+                            <div className="font-bold">
+                              {newNikStatus.loggedIn
+                                ? `NIK ${newNikStatus.nik} (${newNikStatus.name}) sudah terdaftar dan SUDAH LOGIN`
+                                : `NIK ${newNikStatus.nik} (${newNikStatus.name}) sudah terdaftar`}
+                            </div>
+                            <div className="text-[11px] opacity-90">
+                              {newNikStatus.loggedIn
+                                ? `Login terakhir: ${newNikStatus.lastLogin} · ${newNikStatus.device}. Jika ada kesalahan pendaftaran, hapus entri sebelumnya di tab Daftar Staf.`
+                                : 'Status saat ini: belum login. Jika ada kesalahan input, hapus entri lama di tab Daftar Staf terlebih dahulu.'}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* TAB 3: PERMINTAAN & SISTEM */}
+                  {staffSubTab === 'system' && (
+                    <div className="space-y-3">
+                      {/* Permintaan Akses Staf Online */}
+                      {hasCloudManagerAccess && (
+                        <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3">
+                          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                            <div>
+                              <div className="text-xs font-extrabold text-slate-900">
+                                Permintaan Akses Staf Online
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                Tinjau dan setujui staf cabang yang mengajukan
+                                akses melalui halaman Login.
+                              </div>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-bold ${
+                                pendingCloudRequests.length > 0
+                                  ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {pendingCloudRequests.length} Menunggu
+                            </span>
+                          </div>
+
+                          {pendingCloudRequests.length === 0 ? (
+                            <div className="text-xs text-slate-500 py-2">
+                              Belum ada permintaan akses staf baru yang menunggu
+                              persetujuan.
+                            </div>
+                          ) : (
+                            <div className="space-y-2.5">
+                              {pendingCloudRequests.map((req) => {
+                                const pos =
+                                  reqPositions[req.uid] || 'STAF LAPANG';
+                                const isAutoFullReq =
+                                  isMsaOrFsaPosition(pos) ||
+                                  isAsmenPosition(pos) ||
+                                  isTamuPosition(pos);
+                                const mode = isAutoFullReq
+                                  ? 'FULL'
+                                  : reqAccessModes[req.uid] || 'SELECTED';
+                                const tgt = mode === 'FULL' ? 'ALL' : req.name;
+                                const reqNikInfo = getNikLoginStatus(req.nik);
+                                return (
+                                  <div
+                                    key={req.uid}
+                                    className="p-3 rounded-lg bg-slate-50/70 border border-slate-200 space-y-2 text-xs"
+                                  >
+                                    <div className="flex flex-wrap items-start justify-between gap-2">
+                                      <div>
+                                        <div className="font-extrabold text-slate-900">
+                                          {req.name}{' '}
+                                          <span className="font-mono text-slate-500">
+                                            · NIK: {req.nik}
+                                          </span>
+                                        </div>
+                                        <div className="text-slate-500">
+                                          {req.email}
+                                        </div>
+                                        {reqNikInfo.exists && (
+                                          <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 flex items-center gap-1.5">
+                                            <AlertCircle className="w-3.5 h-3.5 shrink-0 text-teal-800" />
+                                            <span>
+                                              NIK {req.nik} sudah terdaftar (
+                                              {reqNikInfo.name})
+                                              {reqNikInfo.loggedIn
+                                                ? ` dan sudah login (${reqNikInfo.lastLogin})`
+                                                : ' — belum login'}
+                                              .
+                                            </span>
+                                          </div>
+                                        )}
+                                      </div>
+                                      <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-800 cursor-pointer select-none shrink-0">
+                                        <input
+                                          type="checkbox"
+                                          checked={mode === 'FULL'}
+                                          disabled={isAutoFullReq}
+                                          onChange={(e) => {
+                                            if (isAutoFullReq) return;
+                                            setReqAccessModes((p) => ({
+                                              ...p,
+                                              [req.uid]: e.target.checked
+                                                ? 'FULL'
+                                                : 'SELECTED',
+                                            }));
+                                          }}
+                                          className="w-4 h-4 accent-teal-800 rounded cursor-pointer disabled:cursor-not-allowed"
+                                        />
+                                        <span>Akses Semua Fitur</span>
+                                      </label>
+                                    </div>
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <select
+                                        value={pos}
+                                        onChange={(e) => {
+                                          const nextPos = e.target.value;
+                                          setReqPositions((p) => ({
+                                            ...p,
+                                            [req.uid]: nextPos,
+                                          }));
+                                          if (
+                                            isMsaOrFsaPosition(nextPos) ||
+                                            isTamuPosition(nextPos) ||
+                                            nextPos === 'MANAJER' ||
+                                            nextPos === 'ASMEN'
+                                          ) {
+                                            setReqAccessModes((p) => ({
+                                              ...p,
+                                              [req.uid]: 'FULL',
+                                            }));
+                                          } else if (
+                                            nextPos === 'STAF LAPANG'
+                                          ) {
+                                            setReqAccessModes((p) => ({
+                                              ...p,
+                                              [req.uid]: 'SELECTED',
+                                            }));
+                                          }
+                                        }}
+                                        className="text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white outline-none focus:border-teal-800"
+                                      >
+                                        <option value="MANAJER">MANAJER</option>
+                                        <option value="ASMEN">ASMEN</option>
+                                        <option value="MSA/FSA">MSA/FSA</option>
+                                        <option value="STAF LAPANG">
+                                          STAF LAPANG
+                                        </option>
+                                        <option value="TAMU">TAMU</option>
+                                      </select>
+                                      <div className="flex gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onApproveCloudRequest(
+                                              req,
+                                              pos,
+                                              mode,
+                                              tgt
+                                            )
+                                          }
+                                          className="px-3 py-1.5 rounded-lg bg-teal-800 hover:bg-teal-900 text-white font-bold cursor-pointer"
+                                        >
+                                          Setujui Akses
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onRejectCloudRequest(req.uid)
+                                          }
+                                          className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold cursor-pointer"
+                                        >
+                                          Tolak
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Pemulihan Indeks Login (Bahasa Pengguna Ringkas & Profesional) */}
+                      {hasPrimaryOwnerAuthority && onRepairLoginIndexes && (
+                        <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-extrabold text-slate-900">
+                                Pemulihan Indeks Login
+                              </div>
+                              <div className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                                Sinkronkan ulang data indeks akun staf, email
+                                Google, dan kode akses cabang tanpa menghapus
+                                daftar staf yang sudah ada agar proses login
+                                tetap lancar.
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={repairingLoginIndexes}
+                              onClick={async () => {
+                                if (repairingLoginIndexes) return;
+                                setRepairingLoginIndexes(true);
+                                setRepairIndexFeedback(null);
+                                try {
+                                  const res = await onRepairLoginIndexes();
+                                  if (res) {
+                                    setRepairIndexFeedback({
+                                      ok: true,
+                                      message: `Pemulihan selesai: ${res.staffLoginIndexCount} akun login, ${res.googleEmailIndexCount} email Google, dan ${res.accessCodeIndexCount} kode akses cabang diperbarui untuk pemilik (${res.ownerEmail}).`,
+                                    });
+                                  } else {
+                                    setRepairIndexFeedback({
+                                      ok: false,
+                                      message:
+                                        'Pastikan akun Google Admin Utama sedang terhubung untuk memulihkan indeks login.',
+                                    });
+                                  }
+                                } catch {
+                                  setRepairIndexFeedback({
+                                    ok: false,
+                                    message:
+                                      'Gagal memulihkan indeks login. Periksa koneksi internet Anda lalu coba lagi.',
+                                  });
+                                } finally {
+                                  setRepairingLoginIndexes(false);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-teal-800 hover:bg-teal-900 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${
+                                  repairingLoginIndexes ? 'animate-spin' : ''
+                                }`}
+                              />
+                              <span>
+                                {repairingLoginIndexes
+                                  ? 'Memulihkan Indeks...'
+                                  : 'Perbaiki Indeks Login'}
+                              </span>
+                            </button>
+                          </div>
+
+                          {repairIndexFeedback && (
+                            <div
+                              className={`p-2.5 rounded-lg border text-[11px] font-semibold flex items-start gap-2 ${
+                                repairIndexFeedback.ok
+                                  ? 'bg-teal-50 border-teal-200 text-teal-800'
+                                  : 'bg-rose-50 border-rose-200 text-rose-800'
+                              }`}
+                            >
+                              {repairIndexFeedback.ok ? (
+                                <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                              ) : (
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                              )}
+                              <span className="leading-relaxed">
+                                {repairIndexFeedback.message}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {!hasCloudManagerAccess &&
+                        !(hasPrimaryOwnerAuthority && onRepairLoginIndexes) && (
+                          <div className="p-5 rounded-xl bg-white border border-slate-200 text-center text-xs text-slate-500">
+                            Tidak ada permintaan akses atau pengaturan sistem
+                            yang tersedia untuk akun saat ini.
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
           {/* SUB-PANEL: UPLOAD EXCEL / CSV */}
           {isManagerView && section === 'upload' && (
             <div className="space-y-4">
-              <div className="p-6 rounded-2xl border-2 border-dashed border-teal-500/70 bg-teal-50/40 text-center space-y-3">
-                <div className="w-12 h-12 rounded-xl bg-teal-800 text-white mx-auto flex items-center justify-center">
-                  <Upload className="w-6 h-6" />
+              <div className="p-5 sm:p-6 rounded-2xl border-2 border-dashed border-teal-500/70 bg-teal-50/40 text-center space-y-3">
+                <div className="w-11 h-11 rounded-xl bg-teal-800 text-white mx-auto flex items-center justify-center">
+                  <Upload className="w-5 h-5" />
                 </div>
-                <div>
-                  <div className="font-extrabold text-slate-900 text-sm">
-                    Unggah File FORMAT LAPORAN.xlsx / CSV
-                  </div>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Mendukung multi-sheet otomatis:{' '}
-                    <strong>
-                      DETAIL PAR, DETAIL MONITORING, DETAIL PENCAIRAN DAN TPK,
-                      ADM, BULANAN, TAHUNAN, LAIN-LAIN
-                    </strong>
-                    .
-                    {isCloudAdmin &&
-                      ' Data akan otomatis disinkronkan ke Firebase dan dibagikan ke semua HP staf.'}
-                  </p>
+                <div className="font-extrabold text-slate-900 text-sm">
+                  Unggah File FORMAT LAPORAN.xlsx / CSV
                 </div>
                 <label className="inline-block cursor-pointer px-5 py-2.5 rounded-xl bg-teal-800 hover:bg-teal-900 text-white font-bold text-xs sm:text-sm transition-colors">
                   Pilih File Excel / CSV
                   <input
+                    key={excelInputResetKey}
+                    ref={excelFileInputRef}
                     type="file"
                     accept=".xlsx,.xls,.csv"
                     onChange={(e) => {
@@ -2207,28 +2653,40 @@ export function SettingsModal({
                 </label>
               </div>
 
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
                 <div className="font-bold text-slate-800">
                   Status Database Laporan Saat Ini:
                 </div>
                 {excelData.fileName ? (
-                  <div className="text-slate-600 space-y-0.5">
+                  <div className="text-slate-600 space-y-1">
                     <div>
                       File aktif: <strong>{excelData.fileName}</strong>
                     </div>
                     <div>
                       Waktu unggah: <strong>{excelData.uploadedAt}</strong>
                     </div>
-                    {excelData.sharedAtLabel && (
+                    {excelData.sharedAtLabel ? (
                       <div className="text-[#0f5c63] font-semibold">
                         Terakhir dibagikan ke semua staf:{' '}
                         <strong>{excelData.sharedAtLabel}</strong>
+                      </div>
+                    ) : (
+                      <div>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]">
+                          Belum dibagikan ke staf
+                        </span>
                       </div>
                     )}
                     <div>
                       Rincian: PAR ({excelData.sheets['DETAIL PAR'].length}),
                       Pencairan (
-                      {excelData.sheets['DETAIL PENCAIRAN DAN TPK'].length}),
+                      {
+                        getSheetRowsCaseInsensitive(
+                          excelData.sheets,
+                          'DETAIL PENCAIRAN dan TPK'
+                        ).length
+                      }
+                      ),
                       Monitoring ({excelData.sheets['DETAIL MONITORING'].length}),
                       ADM ({excelData.sheets['ADM'].length}), Bulanan (
                       {excelData.sheets['BULANAN'].length}), Tahunan (
@@ -2239,264 +2697,412 @@ export function SettingsModal({
                   <div className="text-slate-500">Belum ada file diunggah.</div>
                 )}
 
-                {onBroadcastResultsToStaff && (
-                  <div className="pt-1">
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  {onBroadcastResultsToStaff && (
                     <button
                       type="button"
                       disabled={!excelData.fileName || isBroadcastingResults}
                       onClick={() => void onBroadcastResultsToStaff()}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-50 text-white font-extrabold text-xs sm:text-sm transition-colors cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-50 text-white font-bold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      <Send className="w-4 h-4" />
+                      <Send className="w-4 h-4 shrink-0" />
                       <span>
                         {isBroadcastingResults
-                          ? 'Mengirim Hasil ke Semua Staf...'
-                          : 'Kirim / Bagikan Hasil ke Semua Staf'}
+                          ? 'Membagikan...'
+                          : 'Bagikan ke Staf'}
                       </span>
                     </button>
-                  </div>
-                )}
+                  )}
 
-                <div className="pt-1 flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={onClearExcelData}
-                    className="px-3.5 py-2 rounded-xl bg-rose-100 text-rose-700 font-bold hover:bg-rose-200 transition-colors cursor-pointer"
+                    onClick={() => setConfirmClearExcel(true)}
+                    className={`inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border font-bold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap ${
+                      confirmClearExcel
+                        ? 'bg-rose-200 border-rose-300 text-rose-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                    } ${!onBroadcastResultsToStaff ? 'col-span-2' : ''}`}
                   >
-                    Hapus Data Lama
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                    <span>Hapus Data Lama</span>
                   </button>
                 </div>
+
+                {confirmClearExcel && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
+                    <div className="text-xs font-semibold text-rose-900 leading-relaxed">
+                      Hapus data file Excel/CSV dan laporan turunan file
+                      tersebut (sheet cabang, status checklist ADM/Monitoring,
+                      dan log penyelesaian)? Data inputan menu Lain-Lain, Daftar
+                      Staf, email Google, kode akses cabang, dan sesi login
+                      aktif tetap aman dan tidak terhapus.
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmClearExcel(false);
+                          if (excelFileInputRef.current) {
+                            excelFileInputRef.current.value = '';
+                          }
+                          setExcelInputResetKey((prev) => prev + 1);
+                          onClearExcelData();
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-bold text-xs cursor-pointer"
+                      >
+                        Ya, Hapus Data Laporan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearExcel(false)}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-bold text-xs cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
 
           {/* SUB-PANEL: NOTIFIKASI */}
           {hasFullAccessOrManager && section === 'notif' && (
-            <div className="space-y-4">
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                <label className="flex items-center justify-between gap-3 cursor-pointer">
-                  <div>
-                    <div className="text-xs sm:text-sm font-bold text-slate-800">
-                      Notifikasi Penyelesaian Staf ke Admin &amp; Manajer
+            <div className="space-y-3.5">
+              {/* Bagian Atas — Kartu Pratinjau Notifikasi & Status Izin Perangkat Terpadu */}
+              <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-7 h-7 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
+                      <Bell className="w-3.5 h-3.5" />
                     </div>
-                    <div className="text-xs text-slate-500">
-                      Munculkan pop-up mengambang, suara &amp; log saat staf
-                      mencentang Selesai di ADM/Monitoring
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={notificationSettings.notifyStaffCompletion}
-                    onChange={(e) =>
-                      onUpdateNotificationSettings({
-                        notifyStaffCompletion: e.target.checked,
-                      })
-                    }
-                    className="w-4 h-4 accent-teal-800 cursor-pointer shrink-0"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-3 cursor-pointer pt-2 border-t border-slate-200">
-                  <div>
-                    <div className="text-xs sm:text-sm font-bold text-slate-800">
-                      Pengingat Jatuh Tempo PAR &amp; Berkas ADM
-                    </div>
-                    <div className="text-xs text-slate-500">
-                      Tampilkan pop-up notifikasi &amp; suara pengingat saat ada
-                      berkas ADM atau PAR aktif
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-teal-800">
+                        Pratinjau Notifikasi
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                        {dailyNotifPreview.weekdayLabel}
+                      </span>
                     </div>
                   </div>
-                  <input
-                    type="checkbox"
-                    checked={notificationSettings.notifyDueReminder}
-                    onChange={(e) =>
-                      onUpdateNotificationSettings({
-                        notifyDueReminder: e.target.checked,
-                      })
-                    }
-                    className="w-4 h-4 accent-teal-800 cursor-pointer shrink-0"
-                  />
-                </label>
 
-                <label className="flex items-center justify-between gap-3 cursor-pointer pt-2 border-t border-slate-200">
-                  <div>
-                    <div className="text-xs sm:text-sm font-bold text-slate-800">
-                      Notifikasi Update Versi Aplikasi
-                    </div>
-                    <div className="text-xs text-slate-500">
-                      Munculkan pop-up mengambang di atas bar HP &amp; suara
-                      notifikasi saat update aplikasi tersedia
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={notificationSettings.notifyAppUpdate}
-                    onChange={(e) =>
-                      onUpdateNotificationSettings({
-                        notifyAppUpdate: e.target.checked,
-                      })
-                    }
-                    className="w-4 h-4 accent-teal-800 cursor-pointer shrink-0"
-                  />
-                </label>
-              </div>
-
-              {/* Pilihan Suara Notifikasi (Disinkronkan ke Semua Perangkat Terinstal) */}
-              <div className="p-4 rounded-xl bg-[#eaf6f7] border border-teal-200 space-y-2.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-xs sm:text-sm font-extrabold text-[#0f5c63] flex items-center gap-1.5">
-                      <Volume2 className="w-4 h-4 shrink-0" />
-                      <span>Pilihan Suara Notifikasi</span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
-                      Suara yang dipilih otomatis disinkronkan dan digunakan
-                      sama di semua HP yang menginstal aplikasi ini saat ada
-                      update, pengingat, maupun laporan staf.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  {NOTIFICATION_SOUND_OPTIONS.map((opt) => {
-                    const selected = notificationSettings.sound === opt.id;
-                    return (
-                      <div
-                        key={opt.id}
-                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
-                          selected
-                            ? 'bg-white border-[#0f5c63]'
-                            : 'bg-white/75 border-slate-200 hover:bg-white'
-                        }`}
-                      >
-                        <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
-                          <input
-                            type="radio"
-                            name="notif-sound-option"
-                            checked={selected}
-                            onChange={() => {
-                              onUpdateNotificationSettings({ sound: opt.id });
-                              void playNotificationSound(opt.id);
-                            }}
-                            className="mt-0.5 w-4 h-4 accent-[#0f5c63] cursor-pointer shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-slate-900">
-                              {opt.label}
-                            </div>
-                            <div className="text-[11px] text-slate-500">
-                              {opt.description}
-                            </div>
-                          </div>
-                        </label>
-
+                  {typeof window !== 'undefined' && 'Notification' in window && (
+                    <div className="shrink-0">
+                      {browserNotifPermission === 'granted' ||
+                      Notification.permission === 'granted' ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                          <Check className="w-3 h-3 shrink-0" />
+                          <span>Notifikasi HP Aktif</span>
+                        </span>
+                      ) : (
                         <button
                           type="button"
                           onClick={() => {
-                            void playNotificationSound(opt.id);
+                            void Notification.requestPermission().then((res) => {
+                              setBrowserNotifPermission(res);
+                              if (res === 'granted') {
+                                onUpdateNotificationSettings({
+                                  notifyDueReminder: true,
+                                });
+                                void registerBackgroundReportSync();
+                              }
+                            });
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-[#0f5c63] text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-800 hover:bg-teal-900 text-white text-[11px] font-bold transition-colors cursor-pointer"
                         >
-                          <Volume2 className="w-3 h-3" />
-                          <span>Dengar</span>
+                          <BellRing className="w-3 h-3 shrink-0" />
+                          <span>Izinkan Notifikasi HP</span>
                         </button>
-                      </div>
-                    );
-                  })}
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-1 border-t border-slate-100 space-y-0.5">
+                  <div className="text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">
+                    {dailyNotifPreview.title}
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {dailyNotifPreview.body}
+                  </p>
                 </div>
               </div>
 
-              {typeof window !== 'undefined' &&
-                'Notification' in window &&
-                Notification.permission !== 'granted' && (
-                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="text-amber-900 font-semibold">
-                      Aktifkan izin notifikasi perangkat agar pop-up juga muncul
-                      di bar notifikasi HP.
-                    </span>
+              {/* Bagian Tengah — Grid 2 Kolom (Pemicu Notifikasi & Pilihan Suara + Tombol Tes) */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {/* Kolom 1 — Pemicu Notifikasi */}
+                <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-3">
+                  <div className="space-y-0.5 pb-2 border-b border-slate-100">
+                    <div className="text-xs font-extrabold text-slate-900">
+                      Pemicu Notifikasi
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Atur jenis pop-up peringatan dan pengingat otomatis.
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-slate-100 flex-1 flex flex-col justify-center">
+                    {/* Toggle 1: Penyelesaian Staf */}
+                    <div className="py-2.5 first:pt-0 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">
+                          Notifikasi Penyelesaian Staf ke Admin &amp; Manajer
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                          Pop-up mengambang, suara &amp; log saat staf mencentang
+                          Selesai di ADM/Monitoring.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={notificationSettings.notifyStaffCompletion}
+                        aria-label="Notifikasi Penyelesaian Staf ke Admin & Manajer"
+                        onClick={() =>
+                          onUpdateNotificationSettings({
+                            notifyStaffCompletion:
+                              !notificationSettings.notifyStaffCompletion,
+                          })
+                        }
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          notificationSettings.notifyStaffCompletion
+                            ? 'bg-teal-800'
+                            : 'bg-slate-200'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                            notificationSettings.notifyStaffCompletion
+                              ? 'translate-x-4.5'
+                              : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {/* Toggle 2: Jatuh Tempo PAR & ADM */}
+                    <div className="py-2.5 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">
+                          Pengingat Jatuh Tempo PAR &amp; Berkas ADM
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                          Tampilkan pop-up &amp; suara pengingat saat ada berkas
+                          ADM atau PAR aktif.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={notificationSettings.notifyDueReminder}
+                        aria-label="Pengingat Jatuh Tempo PAR & Berkas ADM"
+                        onClick={() =>
+                          onUpdateNotificationSettings({
+                            notifyDueReminder:
+                              !notificationSettings.notifyDueReminder,
+                          })
+                        }
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          notificationSettings.notifyDueReminder
+                            ? 'bg-teal-800'
+                            : 'bg-slate-200'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                            notificationSettings.notifyDueReminder
+                              ? 'translate-x-4.5'
+                              : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {/* Toggle 3: Update Versi Aplikasi */}
+                    <div className="py-2.5 last:pb-0 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">
+                          Notifikasi Update Versi Aplikasi
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                          Munculkan pop-up di atas bar HP &amp; suara saat
+                          update aplikasi tersedia.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={notificationSettings.notifyAppUpdate}
+                        aria-label="Notifikasi Update Versi Aplikasi"
+                        onClick={() =>
+                          onUpdateNotificationSettings({
+                            notifyAppUpdate:
+                              !notificationSettings.notifyAppUpdate,
+                          })
+                        }
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          notificationSettings.notifyAppUpdate
+                            ? 'bg-teal-800'
+                            : 'bg-slate-200'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                            notificationSettings.notifyAppUpdate
+                              ? 'translate-x-4.5'
+                              : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Kolom 2 — Suara & Uji Coba Notifikasi */}
+                <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-3">
+                  <div className="space-y-0.5 pb-2 border-b border-slate-100">
+                    <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                      <Volume2 className="w-3.5 h-3.5 text-teal-800 shrink-0" />
+                      <span>Suara &amp; Uji Coba Notifikasi</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Pilihan suara otomatis disinkronkan ke semua HP terinstal.
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {NOTIFICATION_SOUND_OPTIONS.map((opt) => {
+                      const selected = notificationSettings.sound === opt.id;
+                      return (
+                        <div
+                          key={opt.id}
+                          className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+                            selected
+                              ? 'bg-teal-50/40 border-teal-800'
+                              : 'bg-white border-slate-200 hover:bg-slate-50/70'
+                          }`}
+                        >
+                          <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+                            <input
+                              type="radio"
+                              name="notif-sound-option"
+                              checked={selected}
+                              onChange={() => {
+                                onUpdateNotificationSettings({ sound: opt.id });
+                                void playNotificationSound(opt.id);
+                              }}
+                              className="w-3.5 h-3.5 accent-teal-800 cursor-pointer shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-900 truncate">
+                                {opt.label}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {opt.description}
+                              </div>
+                            </div>
+                          </label>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void playNotificationSound(opt.id);
+                            }}
+                            className="px-2 py-1 rounded-md bg-white border border-slate-200 hover:border-teal-800 hover:text-teal-800 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                          >
+                            <Volume2 className="w-3 h-3 text-teal-800" />
+                            <span>Dengar</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pt-2.5 border-t border-slate-100 grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
-                      onClick={() => {
-                        void Notification.requestPermission();
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer"
+                      onClick={onTestNotification}
+                      className="py-2 px-2 rounded-lg bg-teal-800 hover:bg-teal-900 text-white font-bold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer transition-colors text-center"
                     >
-                      Izinkan Notifikasi HP
+                      <Volume2 className="w-3 h-3 shrink-0 hidden sm:inline" />
+                      <span className="truncate">Tes Notifikasi &amp; Suara</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onTestReminderNotification}
+                      className="py-2 px-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 font-bold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer transition-colors text-center"
+                    >
+                      <BellRing className="w-3 h-3 text-teal-800 shrink-0 hidden sm:inline" />
+                      <span className="truncate">Tes Pengingat</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onTestUpdateNotification}
+                      className="py-2 px-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 font-bold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer transition-colors text-center"
+                    >
+                      <RefreshCw className="w-3 h-3 text-teal-800 shrink-0 hidden sm:inline" />
+                      <span className="truncate">Tes Update</span>
                     </button>
                   </div>
-                )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={onTestNotification}
-                  className="py-2.5 px-3 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white font-bold text-xs cursor-pointer"
-                >
-                  Tes Notifikasi &amp; Suara
-                </button>
-                <button
-                  type="button"
-                  onClick={onTestReminderNotification}
-                  className="py-2.5 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <BellRing className="w-3.5 h-3.5" />
-                  <span>Tes Pengingat</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onTestUpdateNotification}
-                  className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Tes Update</span>
-                </button>
+                </div>
               </div>
 
-              <div className="pt-2 border-t border-slate-200 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-extrabold text-slate-800">
-                    Riwayat Laporan Penyelesaian Staf
+              {/* Bagian Bawah — Riwayat Laporan Penyelesaian Staf (Kompak & Terukur) */}
+              <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <div className="text-xs font-extrabold text-slate-900">
+                      Riwayat Laporan Penyelesaian Staf
+                    </div>
+                    <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px] font-bold tabular-nums">
+                      {adminNotifications.length}
+                    </span>
                   </div>
                   <button
                     type="button"
                     onClick={onClearNotifications}
-                    className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                    className="text-[11px] font-bold text-rose-700 hover:text-rose-800 hover:underline cursor-pointer"
                   >
                     Bersihkan Log
                   </button>
                 </div>
-                <div className="space-y-2 max-h-60 overflow-y-auto">
+
+                <div className="space-y-2 max-h-[260px] overflow-y-auto pr-0.5">
                   {adminNotifications.length === 0 ? (
-                    <div className="p-4 rounded-xl bg-slate-50 text-center text-xs text-slate-400">
+                    <div className="p-4 rounded-lg bg-slate-50/70 border border-slate-200 text-center text-xs text-slate-500">
                       Belum ada notifikasi penyelesaian dari staf.
                     </div>
                   ) : (
                     adminNotifications.map((n) => (
                       <div
                         key={n.id}
-                        className="p-3 rounded-xl bg-teal-50/70 border border-teal-200 text-xs space-y-1"
+                        className="p-2.5 sm:p-3 rounded-lg bg-white border border-slate-200 text-xs space-y-1.5"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-teal-900">
+                          <span className="px-2 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-bold">
                             {n.category}
                           </span>
-                          <span className="text-[11px] font-mono text-slate-500">
+                          <span className="text-[11px] font-mono text-slate-500 tabular-nums">
                             {n.time}
                           </span>
                         </div>
-                        <div className="font-bold text-slate-800">
-                          {n.anggota}{' '}
-                          <span className="font-normal text-slate-500">
-                            (Center {n.center || '-'})
-                          </span>
+
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                          <div className="font-extrabold text-slate-900">
+                            {n.anggota}{' '}
+                            <span className="font-normal text-slate-500">
+                              (Center {n.center || '-'})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-teal-800 font-semibold">
+                            Diselesaikan oleh: {n.staffName}{' '}
+                            <span className="text-slate-500 font-normal">
+                              (Dicentang oleh {n.checkedBy})
+                            </span>
+                          </div>
                         </div>
-                        <div className="text-xs text-teal-900 font-semibold">
-                          Diselesaikan oleh: {n.staffName}{' '}
-                          <span className="text-slate-500 font-normal">
-                            (Dicentang oleh {n.checkedBy})
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-700 bg-white/90 p-2 rounded-lg border border-teal-100">
+
+                        <div className="text-xs text-slate-700 bg-slate-50/80 px-2.5 py-1.5 rounded-md border border-slate-200">
                           <strong>Keterangan:</strong>{' '}
                           {n.manualNote || n.systemNote || 'Sudah dikerjakan'}
                         </div>
@@ -2608,250 +3214,352 @@ export function SettingsModal({
           )}
 
           {/* SUB-PANEL: LOGOUT & GANTI AKUN */}
-          {hasFullAccessOrManager && section === 'account' && (
-            <div className="space-y-4">
-              {/* Active Account & Logout Card */}
-              <div className="p-4 rounded-xl bg-rose-50/60 border border-rose-200 space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-extrabold text-slate-900">
-                      Akun Aktif Saat Ini
-                    </div>
-                    <div className="text-sm font-extrabold text-[#0f5c63]">
-                      {profile.name}{' '}
-                      <span className="text-xs font-mono font-medium text-slate-500">
-                        ({profile.nik || '-'})
-                      </span>
-                    </div>
-                    <div className="text-xs text-slate-600">
-                      {profile.role} · Versi Aplikasi{' '}
-                      <strong className="font-mono">v{APP_VERSION}</strong>
-                    </div>
-                    {(() => {
-                      const activeReg = registeredAccounts.find(
-                        (acc) =>
-                          normalizeNik(acc.nik) === normalizeNik(profile.nik)
-                      );
-                      const activeEmail = activeReg?.email || cloudUserEmail;
-                      if (!activeEmail) return null;
-                      return (
-                        <div className="text-[11px] text-[#0f5c63] font-medium pt-0.5 flex items-center gap-1">
-                          <Mail className="w-3.5 h-3.5 shrink-0" />
-                          <span>
-                            Notifikasi Update Aktif: {activeEmail}
-                          </span>
+          {hasFullAccessOrManager &&
+            section === 'account' &&
+            (() => {
+              const activeReg = registeredAccounts.find(
+                (acc) => normalizeNik(acc.nik) === normalizeNik(profile.nik)
+              );
+              const activeEmail = activeReg?.email || cloudUserEmail;
+              const nameParts = String(profile.name || '')
+                .trim()
+                .split(/\s+/)
+                .filter(Boolean);
+              const avatarInitials =
+                nameParts.length >= 2
+                  ? `${nameParts[0][0]}${nameParts[1][0]}`.toUpperCase()
+                  : (nameParts[0]?.slice(0, 2) || 'AK').toUpperCase();
+
+              const normalizedAccountSearch = accountSearchQuery
+                .trim()
+                .toLowerCase();
+
+              const simStaffList = staffList
+                .filter(
+                  (st) =>
+                    st.name &&
+                    !st.isOwner &&
+                    normalizeNik(st.nik) !== normalizeNik(ownerConfig.nik) &&
+                    st.name.trim().toUpperCase() !== 'ADMIN CABANG'
+                )
+                .map((st) => {
+                  const originalIdx = staffList.indexOf(st);
+                  const accLabel =
+                    st.accessMode === 'FULL'
+                      ? 'Akses Semua Fitur'
+                      : 'Akses Standar';
+                  const isActive =
+                    (Boolean(st.nik) &&
+                      normalizeNik(profile.nik) === normalizeNik(st.nik)) ||
+                    profile.name.trim().toUpperCase() ===
+                      st.name.trim().toUpperCase();
+                  return {
+                    key: `${st.nik}_${st.name}_${originalIdx}`,
+                    name: st.name,
+                    nik: st.nik || '-',
+                    subtitle: `${st.position || 'STAF'} · ${accLabel} · Login: ${
+                      st.lastLogin || '-'
+                    }`,
+                    isActive,
+                    isOwnerItem: false,
+                    onClick: () => onLoginAsStaff(originalIdx),
+                  };
+                });
+
+              const ownerAndAdminItems = hasPrimaryOwnerAuthority
+                ? [
+                    {
+                      key: `owner_${ownerConfig.nik}`,
+                      name: ownerConfig.name.toUpperCase(),
+                      nik: ownerConfig.nik,
+                      subtitle: 'Pemilik · Manager Cabang · Akses Full',
+                      isActive:
+                        normalizeNik(profile.nik) ===
+                          normalizeNik(ownerConfig.nik) &&
+                        String(profile.role || '')
+                          .toLowerCase()
+                          .includes('manager'),
+                      isOwnerItem: true,
+                      onClick: () =>
+                        onSwitchAccountRole(
+                          ownerConfig.name.toUpperCase(),
+                          `${ownerConfig.nik} · Manager Cabang`,
+                          'Manager Cabang',
+                          ownerConfig.nik,
+                          'FULL',
+                          'ALL',
+                          profile.saveSession !== false
+                        ),
+                    },
+                    {
+                      key: 'admin_ADM-001',
+                      name: 'ADMIN CABANG',
+                      nik: 'ADM-001',
+                      subtitle: 'Admin Cabang · Akses Full',
+                      isActive: normalizeNik(profile.nik) === 'ADM-001',
+                      isOwnerItem: false,
+                      onClick: () =>
+                        onSwitchAccountRole(
+                          'ADMIN CABANG',
+                          'ADM-001 Admin Cabang',
+                          'Admin Cabang',
+                          'ADM-001',
+                          'FULL',
+                          'ADMIN CABANG',
+                          profile.saveSession !== false
+                        ),
+                    },
+                  ]
+                : [];
+
+              const allSimulationRoles = [
+                ...ownerAndAdminItems,
+                ...simStaffList,
+              ].filter((item) => {
+                if (!normalizedAccountSearch) return true;
+                return (
+                  item.name.toLowerCase().includes(normalizedAccountSearch) ||
+                  item.nik.toLowerCase().includes(normalizedAccountSearch) ||
+                  item.subtitle.toLowerCase().includes(normalizedAccountSearch)
+                );
+              });
+
+              return (
+                <div className="space-y-3.5">
+                  {/* Kartu Profil Akun Aktif & Sesi Login Terpadu */}
+                  <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3.5">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="w-11 h-11 rounded-full bg-teal-800 text-white font-extrabold text-sm flex items-center justify-center shrink-0">
+                          {avatarInitials}
                         </div>
-                      );
-                    })()}
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={onCheckAppUpdate}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-teal-300 hover:bg-teal-50 text-[#0f5c63] text-xs font-bold cursor-pointer"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Cek Update</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onLogout}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold cursor-pointer"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>Logout</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs font-extrabold text-teal-950">
-                    Simpan Sesi Login Otomatis
-                  </div>
-                  <div className="text-xs text-teal-800">
-                    Tetap masuk tanpa perlu login berulang saat membuka aplikasi
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={profile.saveSession !== false}
-                  onChange={(e) => onToggleSaveSession(e.target.checked)}
-                  className="w-4 h-4 accent-teal-800 rounded cursor-pointer"
-                />
-              </div>
-
-              {isManagerView && (
-                <>
-                  <p className="text-xs text-slate-500">
-                    Pratinjau cepat peran lokal / mode simulasi:
-                  </p>
-
-                  <div className="space-y-2 max-h-64 overflow-y-auto">
-                    {hasPrimaryOwnerAuthority && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onSwitchAccountRole(
-                              ownerConfig.name.toUpperCase(),
-                              `${ownerConfig.nik} · Manager Cabang`,
-                              'Manager Cabang',
-                              ownerConfig.nik,
-                              'FULL',
-                              'ALL',
-                              profile.saveSession !== false
-                            )
-                          }
-                          className="w-full text-left p-3.5 rounded-xl border border-teal-200 bg-teal-50/30 hover:border-teal-700 hover:bg-teal-50/70 flex items-center justify-between cursor-pointer"
-                        >
-                          <div>
-                            <div className="font-bold text-sm text-slate-900">
-                              {ownerConfig.name.toUpperCase()}{' '}
-                              <span className="text-xs font-mono text-slate-500">
-                                ({ownerConfig.nik})
-                              </span>
-                            </div>
-                            <div className="text-xs text-[#0f5c63] font-semibold">
-                              Pemilik · Manager Cabang · Akses Full
-                            </div>
+                        <div className="min-w-0 space-y-1">
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-teal-800">
+                            Akun Aktif Saat Ini
                           </div>
-                          <span className="text-xs font-bold text-teal-800">
-                            Masuk
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onSwitchAccountRole(
-                              'ADMIN CABANG',
-                              'ADM-001 Admin Cabang',
-                              'Admin Cabang',
-                              'ADM-001',
-                              'FULL',
-                              'ADMIN CABANG',
-                              profile.saveSession !== false
-                            )
-                          }
-                          className="w-full text-left p-3.5 rounded-xl border border-slate-200 hover:border-teal-700 hover:bg-teal-50/50 flex items-center justify-between cursor-pointer"
-                        >
-                          <div>
-                            <div className="font-bold text-sm text-slate-900">
-                              ADMIN CABANG{' '}
-                              <span className="text-xs font-mono text-slate-500">
-                                (ADM-001)
-                              </span>
-                            </div>
-                            <div className="text-xs text-slate-500">
-                              Admin Cabang · Akses Full
-                            </div>
-                          </div>
-                          <span className="text-xs font-bold text-teal-800">
-                            Masuk
-                          </span>
-                        </button>
-                      </>
-                    )}
-
-                    {staffList
-                      .filter(
-                        (st) =>
-                          st.name &&
-                          !st.isOwner &&
-                          normalizeNik(st.nik) !== normalizeNik(ownerConfig.nik) &&
-                          st.name.trim().toUpperCase() !== 'ADMIN CABANG'
-                      )
-                      .map((st) => {
-                        const originalIdx = staffList.indexOf(st);
-                        const accLabel =
-                          st.accessMode === 'FULL'
-                            ? 'Akses Semua Fitur'
-                            : 'Akses Standar';
-                        return (
-                          <button
-                            key={`${st.nik}_${st.name}`}
-                            type="button"
-                            onClick={() => onLoginAsStaff(originalIdx)}
-                            className="w-full text-left p-3.5 rounded-xl border border-slate-200 hover:border-teal-700 hover:bg-teal-50/50 flex items-center justify-between cursor-pointer"
-                          >
-                            <div>
-                              <div className="font-bold text-sm text-slate-900">
-                                {st.name}{' '}
-                                <span className="text-xs font-mono text-slate-500">
-                                  ({st.nik || '-'})
-                                </span>
-                              </div>
-                              <div className="text-xs text-slate-500">
-                                {st.position || 'STAF'} · {accLabel} · Login:{' '}
-                                {st.lastLogin || '-'}
-                              </div>
-                            </div>
-                            <span className="text-xs font-bold text-teal-800">
-                              Masuk
+                          <div className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug break-words">
+                            {profile.name}{' '}
+                            <span className="text-xs font-mono font-semibold text-slate-500">
+                              • {profile.nik || '-'}
                             </span>
-                          </button>
-                        );
-                      })}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+                            <span className="font-semibold text-slate-700">
+                              {profile.role}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-teal-800 font-mono text-[11px] font-bold">
+                              v{APP_VERSION}
+                            </span>
+                          </div>
+                          {activeEmail && (
+                            <div className="text-[11px] text-teal-800 font-semibold pt-0.5 flex items-center gap-1.5 break-all">
+                              <Mail className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                Notifikasi Update Aktif: {activeEmail}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0 sm:justify-end">
+                        <button
+                          type="button"
+                          onClick={onCheckAppUpdate}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-slate-200 hover:border-teal-800 hover:bg-teal-50/40 text-teal-800 text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Cek Update</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onLogout}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Logout</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Opsi Simpan Sesi Login Otomatis Terpadu */}
+                    <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">
+                          Simpan Sesi Login Otomatis
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          Tetap masuk tanpa perlu login berulang saat membuka
+                          aplikasi
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={profile.saveSession !== false}
+                        aria-label="Simpan Sesi Login Otomatis"
+                        onClick={() =>
+                          onToggleSaveSession(!(profile.saveSession !== false))
+                        }
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          profile.saveSession !== false
+                            ? 'bg-teal-800'
+                            : 'bg-slate-200'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                            profile.saveSession !== false
+                              ? 'translate-x-4.5'
+                              : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
                   </div>
-                </>
-              )}
-            </div>
-          )}
+
+                  {/* Daftar Pratinjau Cepat Peran Lokal / Mode Simulasi */}
+                  {isManagerView && (
+                    <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                        <div>
+                          <div className="text-xs font-extrabold text-slate-900">
+                            Pratinjau Cepat Peran Lokal / Mode Simulasi
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            Beralih peran secara cepat untuk meninjau tampilan
+                            beranda dan hak akses staf.
+                          </div>
+                        </div>
+                        <div className="relative sm:w-64">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={accountSearchQuery}
+                            onChange={(e) =>
+                              setAccountSearchQuery(e.target.value)
+                            }
+                            placeholder="Cari nama, NIK, atau jabatan..."
+                            className="w-full text-xs pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-teal-800"
+                          />
+                          {accountSearchQuery && (
+                            <button
+                              type="button"
+                              onClick={() => setAccountSearchQuery('')}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                              aria-label="Hapus pencarian peran"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {allSimulationRoles.length === 0 ? (
+                        <div className="p-5 rounded-lg bg-slate-50/70 border border-slate-200 text-center text-xs text-slate-500">
+                          Tidak ada akun staf yang cocok dengan pencarian Anda.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-[300px] overflow-y-auto pr-0.5">
+                          {allSimulationRoles.map((item) => (
+                            <div
+                              key={item.key}
+                              className={`p-3 rounded-xl border flex items-center justify-between gap-2.5 transition-colors ${
+                                item.isActive
+                                  ? 'border-teal-300 bg-teal-50/25'
+                                  : 'border-slate-200 bg-white hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-extrabold text-xs sm:text-sm text-slate-900 truncate">
+                                    {item.name}
+                                  </span>
+                                  <span className="text-[11px] font-mono text-slate-500">
+                                    • {item.nik}
+                                  </span>
+                                  {item.isActive && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                                      Sedang Aktif
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 leading-snug">
+                                  {item.subtitle}
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={item.onClick}
+                                className="px-3 py-1.5 rounded-lg bg-teal-800 hover:bg-teal-900 text-white text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+                              >
+                                Masuk
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
         </div>
 
         {/* Dialog Konfirmasi Logout Staf */}
-        {confirmStaffLogoutOpen && (
-          <div
-            className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4"
-            role="alertdialog"
-            aria-modal="true"
-            aria-labelledby="staff-logout-confirm-title"
-          >
-            <div className="bg-white w-full max-w-sm rounded-2xl border border-slate-200 shadow-2xl p-5 space-y-4 animate-view">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center shrink-0">
-                  <LogOut className="w-5 h-5" />
+        {confirmStaffLogoutOpen &&
+          createPortal(
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center p-3"
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="staff-logout-confirm-title"
+            >
+              <div className="w-full max-w-md max-h-[85vh] overflow-y-auto overflow-x-hidden bg-white border border-slate-200 shadow-2xl rounded-2xl p-5 space-y-4 animate-view">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center shrink-0">
+                    <LogOut className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <h3
+                      id="staff-logout-confirm-title"
+                      className="text-base font-extrabold text-slate-900"
+                    >
+                      Konfirmasi Logout
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                      Apakah Anda yakin ingin keluar dari akun?
+                    </p>
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <h3
-                    id="staff-logout-confirm-title"
-                    className="text-base font-extrabold text-slate-900"
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmStaffLogoutOpen(false)}
+                    className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
                   >
-                    Konfirmasi Logout
-                  </h3>
-                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                    Apakah Anda yakin ingin keluar dari akun?
-                  </p>
+                    Batal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmStaffLogoutOpen(false);
+                      onLogout();
+                    }}
+                    className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Ya, Keluar</span>
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setConfirmStaffLogoutOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmStaffLogoutOpen(false);
-                    onClose();
-                    onLogout();
-                  }}
-                  className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Ya, Keluar</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+            </div>,
+            document.body
+          )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
