@@ -38,7 +38,9 @@ import {
   sanitizeParThresholds,
   sanitizePencairanColumns,
   sanitizeRekapSheetConfig,
+  sanitizeTableCustomizations,
 } from '../utils/excelParser';
+import { normalizeNotificationSound } from '../utils/notificationSound';
 import type {
   AdmChecklistMap,
   AdminNotification,
@@ -56,6 +58,7 @@ import type {
   RekapSheetConfig,
   StaffMissionItem,
   StaffTargetReport,
+  TableCustomizationsMap,
   UserProfile,
 } from '../types/branch';
 
@@ -89,20 +92,155 @@ function sanitizePrimitive(val: unknown): string | number | boolean {
   }
   if (typeof val === 'boolean') return val;
   if (val === null || val === undefined) return '';
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? '' : val.toISOString();
+  }
   return String(val).slice(0, 500);
 }
 
-function sanitizeRowForFirestore(row: Record<string, unknown>): Record<string, unknown> {
+function sanitizeFirestoreKey(rawKey: string, maxLen = 80): string {
+  const trimmed = String(rawKey || '').slice(0, maxLen);
+  if (!trimmed) return '';
+  if (/^__.*__$/.test(trimmed)) {
+    const inner = trimmed.replace(/^_+|_+$/g, '') || 'empty';
+    return `col_${inner}`.slice(0, maxLen);
+  }
+  return trimmed;
+}
+
+function deepNormalizeForFirestore(value: unknown): unknown {
+  if (
+    value === undefined ||
+    typeof value === 'function' ||
+    typeof value === 'symbol'
+  ) {
+    return undefined;
+  }
+  if (value === null) return null;
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : 0;
+  }
+  if (typeof value === 'boolean' || typeof value === 'string') {
+    return value;
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? '' : value.toISOString();
+  }
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+      const normalizedItem = deepNormalizeForFirestore(value[i]);
+      if (normalizedItem !== undefined) {
+        out.push(normalizedItem);
+      }
+    }
+    return out;
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const safeKey = sanitizeFirestoreKey(k, 120);
+      if (!safeKey || v === undefined) continue;
+      const normalizedVal = deepNormalizeForFirestore(v);
+      if (normalizedVal === undefined) continue;
+      out[safeKey] = normalizedVal;
+    }
+    return out;
+  }
+  return String(value);
+}
+
+export function sanitizeFirestorePayload<T>(payload: T): T {
+  const normalized = deepNormalizeForFirestore(payload);
+  return JSON.parse(JSON.stringify(normalized ?? {})) as T;
+}
+
+function sanitizeMarginTablesForFirestore(
+  raw: unknown
+): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const cleaned = deepNormalizeForFirestore(raw);
+  if (!cleaned || typeof cleaned !== 'object' || Array.isArray(cleaned)) {
+    return {};
+  }
+  return cleaned as Record<string, unknown>;
+}
+
+async function resolveActiveAuthUidForWrite(
+  fallbackUid?: string
+): Promise<string> {
+  try {
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
+  } catch {
+    // ignore authStateReady errors and fall back to currentUser
+  }
+  const activeUid = String(auth.currentUser?.uid || '').trim();
+  if (activeUid) return activeUid;
+  return String(fallbackUid || '').trim();
+}
+
+function trimTrailingEmptyPrimitives(
+  arr: (string | number | boolean)[]
+): (string | number | boolean)[] {
+  let end = arr.length;
+  while (end > 0 && arr[end - 1] === '') {
+    end -= 1;
+  }
+  return arr.slice(0, end);
+}
+
+function sanitizeRowForFirestore(
+  row: Record<string, unknown>,
+  rowIndex: number,
+  options?: { dropDuplicateNamedKeys?: boolean }
+): Record<string, unknown> {
   const clean: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(row)) {
-    const safeKey = k.slice(0, 80);
+  const dropDuplicateNamedKeys = Boolean(options?.dropDuplicateNamedKeys);
+  const hasColsArray = Array.isArray(row._cols);
+
+  for (const [k, v] of Object.entries(row || {})) {
+    const safeKey = sanitizeFirestoreKey(k, 80);
     if (!safeKey) continue;
+    if (safeKey === '_colHeaders' && rowIndex > 0) {
+      continue;
+    }
+    if (
+      dropDuplicateNamedKeys &&
+      hasColsArray &&
+      safeKey !== '_cols' &&
+      safeKey !== '_colHeaders' &&
+      safeKey !== '_rowIndex' &&
+      safeKey !== '_sheet'
+    ) {
+      continue;
+    }
+
     if (Array.isArray(v)) {
-      clean[safeKey] = v.slice(0, 120).map(sanitizePrimitive);
+      const maxLen = Math.min(v.length, 120);
+      const safeArr: (string | number | boolean)[] = [];
+      for (let i = 0; i < maxLen; i += 1) {
+        safeArr.push(sanitizePrimitive(v[i]));
+      }
+      clean[safeKey] =
+        safeKey === '_cols' ? trimTrailingEmptyPrimitives(safeArr) : safeArr;
     } else if (v && typeof v === 'object') {
+      if (v instanceof Date) {
+        clean[safeKey] = sanitizePrimitive(v);
+      }
       continue;
     } else {
-      clean[safeKey] = sanitizePrimitive(v);
+      const prim = sanitizePrimitive(v);
+      if (prim === '' && hasColsArray && /^COL_\d+$/i.test(safeKey)) {
+        continue;
+      }
+      if (prim === '' && dropDuplicateNamedKeys) {
+        continue;
+      }
+      clean[safeKey] = prim;
     }
   }
   return clean;
@@ -122,28 +260,35 @@ export async function saveBranchConfigToCloud(params: {
   bulananConfig?: RekapSheetConfig;
   tahunanConfig?: RekapSheetConfig;
   parThresholds?: ParThresholdsConfig;
+  tableCustomizations?: TableCustomizationsMap;
   shareRevision?: number;
   sharedAtLabel?: string;
   sharedByName?: string;
 }): Promise<void> {
   const path = 'branchConfig/main';
+  const resolvedUid = await resolveActiveAuthUidForWrite(params.uid);
+  if (!auth.currentUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi autentikasi Firebase/Google belum aktif untuk menulis ke cloud.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, path);
+  }
+
   const resolvedShareRevision =
-    typeof params.shareRevision === 'number'
+    typeof params.shareRevision === 'number' && Number.isFinite(params.shareRevision)
       ? Math.max(0, Math.floor(params.shareRevision))
-      : typeof params.excelData.shareRevision === 'number'
+      : typeof params.excelData?.shareRevision === 'number' &&
+        Number.isFinite(params.excelData.shareRevision)
       ? Math.max(0, Math.floor(params.excelData.shareRevision))
       : undefined;
-  const resolvedSharedAtLabel = (
-    params.sharedAtLabel ??
-    params.excelData.sharedAtLabel ??
-    ''
+  const resolvedSharedAtLabel = String(
+    params.sharedAtLabel ?? params.excelData?.sharedAtLabel ?? ''
   )
     .trim()
     .slice(0, 120);
-  const resolvedSharedByName = (
-    params.sharedByName ??
-    params.excelData.sharedByName ??
-    ''
+  const resolvedSharedByName = String(
+    params.sharedByName ?? params.excelData?.sharedByName ?? ''
   )
     .trim()
     .slice(0, 120);
@@ -158,35 +303,55 @@ export async function saveBranchConfigToCloud(params: {
   const resolvedBulananConfig = sanitizeRekapSheetConfig(params.bulananConfig);
   const resolvedTahunanConfig = sanitizeRekapSheetConfig(params.tahunanConfig);
   const resolvedParThresholds = sanitizeParThresholds(params.parThresholds);
+  const resolvedTableCustomizations = sanitizeTableCustomizations(
+    params.tableCustomizations
+  );
+  const resolvedNotificationSound = normalizeNotificationSound(
+    params.notificationSound
+  );
+
+  const safeNotes = (Array.isArray(params.branchNotes) ? params.branchNotes : [])
+    .filter((n) => n !== undefined && n !== null)
+    .slice(0, 100)
+    .map((n) => String(n).slice(0, 500));
+
+  const safeMarginTables = sanitizeMarginTablesForFirestore(params.marginTables);
+
+  const cleanPayload = sanitizeFirestorePayload({
+    name: String(params.profile?.name ?? '').trim().slice(0, 120) || 'INDRA RAMADHAN',
+    idTitle: String(params.profile?.idTitle ?? '').slice(0, 160),
+    motivation: String(params.profile?.motivation ?? '').slice(0, 1000),
+    lastUpdate: String(params.profile?.lastUpdate ?? '').slice(0, 120),
+    fileName: String(params.excelData?.fileName ?? '').slice(0, 200),
+    uploadedAt: String(params.excelData?.uploadedAt ?? '').slice(0, 120),
+    branchNotes: safeNotes,
+    marginTables: safeMarginTables,
+    notificationSound: resolvedNotificationSound,
+    lainLainRange: resolvedLainLainRange,
+    monitoringColumns: resolvedMonitoringColumns,
+    parColumns: resolvedParColumns,
+    pencairanColumns: resolvedPencairanColumns,
+    bulananConfig: resolvedBulananConfig,
+    tahunanConfig: resolvedTahunanConfig,
+    parThresholds: resolvedParThresholds,
+    ...(params.tableCustomizations !== undefined
+      ? { tableCustomizations: resolvedTableCustomizations }
+      : {}),
+    ...(resolvedShareRevision !== undefined
+      ? { shareRevision: resolvedShareRevision }
+      : {}),
+    ...(params.sharedAtLabel !== undefined || resolvedSharedAtLabel
+      ? { sharedAtLabel: resolvedSharedAtLabel }
+      : {}),
+    ...(params.sharedByName !== undefined || resolvedSharedByName
+      ? { sharedByName: resolvedSharedByName }
+      : {}),
+    updatedByUid: resolvedUid,
+  });
 
   try {
     await setDoc(doc(db, 'branchConfig', 'main'), {
-      name: params.profile.name.slice(0, 120) || 'INDRA RAMADHAN',
-      idTitle: params.profile.idTitle.slice(0, 160),
-      motivation: params.profile.motivation.slice(0, 1000),
-      lastUpdate: params.profile.lastUpdate.slice(0, 120),
-      fileName: params.excelData.fileName.slice(0, 200),
-      uploadedAt: params.excelData.uploadedAt.slice(0, 120),
-      branchNotes: params.branchNotes.slice(0, 100).map((n) => String(n).slice(0, 500)),
-      marginTables: params.marginTables,
-      notificationSound: params.notificationSound || 'chime',
-      lainLainRange: resolvedLainLainRange,
-      monitoringColumns: resolvedMonitoringColumns,
-      parColumns: resolvedParColumns,
-      pencairanColumns: resolvedPencairanColumns,
-      bulananConfig: resolvedBulananConfig,
-      tahunanConfig: resolvedTahunanConfig,
-      parThresholds: resolvedParThresholds,
-      ...(resolvedShareRevision !== undefined
-        ? { shareRevision: resolvedShareRevision }
-        : {}),
-      ...(params.sharedAtLabel !== undefined || resolvedSharedAtLabel
-        ? { sharedAtLabel: resolvedSharedAtLabel }
-        : {}),
-      ...(params.sharedByName !== undefined || resolvedSharedByName
-        ? { sharedByName: resolvedSharedByName }
-        : {}),
-      updatedByUid: params.uid,
+      ...cleanPayload,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -198,15 +363,26 @@ export async function clearExcelUploadMetadataInCloud(
   uid: string
 ): Promise<boolean> {
   const path = 'branchConfig/main';
+  const resolvedUid = await resolveActiveAuthUidForWrite(uid);
+  if (!auth.currentUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi autentikasi Firebase/Google belum aktif untuk memperbarui cloud.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, path);
+  }
+  const cleanPayload = sanitizeFirestorePayload({
+    fileName: '',
+    uploadedAt: '',
+    lastUpdate: '',
+    shareRevision: 0,
+    sharedAtLabel: '',
+    sharedByName: '',
+    updatedByUid: resolvedUid,
+  });
   try {
     await updateDoc(doc(db, 'branchConfig', 'main'), {
-      fileName: '',
-      uploadedAt: '',
-      lastUpdate: '',
-      shareRevision: 0,
-      sharedAtLabel: '',
-      sharedByName: '',
-      updatedByUid: uid,
+      ...cleanPayload,
       updatedAt: serverTimestamp(),
     });
     return true;
@@ -220,6 +396,8 @@ export async function clearExcelUploadMetadataInCloud(
   }
 }
 
+const MAX_SHEET_PAYLOAD_BYTES = 850_000;
+
 export async function saveBranchSheetsToCloud(params: {
   uid: string;
   excelData: ExcelDataState;
@@ -230,19 +408,39 @@ export async function saveBranchSheetsToCloud(params: {
   ][];
 
   for (const [sheetKey, docId] of entries) {
-    const rawRows = params.excelData.sheets[sheetKey] || [];
-    const safeRows = rawRows
-      .slice(0, 2000)
-      .map((r) => sanitizeRowForFirestore(r as Record<string, unknown>));
+    const rawRows = Array.isArray(params.excelData?.sheets?.[sheetKey])
+      ? params.excelData.sheets[sheetKey].slice(0, 2000)
+      : [];
+
+    let safeRows = rawRows.map((r, idx) =>
+      sanitizeRowForFirestore((r || {}) as Record<string, unknown>, idx)
+    );
+
+    const buildCleanDoc = (rowsToSave: Record<string, unknown>[]) =>
+      sanitizeFirestorePayload({
+        sheetKey,
+        fileName: String(params.excelData?.fileName ?? '').slice(0, 200),
+        uploadedAtLabel: String(params.excelData?.uploadedAt ?? '').slice(0, 120),
+        rowCount: rowsToSave.length,
+        rows: rowsToSave,
+        updatedByUid: String(params.uid || ''),
+      });
+
+    let cleanDoc = buildCleanDoc(safeRows);
+    const estimatedBytes = new Blob([JSON.stringify(cleanDoc)]).size;
+    if (estimatedBytes > MAX_SHEET_PAYLOAD_BYTES && rawRows.length > 0) {
+      safeRows = rawRows.map((r, idx) =>
+        sanitizeRowForFirestore((r || {}) as Record<string, unknown>, idx, {
+          dropDuplicateNamedKeys: true,
+        })
+      );
+      cleanDoc = buildCleanDoc(safeRows);
+    }
+
     const path = `branchSheets/${docId}`;
     try {
       await setDoc(doc(db, 'branchSheets', docId), {
-        sheetKey,
-        fileName: params.excelData.fileName.slice(0, 200),
-        uploadedAtLabel: params.excelData.uploadedAt.slice(0, 120),
-        rowCount: safeRows.length,
-        rows: safeRows,
-        updatedByUid: params.uid,
+        ...cleanDoc,
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
@@ -256,10 +454,13 @@ export async function saveAdmChecklistToCloud(params: {
   items: AdmChecklistMap;
 }): Promise<void> {
   const path = 'admState/checklist';
+  const cleanPayload = sanitizeFirestorePayload({
+    items: params.items || {},
+    updatedByUid: String(params.uid || ''),
+  });
   try {
     await setDoc(doc(db, 'admState', 'checklist'), {
-      items: params.items,
-      updatedByUid: params.uid,
+      ...cleanPayload,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

@@ -1213,12 +1213,16 @@ export function computeBranchAnalysis({
     ctapSum.tidakBergerakClient + ctapSum.kaburPindahClient;
   const risikoBeratOs = ctapSum.tidakBergerakOs + ctapSum.kaburPindahOs;
 
+  // Di sheet CTAP bagian Hari (AI–AR), Kategori (AS–AX), dan Produk (BA–BL),
+  // posisi kolom nominal OS dan jumlah klien pada sumber berada terbalik dari pasangan Status (P–AG).
+  // Tukar pemetaan client & os agar jumlah klien, nominal Rupiah, label Puncak/Tertinggi,
+  // serta panjang batang di menu Analisa selalu membaca variabel yang benar.
   const weekdayRaw = [
-    { key: 'senin', label: 'Senin', client: ctapSum.seninClient, os: ctapSum.seninOs },
-    { key: 'selasa', label: 'Selasa', client: ctapSum.selasaClient, os: ctapSum.selasaOs },
-    { key: 'rabu', label: 'Rabu', client: ctapSum.rabuClient, os: ctapSum.rabuOs },
-    { key: 'kamis', label: 'Kamis', client: ctapSum.kamisClient, os: ctapSum.kamisOs },
-    { key: 'jumat', label: 'Jumat', client: ctapSum.jumatClient, os: ctapSum.jumatOs },
+    { key: 'senin', label: 'Senin', client: ctapSum.seninOs, os: ctapSum.seninClient },
+    { key: 'selasa', label: 'Selasa', client: ctapSum.selasaOs, os: ctapSum.selasaClient },
+    { key: 'rabu', label: 'Rabu', client: ctapSum.rabuOs, os: ctapSum.rabuClient },
+    { key: 'kamis', label: 'Kamis', client: ctapSum.kamisOs, os: ctapSum.kamisClient },
+    { key: 'jumat', label: 'Jumat', client: ctapSum.jumatOs, os: ctapSum.jumatClient },
   ];
   const weekdayOsTotal = weekdayRaw.reduce((acc, d) => acc + d.os, 0);
   const weekdays: CtapBucketItem[] = weekdayRaw.map((d) => ({
@@ -1228,9 +1232,9 @@ export function computeBranchAnalysis({
   const peakWeekday = pickTopBucket(weekdays);
 
   const categoryRaw = [
-    { key: 'khusus', label: 'Khusus', client: ctapSum.khususClient, os: ctapSum.khususOs },
-    { key: 'nonTopUp', label: 'Non Top-Up', client: ctapSum.nonTopUpClient, os: ctapSum.nonTopUpOs },
-    { key: 'reguler', label: 'Reguler', client: ctapSum.regulerClient, os: ctapSum.regulerOs },
+    { key: 'khusus', label: 'Khusus', client: ctapSum.khususOs, os: ctapSum.khususClient },
+    { key: 'nonTopUp', label: 'Non Top-Up', client: ctapSum.nonTopUpOs, os: ctapSum.nonTopUpClient },
+    { key: 'reguler', label: 'Reguler', client: ctapSum.regulerOs, os: ctapSum.regulerClient },
   ];
   const categoryOsTotal = categoryRaw.reduce((acc, c) => acc + c.os, 0);
   const categories: CtapBucketItem[] = categoryRaw.map((c) => ({
@@ -1240,26 +1244,26 @@ export function computeBranchAnalysis({
   const peakCategory = pickTopBucket(categories);
 
   const productRaw = [
-    { key: 'pUmum', label: 'P. Umum', client: ctapSum.pUmumClient, os: ctapSum.pUmumOs },
+    { key: 'pUmum', label: 'P. Umum', client: ctapSum.pUmumOs, os: ctapSum.pUmumClient },
     {
       key: 'pMikroBisnis',
       label: 'P. Mikro Bisnis',
-      client: ctapSum.pMikroBisnisClient,
-      os: ctapSum.pMikroBisnisOs,
+      client: ctapSum.pMikroBisnisOs,
+      os: ctapSum.pMikroBisnisClient,
     },
-    { key: 'pArta', label: 'P. Arta', client: ctapSum.pArtaClient, os: ctapSum.pArtaOs },
+    { key: 'pArta', label: 'P. Arta', client: ctapSum.pArtaOs, os: ctapSum.pArtaClient },
     {
       key: 'pRenovasi',
       label: 'P. Renovasi',
-      client: ctapSum.pRenovasiClient,
-      os: ctapSum.pRenovasiOs,
+      client: ctapSum.pRenovasiOs,
+      os: ctapSum.pRenovasiClient,
     },
-    { key: 'ppd', label: 'PPD', client: ctapSum.ppdClient, os: ctapSum.ppdOs },
+    { key: 'ppd', label: 'PPD', client: ctapSum.ppdOs, os: ctapSum.ppdClient },
     {
       key: 'pSanitasi',
       label: 'P. Sanitasi',
-      client: ctapSum.pSanitasiClient,
-      os: ctapSum.pSanitasiOs,
+      client: ctapSum.pSanitasiOs,
+      os: ctapSum.pSanitasiClient,
     },
   ];
   const productOsTotal = productRaw.reduce((acc, p) => acc + p.os, 0);

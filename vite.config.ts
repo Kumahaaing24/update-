@@ -8,7 +8,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 export default defineConfig(() => {
   const buildId = String(Date.now());
   const versionPayload = JSON.stringify(
-    { version: '1.0.0', buildId },
+    { version: '1.0.1', buildId },
     null,
     2
   );
@@ -41,7 +41,7 @@ export default defineConfig(() => {
         manifest: false,
         injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         },
         devOptions: {
           enabled: true,

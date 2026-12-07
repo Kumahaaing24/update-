@@ -19,7 +19,9 @@ import {
   type DetailParStaffRow,
 } from '../utils/detailParAnalytics';
 import { formatNumberID, formatRupiah } from '../utils/formatters';
+import { useTableCustomization } from '../contexts/TableCustomizationContext';
 import { getSheetRowsCaseInsensitive } from '../utils/excelParser';
+import { TableFullscreenWrapper } from './TableFullscreenWrapper';
 
 interface DetailParBulananSectionProps {
   sheets: ExcelSheetsMap;
@@ -164,6 +166,7 @@ export function DetailParBulananSection({
   staffFilterCandidates = null,
   staffFilterNik = null,
 }: DetailParBulananSectionProps) {
+  const { getCustomHeader } = useTableCustomization();
   const [selectedStaff, setSelectedStaff] = useState<string>('ALL');
   const [tableSearch, setTableSearch] = useState<string>('');
   const parTableScrollRef = useRef<HTMLDivElement>(null);
@@ -936,9 +939,23 @@ export function DetailParBulananSection({
           </div>
         </div>
 
-        <div
-          ref={parTableScrollRef}
-          className="table-scroll-x rounded-xl border border-slate-200 max-h-[540px]"
+        <TableFullscreenWrapper
+          title="Rekap PAR Bulanan per Staf"
+          subtitle={`${tableFilteredRows.length} staf · Kolom No & Nama Staf terkunci`}
+          scrollRef={parTableScrollRef}
+          maxHeightClass="max-h-[540px]"
+          tableId="par_rekap_bulanan"
+          defaultSheet="CTAP"
+          defaultStartCol="A"
+          defaultEndCol="BL"
+          defaultHeaderRow={1}
+          defaultDataStartRow={3}
+          builtinColumns={[
+            { key: 'no', defaultLabel: 'No', lockMapping: true },
+            { key: 'namaStaf', defaultLabel: 'Nama Staf', lockMapping: true },
+            { key: 'rekPar', defaultLabel: 'Rek PAR', lockMapping: true },
+            { key: 'agtPar', defaultLabel: 'Agt PAR', lockMapping: true },
+          ]}
         >
           <table className="w-max min-w-full text-left border-collapse text-[11px]">
             <thead className="bg-[#004d4d] text-white sticky top-0 z-20">
@@ -948,19 +965,19 @@ export function DetailParBulananSection({
                   rowSpan={2}
                   className="py-2 px-2 text-center font-bold sticky left-0 z-30 bg-[#004d4d] border-r border-teal-700/70 w-[44px] min-w-[44px] max-w-[44px]"
                 >
-                  No
+                  {getCustomHeader('par_rekap_bulanan', 'no', 'No')}
                 </th>
                 <th
                   rowSpan={2}
-                  className="py-2 px-3 text-left font-bold sticky left-[44px] z-30 bg-[#004d4d] border-r border-teal-700/80 min-w-[155px] shadow-[2px_0_4px_rgba(0,0,0,0.08)]"
+                  className="py-2 px-3 text-left font-bold sticky left-[44px] z-30 bg-[#004d4d] border-r border-teal-700/80 min-w-[155px] sticky-col-shadow-dark"
                 >
-                  Nama Staf
+                  {getCustomHeader('par_rekap_bulanan', 'namaStaf', 'Nama Staf')}
                 </th>
                 <th rowSpan={2} className="py-2 px-2.5 text-right font-bold border-r border-teal-700/70">
-                  Rek PAR
+                  {getCustomHeader('par_rekap_bulanan', 'rekPar', 'Rek PAR')}
                 </th>
                 <th rowSpan={2} className="py-2 px-2.5 text-right font-bold border-r border-teal-700/70">
-                  Agt PAR
+                  {getCustomHeader('par_rekap_bulanan', 'agtPar', 'Agt PAR')}
                 </th>
                 <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
                   Minggu Ke-1
@@ -1090,11 +1107,11 @@ export function DetailParBulananSection({
                 </tr>
               ) : (
                 tableFilteredRows.map((row) => (
-                  <tr key={row.rowKey} className="hover:bg-teal-50/40 transition-colors">
-                    <td className="py-2 px-2 text-center font-mono tabular-nums text-slate-500 sticky left-0 z-10 bg-white border-r border-slate-100 w-[44px] min-w-[44px] max-w-[44px]">
+                  <tr key={row.rowKey} className="group hover:bg-teal-50/40 transition-colors">
+                    <td className="py-2 px-2 text-center font-mono tabular-nums text-slate-500 sticky left-0 z-10 bg-white group-hover:bg-teal-50 border-r border-slate-100 w-[44px] min-w-[44px] max-w-[44px]">
                       {row.no}
                     </td>
-                    <td className="py-2 px-3 font-bold text-slate-900 sticky left-[44px] z-10 bg-white border-r border-slate-200 whitespace-nowrap shadow-[2px_0_4px_rgba(0,0,0,0.04)]">
+                    <td className="py-2 px-3 font-bold text-slate-900 sticky left-[44px] z-10 bg-white group-hover:bg-teal-50 border-r border-slate-200 whitespace-nowrap sticky-col-shadow">
                       {row.namaStaf}
                     </td>
                     <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold">
@@ -1191,7 +1208,7 @@ export function DetailParBulananSection({
                   <td className="py-2.5 px-2 text-center sticky left-0 z-30 bg-[#003838] border-r border-teal-700/70 w-[44px] min-w-[44px] max-w-[44px]">
                     —
                   </td>
-                  <td className="py-2.5 px-3 text-left sticky left-[44px] z-30 bg-[#003838] border-r border-teal-700/80 whitespace-nowrap">
+                  <td className="py-2.5 px-3 text-left sticky left-[44px] z-30 bg-[#003838] border-r border-teal-700/80 whitespace-nowrap sticky-col-shadow-dark">
                     TOTAL ({tableFilteredRows.length} Staf)
                   </td>
                   <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
@@ -1273,7 +1290,7 @@ export function DetailParBulananSection({
               </tfoot>
             )}
           </table>
-        </div>
+        </TableFullscreenWrapper>
       </div>
     </div>
   );

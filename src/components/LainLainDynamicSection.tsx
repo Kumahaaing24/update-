@@ -10,15 +10,29 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { GenericSheetRow, LainLainRangeConfig } from '../types/branch';
+import type {
+  GenericSheetRow,
+  LainLainRangeConfig,
+  TableCustomizationEntry,
+} from '../types/branch';
 import {
   DEFAULT_LAIN_LAIN_RANGE,
   excelColLetterToIndex,
+  getSheetRowsCaseInsensitive,
+  indexToExcelColLetter,
   isSummaryRow,
   matchesStaffFilter,
+  sanitizeExcelColLetter,
   sanitizeLainLainRange,
 } from '../utils/excelParser';
-import { formatNumberID, parseNumericValue } from '../utils/formatters';
+import {
+  formatNumberID,
+  isStrictDateLikeValue,
+  parseNumericValue,
+} from '../utils/formatters';
+import { useTableCustomization } from '../contexts/TableCustomizationContext';
+import { TableFullscreenWrapper } from './TableFullscreenWrapper';
+import { TwoLineDateCell } from './TwoLineDateCell';
 
 interface LainLainDynamicSectionProps {
   rows: GenericSheetRow[];
@@ -53,6 +67,7 @@ interface ParsedColumnMeta {
   group: ColumnThemeGroup;
   isPercent: boolean;
   useRatioScale: boolean;
+  isDateCol: boolean;
   isNumeric: boolean;
   isLongText: boolean;
   isCenterListCol: boolean;
@@ -499,12 +514,22 @@ function detectColumnGroup(
 
 function parseUnifiedLainLainTable(
   rows: GenericSheetRow[],
-  rangeConfig?: LainLainRangeConfig
+  rangeConfig?: LainLainRangeConfig,
+  customEntry?: TableCustomizationEntry
 ): ParsedLainLainTable | null {
   const { topHeaders, matrixRows } = buildMatrixFromGenericRows(rows);
   if (matrixRows.length === 0) return null;
 
-  const effectiveRange = sanitizeLainLainRange(rangeConfig);
+  const baseRange = sanitizeLainLainRange(rangeConfig);
+  const effectiveRange = customEntry
+    ? sanitizeLainLainRange({
+        startCol: customEntry.startCol || baseRange.startCol,
+        endCol: customEntry.endCol || baseRange.endCol,
+        headerRow: customEntry.headerRow || baseRange.headerRow,
+        dataStartRow: customEntry.dataStartRow || baseRange.dataStartRow,
+        dataEndRow: baseRange.dataEndRow,
+      })
+    : baseRange;
   const isDefaultHeaderAndStart =
     effectiveRange.headerRow === DEFAULT_LAIN_LAIN_RANGE.headerRow &&
     effectiveRange.dataStartRow === DEFAULT_LAIN_LAIN_RANGE.dataStartRow;
@@ -562,26 +587,48 @@ function parseUnifiedLainLainTable(
       ? Math.min(Math.max(colStartIdx, rawEndIdx), maxLen - 1)
       : maxLen - 1;
 
-  // Skip empty separator columns (such as column N) and technical keys within selected A..Z bounds
-  const activeOrigCols: number[] = [];
+  const customMapping = customEntry?.customMapping || {};
+  const customHeaders = customEntry?.customHeaders || {};
+
+  // Skip empty separator columns and auto-hide columns whose Excel header is empty
+  const activeColSpecs: { origCol: number; baseLetter: string; displayHeader: string }[] = [];
   for (let c = colStartIdx; c <= colEndIdx; c++) {
-    const hText = cleanCellText(headerRow[c]);
+    const baseLetter = indexToExcelColLetter(c);
+    const mappedLetter = sanitizeExcelColLetter(
+      customMapping[baseLetter],
+      baseLetter
+    );
+    const sourceCol = Math.max(0, excelColLetterToIndex(mappedLetter));
+    const hText = cleanCellText(headerRow[sourceCol]);
     if (isTechnicalKey(hText)) continue;
-    const hasData = dataRows.some((r) => cleanCellText(r.cells[c]) !== '');
-    if ((hText !== '' && !isPlaceholderColKey(hText)) || hasData) {
-      activeOrigCols.push(c);
+    const isHeaderEmpty = hText === '' || isPlaceholderColKey(hText);
+    if (customEntry) {
+      // Auto-Hide: jika sel header di sheet Excel kosong, otomatis sembunyikan kolom
+      if (isHeaderEmpty) continue;
+      const customLabel = customHeaders[baseLetter]?.trim();
+      activeColSpecs.push({
+        origCol: sourceCol,
+        baseLetter,
+        displayHeader: customLabel || hText,
+      });
+    } else {
+      const hasData = dataRows.some((r) => cleanCellText(r.cells[sourceCol]) !== '');
+      if (!isHeaderEmpty || hasData) {
+        activeColSpecs.push({
+          origCol: sourceCol,
+          baseLetter,
+          displayHeader: isHeaderEmpty
+            ? `Kolom ${activeColSpecs.length + 1}`
+            : hText,
+        });
+      }
     }
   }
 
-  if (activeOrigCols.length === 0) return null;
+  if (activeColSpecs.length === 0) return null;
 
-  const compactHeaders = activeOrigCols.map((origCol, localIdx) => {
-    const raw = cleanCellText(headerRow[origCol]);
-    if (!raw || isPlaceholderColKey(raw)) {
-      return `Kolom ${localIdx + 1}`;
-    }
-    return raw;
-  });
+  const activeOrigCols = activeColSpecs.map((spec) => spec.origCol);
+  const compactHeaders = activeColSpecs.map((spec) => spec.displayHeader);
   const compactHeadersUpper = compactHeaders.map((h) => h.toUpperCase());
 
   const compactRows: ParsedRowEntry[] = dataRows
@@ -647,9 +694,24 @@ function parseUnifiedLainLainTable(
       upperLabel.includes('BELUM DIPANTAU') ||
       (group === 'daftar_center' && !/NAMA/i.test(upperLabel));
 
+    const isStaffCol =
+      /NAMA\s*(STAF|OFFICER|KARYAWAN|PEGAWAI|AO|FO)/i.test(label) ||
+      /^(STAF|OFFICER|PEGAWAI|NAMA)$/i.test(label);
+
+    const dateLikeCount = nonEmptyVals.filter((v) =>
+      isStrictDateLikeValue(v, label)
+    ).length;
+    const isDateCol =
+      !isPercent &&
+      !isCenterListCol &&
+      !isStaffCol &&
+      nonEmptyVals.length > 0 &&
+      dateLikeCount / nonEmptyVals.length >= 0.5;
+
     const isNumeric =
       !isPercent &&
       !isCenterListCol &&
+      !isDateCol &&
       nonEmptyVals.length > 0 &&
       numericCount / nonEmptyVals.length >= 0.6;
 
@@ -680,11 +742,10 @@ function parseUnifiedLainLainTable(
     });
     const isLongText =
       isCenterListCol ||
-      (!isNumeric && !isPercent && (maxTextLen >= 24 || hasMultilineOrList));
-
-    const isStaffCol =
-      /NAMA\s*(STAF|OFFICER|KARYAWAN|PEGAWAI|AO|FO)/i.test(label) ||
-      /^(STAF|OFFICER|PEGAWAI|NAMA)$/i.test(label);
+      (!isNumeric &&
+        !isPercent &&
+        !isDateCol &&
+        (maxTextLen >= 24 || hasMultilineOrList));
 
     return {
       index: colIdx,
@@ -694,6 +755,7 @@ function parseUnifiedLainLainTable(
       group,
       isPercent,
       useRatioScale,
+      isDateCol,
       isNumeric,
       isLongText,
       isCenterListCol,
@@ -710,7 +772,12 @@ function parseUnifiedLainLainTable(
   );
   if (labelColIndex === -1) {
     labelColIndex = columns.findIndex(
-      (c) => !c.isNumeric && !c.isPercent && !c.isIndexCol && !c.isCenterListCol
+      (c) =>
+        !c.isNumeric &&
+        !c.isPercent &&
+        !c.isDateCol &&
+        !c.isIndexCol &&
+        !c.isCenterListCol
     );
   }
   if (labelColIndex === -1) labelColIndex = 0;
@@ -1081,9 +1148,29 @@ export function LainLainDynamicSection({
     }
   };
 
+  const { sheets: contextSheets, tableCustomizations } = useTableCustomization();
+  const activeLainLainCustom = tableCustomizations['progres_lainlain'];
+
+  const effectiveSourceRows = useMemo(() => {
+    const customSheet = activeLainLainCustom?.sheet?.trim();
+    if (customSheet && customSheet.toUpperCase() !== 'LAIN-LAIN') {
+      const fromContext = getSheetRowsCaseInsensitive(
+        contextSheets,
+        customSheet
+      );
+      if (fromContext.length > 0) return fromContext;
+    }
+    return rows;
+  }, [rows, contextSheets, activeLainLainCustom?.sheet]);
+
   const parsedTable = useMemo(
-    () => parseUnifiedLainLainTable(rows, effectiveRange),
-    [rows, effectiveRange]
+    () =>
+      parseUnifiedLainLainTable(
+        effectiveSourceRows,
+        effectiveRange,
+        activeLainLainCustom
+      ),
+    [effectiveSourceRows, effectiveRange, activeLainLainCustom]
   );
 
   const activeStaffFilter =
@@ -1492,18 +1579,45 @@ export function LainLainDynamicSection({
                 : 'Belum ada data untuk ditampilkan.'}
             </div>
           ) : (
-            <div className="table-scroll-x w-full border border-slate-300 rounded-xl overflow-x-auto overflow-y-auto max-h-[540px]">
+            <TableFullscreenWrapper
+              tableId="progres_lainlain"
+              rangeNative
+              defaultSheet="LAIN-LAIN"
+              defaultStartCol={effectiveRange.startCol}
+              defaultEndCol={effectiveRange.endCol}
+              defaultHeaderRow={effectiveRange.headerRow}
+              defaultDataStartRow={effectiveRange.dataStartRow}
+              getSaveTableCustomizationExtraConfig={(savedEntry) => ({
+                lainLainRange: sanitizeLainLainRange({
+                  startCol: savedEntry.startCol,
+                  endCol: savedEntry.endCol,
+                  headerRow: savedEntry.headerRow || effectiveRange.headerRow,
+                  dataStartRow:
+                    savedEntry.dataStartRow || effectiveRange.dataStartRow,
+                  dataEndRow: effectiveRange.dataEndRow,
+                }),
+              })}
+              getResetTableCustomizationExtraConfig={() => ({
+                lainLainRange: { ...DEFAULT_LAIN_LAIN_RANGE },
+              })}
+              title="Data Pendukung Lain-Lain"
+              subtitle={`${visibleRows.length} baris · Kolom pertama & judul terkunci`}
+              maxHeightClass="max-h-[540px]"
+              borderClassName="border-slate-300"
+            >
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="sticky top-0 z-20 shadow-[0_1px_0_#cbd5e1]">
                   <tr>
                     {parsedTable.columns.map((col, cIdx) => {
                       const stickyHeaderCls =
                         cIdx === 0
-                          ? 'sticky left-0 z-30 shadow-[1px_0_0_#cbd5e1]'
+                          ? 'sticky left-0 z-30 sticky-col-shadow'
                           : '';
                       const headerBgCls = getHeaderCellClasses(col.group);
                       const alignCls = col.isCenterListCol
                         ? 'min-w-[250px] max-w-[360px] whitespace-normal text-left leading-snug'
+                        : col.isDateCol
+                        ? 'min-w-[116px] text-center whitespace-nowrap'
                         : col.isPercent
                         ? 'min-w-[92px] max-w-[110px] whitespace-normal text-center leading-tight'
                         : col.isNumeric
@@ -1543,10 +1657,26 @@ export function LainLainDynamicSection({
                           isStickyLeft
                         );
                         const stickyCellCls = isStickyLeft
-                          ? 'sticky left-0 z-10 shadow-[1px_0_0_#cbd5e1]'
+                          ? 'sticky left-0 z-10 sticky-col-shadow'
                           : '';
                         const cellBorderCls =
                           'border-r border-slate-200/80 last:border-r-0';
+
+                        // Kolom Tanggal (2 baris: Hari di atas, DD MMM YYYY di bawah)
+                        if (col.isDateCol) {
+                          return (
+                            <td
+                              key={col.index}
+                              className={`py-2.5 px-3 align-middle text-center whitespace-nowrap ${cellThemeCls} ${cellBorderCls} ${stickyCellCls}`}
+                            >
+                              {row.isSummary ? (
+                                textVal || '-'
+                              ) : (
+                                <TwoLineDateCell value={rawVal} />
+                              )}
+                            </td>
+                          );
+                        }
 
                         // Persentase + Excel-style green-teal data bar inside cell
                         if (col.isPercent) {
@@ -1633,7 +1763,7 @@ export function LainLainDynamicSection({
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableFullscreenWrapper>
           )}
         </>
       )}

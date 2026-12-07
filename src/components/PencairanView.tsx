@@ -1,11 +1,9 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import {
   Banknote,
   CheckCircle2,
   Coins,
-  RotateCcw,
   Search,
-  SlidersHorizontal,
   Wallet,
 } from 'lucide-react';
 import type {
@@ -23,13 +21,15 @@ import {
   sanitizePencairanColumns,
 } from '../utils/excelParser';
 import {
-  formatExcelDateWithWeekday,
   formatNumberID,
   formatRupiah,
+  formatTwoLineDateSearchText,
   getExcelDateMonthWeek,
   parseNumericValue,
-  splitExcelDateWeekdayParts,
 } from '../utils/formatters';
+import { useTableCustomization } from '../contexts/TableCustomizationContext';
+import { TableFullscreenWrapper } from './TableFullscreenWrapper';
+import { TwoLineDateCell } from './TwoLineDateCell';
 
 interface PencairanViewProps {
   sheets: ExcelSheetsMap;
@@ -48,8 +48,8 @@ interface MappedPencairanRow {
   statusPinjaman: string;
   namaStaf: string;
   jangkaWaktu: string;
-  tglCairParts: { weekday: string; dateText: string };
-  tglCairFull: string;
+  rawTglCair: unknown;
+  tglCairSearch: string;
   jmlPencairan: number;
   osPokok: number;
   netDisburse: number;
@@ -82,13 +82,13 @@ function formatPoinTotal(rows: MappedPencairanRow[]): string {
 export function PencairanView({
   sheets,
   profile,
-  canEditColumns = false,
   pencairanColumns,
   onApplyPencairanColumns,
   onResetPencairanColumns,
 }: PencairanViewProps) {
   const [filterType, setFilterType] = useState<PencairanFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const { getCustomHeader } = useTableCustomization();
   const sessionFilter = useMemo(
     () => createGlobalStaffSessionFilter(profile),
     [profile]
@@ -96,51 +96,11 @@ export function PencairanView({
   const staffFilterName = sessionFilter.isStaffRestricted
     ? sessionFilter.displayName
     : null;
-  const effectiveCanEditColumns =
-    canEditColumns && sessionFilter.canEditBranchConfig;
 
   const effectiveCols = useMemo(
     () => sanitizePencairanColumns(pencairanColumns),
     [pencairanColumns]
   );
-  const [draftCols, setDraftCols] =
-    useState<PencairanColumnsConfig>(effectiveCols);
-
-  useEffect(() => {
-    setDraftCols(effectiveCols);
-  }, [effectiveCols]);
-
-  const handleColFieldChange = (
-    key: keyof PencairanColumnsConfig,
-    raw: string
-  ) => {
-    const clean = raw
-      .toUpperCase()
-      .replace(/[^A-Z]/g, '')
-      .slice(0, 3);
-    setDraftCols((prev) => ({
-      ...prev,
-      [key]: clean,
-    }));
-  };
-
-  const handleApplyCols = () => {
-    const sanitized = sanitizePencairanColumns(draftCols);
-    setDraftCols(sanitized);
-    if (onApplyPencairanColumns) {
-      onApplyPencairanColumns(sanitized);
-    }
-  };
-
-  const handleResetCols = () => {
-    const resetCfg = { ...DEFAULT_PENCAIRAN_COLUMNS };
-    setDraftCols(resetCfg);
-    if (onResetPencairanColumns) {
-      onResetPencairanColumns();
-    } else if (onApplyPencairanColumns) {
-      onApplyPencairanColumns(resetCfg);
-    }
-  };
 
   const mappedRows = useMemo<MappedPencairanRow[]>(() => {
     const rawRows = getSheetRowsCaseInsensitive(
@@ -213,8 +173,8 @@ export function PencairanView({
         statusPinjaman,
         namaStaf,
         jangkaWaktu,
-        tglCairParts: splitExcelDateWeekdayParts(rawTglCair),
-        tglCairFull: formatExcelDateWithWeekday(rawTglCair),
+        rawTglCair,
+        tglCairSearch: formatTwoLineDateSearchText(rawTglCair),
         jmlPencairan,
         osPokok,
         netDisburse,
@@ -252,7 +212,7 @@ export function PencairanView({
         item.center.toLowerCase().includes(q) ||
         item.namaStaf.toLowerCase().includes(q) ||
         item.jangkaWaktu.toLowerCase().includes(q) ||
-        item.tglCairFull.toLowerCase().includes(q) ||
+        item.tglCairSearch.toLowerCase().includes(q) ||
         item.poin.toLowerCase().includes(q) ||
         item.weekLabel.toLowerCase().includes(q)
     );
@@ -445,158 +405,95 @@ export function PencairanView({
           </div>
         </div>
 
-        {/* Bar Pengaturan Referensi Kolom Dinamis (Khusus Manajer, Asmen, MSA/FSA) */}
-        {effectiveCanEditColumns && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 sm:p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                <SlidersHorizontal className="w-3.5 h-3.5 text-[#0f5c63] shrink-0" />
-                <span>Referensi Kolom DETAIL PENCAIRAN dan TPK</span>
-              </div>
-              <span className="text-[11px] font-semibold text-[#0f5c63] bg-white border border-teal-200/80 px-2 py-0.5 rounded-md tabular-nums">
-                Ctr {effectiveCols.center} · Nama {effectiveCols.namaAnggota}{' '}
-                · Jenis {effectiveCols.jenisPinjaman} · TopUp{' '}
-                {effectiveCols.jenisTopUp} · Status{' '}
-                {effectiveCols.statusPinjaman} · Staf {effectiveCols.namaStaf}{' '}
-                · JW {effectiveCols.jangkaWaktu} · Cair{' '}
-                {effectiveCols.tanggalCair} · Jml{' '}
-                {effectiveCols.jumlahPencairan} · OS{' '}
-                {effectiveCols.outstandingPokok} · Net{' '}
-                {effectiveCols.netDisburse} · Poin {effectiveCols.poin}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-end gap-2.5">
-              {(
-                [
-                  { key: 'center', label: 'Center', placeholder: 'A' },
-                  {
-                    key: 'namaAnggota',
-                    label: 'Nama Anggota',
-                    placeholder: 'F',
-                  },
-                  {
-                    key: 'jenisPinjaman',
-                    label: 'Jenis Pinjaman',
-                    placeholder: 'I',
-                  },
-                  {
-                    key: 'jenisTopUp',
-                    label: 'Jenis Top Up',
-                    placeholder: 'S',
-                  },
-                  {
-                    key: 'statusPinjaman',
-                    label: 'Status Pinjaman',
-                    placeholder: 'L',
-                  },
-                  { key: 'namaStaf', label: 'Nama Staf', placeholder: 'J' },
-                  {
-                    key: 'jangkaWaktu',
-                    label: 'Jangka Waktu',
-                    placeholder: 'Q',
-                  },
-                  {
-                    key: 'tanggalCair',
-                    label: 'Tanggal Cair',
-                    placeholder: 'H',
-                  },
-                  {
-                    key: 'jumlahPencairan',
-                    label: 'Jml Pencairan',
-                    placeholder: 'T',
-                  },
-                  {
-                    key: 'outstandingPokok',
-                    label: 'OS Pokok',
-                    placeholder: 'V',
-                  },
-                  {
-                    key: 'netDisburse',
-                    label: 'Net Disburse',
-                    placeholder: 'W',
-                  },
-                  { key: 'poin', label: 'Poin', placeholder: 'AO' },
-                ] as {
-                  key: keyof PencairanColumnsConfig;
-                  label: string;
-                  placeholder: string;
-                }[]
-              ).map((field) => (
-                <label key={field.key} className="flex flex-col gap-1">
-                  <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
-                    {field.label}
-                  </span>
-                  <input
-                    type="text"
-                    maxLength={3}
-                    value={draftCols[field.key]}
-                    onChange={(e) =>
-                      handleColFieldChange(field.key, e.target.value)
-                    }
-                    placeholder={field.placeholder}
-                    className="w-16 px-2 py-1.5 text-xs font-bold uppercase text-center rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-[#0f5c63] focus:ring-2 focus:ring-[#0f5c63]/20 min-h-[34px]"
-                  />
-                </label>
-              ))}
-
-              <div className="flex items-center gap-2 sm:ml-auto pt-1 sm:pt-0">
-                <button
-                  type="button"
-                  onClick={handleApplyCols}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#0f5c63] hover:bg-[#0b474d] text-white font-bold text-xs transition-colors cursor-pointer whitespace-nowrap min-h-[34px]"
-                >
-                  Terapkan
-                </button>
-                <button
-                  type="button"
-                  onClick={handleResetCols}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-xs transition-colors cursor-pointer whitespace-nowrap min-h-[34px]"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reset Default</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        <div className="table-scroll-x rounded-xl border border-slate-200 max-h-[520px]">
+        <TableFullscreenWrapper
+          title="Rincian Pencairan & TPK"
+          subtitle={`${filtered.length} anggota · Kolom Center & Nama Anggota terkunci`}
+          maxHeightClass="max-h-[520px]"
+          tableId="pencairan_daftar"
+          defaultSheet="DETAIL PENCAIRAN DAN TPK"
+          defaultStartCol="A"
+          defaultEndCol="AO"
+          builtinColumns={[
+            { key: 'center', defaultLabel: 'Center', colLetter: effectiveCols.center },
+            { key: 'namaAnggota', defaultLabel: 'Nama Anggota', colLetter: effectiveCols.namaAnggota },
+            { key: 'jenisPinjaman', defaultLabel: 'Jenis Pinjaman', colLetter: effectiveCols.jenisPinjaman },
+            { key: 'statusPinjaman', defaultLabel: 'Status Pinjaman', colLetter: effectiveCols.statusPinjaman },
+            { key: 'namaStaf', defaultLabel: 'Nama Staf', colLetter: effectiveCols.namaStaf },
+            { key: 'jangkaWaktu', defaultLabel: 'Jangka Waktu', colLetter: effectiveCols.jangkaWaktu },
+            { key: 'tanggalCair', defaultLabel: 'Tanggal Cair', colLetter: effectiveCols.tanggalCair },
+            { key: 'jumlahPencairan', defaultLabel: 'Jumlah Pencairan', colLetter: effectiveCols.jumlahPencairan },
+            { key: 'outstandingPokok', defaultLabel: 'Outstanding Pokok', colLetter: effectiveCols.outstandingPokok },
+            { key: 'netDisburse', defaultLabel: 'Net Disburse', colLetter: effectiveCols.netDisburse },
+            { key: 'poin', defaultLabel: 'Poin', colLetter: effectiveCols.poin },
+            { key: 'jenisTopUp', defaultLabel: 'Jenis Top Up (Filter)', colLetter: effectiveCols.jenisTopUp },
+          ]}
+          getSaveTableCustomizationExtraConfig={(entry) => {
+            if (!entry.useRangeMode && entry.customMapping) {
+              const m = entry.customMapping;
+              const hasAnyChange = (
+                Object.keys(DEFAULT_PENCAIRAN_COLUMNS) as (keyof PencairanColumnsConfig)[]
+              ).some((k) => m[k] && m[k] !== effectiveCols[k]);
+              if (hasAnyChange) {
+                return {
+                  pencairanColumns: sanitizePencairanColumns({
+                    ...effectiveCols,
+                    ...(m.center ? { center: m.center } : {}),
+                    ...(m.namaAnggota ? { namaAnggota: m.namaAnggota } : {}),
+                    ...(m.jenisPinjaman ? { jenisPinjaman: m.jenisPinjaman } : {}),
+                    ...(m.jenisTopUp ? { jenisTopUp: m.jenisTopUp } : {}),
+                    ...(m.statusPinjaman ? { statusPinjaman: m.statusPinjaman } : {}),
+                    ...(m.namaStaf ? { namaStaf: m.namaStaf } : {}),
+                    ...(m.jangkaWaktu ? { jangkaWaktu: m.jangkaWaktu } : {}),
+                    ...(m.tanggalCair ? { tanggalCair: m.tanggalCair } : {}),
+                    ...(m.jumlahPencairan ? { jumlahPencairan: m.jumlahPencairan } : {}),
+                    ...(m.outstandingPokok ? { outstandingPokok: m.outstandingPokok } : {}),
+                    ...(m.netDisburse ? { netDisburse: m.netDisburse } : {}),
+                    ...(m.poin ? { poin: m.poin } : {}),
+                  }),
+                };
+              }
+            }
+            return undefined;
+          }}
+          getResetTableCustomizationExtraConfig={() => ({
+            pencairanColumns: { ...DEFAULT_PENCAIRAN_COLUMNS },
+          })}
+        >
           <table className="w-full min-w-[920px] text-left border-collapse text-xs">
-            <thead className="bg-[#0f5c63] text-white sticky top-0 z-10">
+            <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
               <tr>
-                <th className="py-2.5 px-2.5 font-bold text-center w-14 whitespace-nowrap">
-                  Center
+                <th className="py-2.5 px-2 font-bold text-center w-[56px] min-w-[56px] max-w-[56px] whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/10">
+                  {getCustomHeader('pencairan_daftar', 'center', 'Center')}
+                </th>
+                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-[56px] z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[125px] max-w-[190px]">
+                  {getCustomHeader('pencairan_daftar', 'namaAnggota', 'Nama Anggota')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
-                  Nama Anggota
+                  {getCustomHeader('pencairan_daftar', 'jenisPinjaman', 'Jenis Pinjaman')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
-                  Jenis Pinjaman
+                  {getCustomHeader('pencairan_daftar', 'statusPinjaman', 'Status Pinjaman')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
-                  Status Pinjaman
-                </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
-                  Nama Staf
+                  {getCustomHeader('pencairan_daftar', 'namaStaf', 'Nama Staf')}
                 </th>
                 <th className="py-2.5 px-2 font-bold text-center whitespace-nowrap">
-                  Jangka Waktu
+                  {getCustomHeader('pencairan_daftar', 'jangkaWaktu', 'Jangka Waktu')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
-                  Tanggal Cair
+                  {getCustomHeader('pencairan_daftar', 'tanggalCair', 'Tanggal Cair')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
-                  Jumlah Pencairan
+                  {getCustomHeader('pencairan_daftar', 'jumlahPencairan', 'Jumlah Pencairan')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
-                  Outstanding Pokok
+                  {getCustomHeader('pencairan_daftar', 'outstandingPokok', 'Outstanding Pokok')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
-                  Net Disburse
+                  {getCustomHeader('pencairan_daftar', 'netDisburse', 'Net Disburse')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold text-center w-14 whitespace-nowrap">
-                  Poin
+                  {getCustomHeader('pencairan_daftar', 'poin', 'Poin')}
                 </th>
               </tr>
             </thead>
@@ -611,11 +508,13 @@ export function PencairanView({
                 groupedByWeek.map((group) => (
                   <Fragment key={group.weekLabel}>
                     {showWeekHeaders && (
-                      <tr className="bg-teal-50/70 border-y border-teal-100/90 text-[11px] font-bold text-[#0f5c63]">
+                      <tr className="bg-teal-50 border-y border-teal-100/90 text-[11px] font-bold text-[#0f5c63]">
                         <td colSpan={7} className="py-2 px-2.5">
-                          <span>{group.weekLabel}</span>
-                          <span className="text-slate-500 font-semibold ml-2 tabular-nums">
-                            · {group.items.length} Anggota
+                          <span className="sticky left-2.5 inline-flex items-center">
+                            <span>{group.weekLabel}</span>
+                            <span className="text-slate-500 font-semibold ml-2 tabular-nums">
+                              · {group.items.length} Anggota
+                            </span>
                           </span>
                         </td>
                         <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
@@ -635,12 +534,12 @@ export function PencairanView({
                     {group.items.map((item, idx) => (
                       <tr
                         key={`${group.weekLabel}_${item.center}_${item.namaAnggota}_${idx}`}
-                        className="hover:bg-teal-50/40 transition-colors"
+                        className="group hover:bg-teal-50/40 transition-colors"
                       >
-                        <td className="py-2 px-2.5 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap">
+                        <td className="py-2 px-2 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap w-[56px] min-w-[56px] max-w-[56px] sticky left-0 z-10 bg-white group-hover:bg-teal-50 border-r border-slate-100">
                           {item.center}
                         </td>
-                        <td className="py-2 px-2.5 font-bold text-slate-900">
+                        <td className="py-2 px-2.5 font-bold text-slate-900 sticky left-[56px] z-10 bg-white group-hover:bg-teal-50 border-r border-slate-200/80 sticky-col-shadow min-w-[125px] max-w-[190px]">
                           {item.namaAnggota}
                         </td>
                         <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap">
@@ -669,20 +568,7 @@ export function PencairanView({
                           {item.jangkaWaktu}
                         </td>
                         <td className="py-2 px-2.5 text-center whitespace-nowrap">
-                          {item.tglCairParts.weekday ? (
-                            <>
-                              <div className="text-[11px] font-semibold text-teal-800 leading-tight">
-                                {item.tglCairParts.weekday}
-                              </div>
-                              <div className="text-[11px] font-mono tabular-nums text-slate-600 leading-tight mt-0.5">
-                                {item.tglCairParts.dateText}
-                              </div>
-                            </>
-                          ) : (
-                            <span className="font-mono tabular-nums text-slate-600">
-                              {item.tglCairParts.dateText}
-                            </span>
-                          )}
+                          <TwoLineDateCell value={item.rawTglCair} />
                         </td>
                         <td className="py-2 px-2.5 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
                           {formatRupiah(item.jmlPencairan)}
@@ -709,11 +595,15 @@ export function PencairanView({
               )}
             </tbody>
             {filtered.length > 0 && (
-              <tfoot className="bg-[#08383d] text-white font-extrabold border-t-2 border-cyan-700 sticky bottom-0">
+              <tfoot className="bg-[#08383d] text-white font-extrabold border-t-2 border-cyan-700 sticky bottom-0 z-20">
                 <tr>
-                  <td colSpan={7} className="py-3 px-2.5 text-left">
+                  <td
+                    colSpan={2}
+                    className="py-3 px-2.5 text-left whitespace-nowrap sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark"
+                  >
                     TOTAL ({filtered.length} Anggota)
                   </td>
+                  <td colSpan={5} className="py-3 px-2.5" />
                   <td className="py-3 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                     {formatRupiah(sumJmlPencairan)}
                   </td>
@@ -730,7 +620,7 @@ export function PencairanView({
               </tfoot>
             )}
           </table>
-        </div>
+        </TableFullscreenWrapper>
       </div>
     </section>
   );

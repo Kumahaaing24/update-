@@ -85,24 +85,400 @@ const ID_WEEKDAYS = [
   'Sabtu',
 ];
 
+const ID_SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+];
+
 const ID_MONTH_MAP: Record<string, number> = {
   jan: 0,
+  januari: 0,
+  january: 0,
   feb: 1,
+  februari: 1,
+  february: 1,
   mar: 2,
+  maret: 2,
+  march: 2,
   apr: 3,
+  april: 3,
   mei: 4,
   may: 4,
   jun: 5,
+  juni: 5,
+  june: 5,
   jul: 6,
+  juli: 6,
+  july: 6,
   agu: 7,
+  ags: 7,
+  agt: 7,
+  agustus: 7,
   aug: 7,
+  august: 7,
   sep: 8,
+  sept: 8,
+  september: 8,
   okt: 9,
+  oktober: 9,
   oct: 9,
+  october: 9,
   nov: 10,
+  november: 10,
   des: 11,
+  desember: 11,
   dec: 11,
+  december: 11,
 };
+
+export interface ParsedDateDisplayParts {
+  dayName: string;
+  dateLabel: string;
+  searchText: string;
+}
+
+const KNOWN_WEEKDAY_PREFIX_REGEX =
+  /^(?:minggu|senin|selasa|rabu|kamis|jumat|jum'at|sabtu|sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|wed|thu|fri|sat)\s*[,/-]\s*/i;
+
+const DATE_HEADER_HINT_REGEX =
+  /\b(TANGGAL|TGL|DATE|JATUH\s*TEMPO|TGL\s*CAIR|TGL\s*TRANSAKSI|TGL\s*SELESAI|HARI\s*\/?\s*TGL|WAKTU)\b/i;
+
+function buildCalendarDateParts(
+  year: number,
+  monthIdx: number,
+  day: number
+): ParsedDateDisplayParts | null {
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(monthIdx) ||
+    !Number.isInteger(day) ||
+    year < 1990 ||
+    year > 2100 ||
+    monthIdx < 0 ||
+    monthIdx > 11 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+  const dt = new Date(Date.UTC(year, monthIdx, day));
+  if (
+    Number.isNaN(dt.getTime()) ||
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== monthIdx ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  const dayName = ID_WEEKDAYS[dt.getUTCDay()];
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  const mmm = ID_SHORT_MONTHS[dt.getUTCMonth()];
+  const dateLabel = `${dd} ${mmm} ${dt.getUTCFullYear()}`;
+  return {
+    dayName,
+    dateLabel,
+    searchText: `${dayName}, ${dateLabel}`,
+  };
+}
+
+function buildLocalDateParts(dt: Date): ParsedDateDisplayParts | null {
+  if (Number.isNaN(dt.getTime())) return null;
+  const year = dt.getFullYear();
+  if (year < 1990 || year > 2100) return null;
+  const dayName = ID_WEEKDAYS[dt.getDay()];
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mmm = ID_SHORT_MONTHS[dt.getMonth()];
+  const dateLabel = `${dd} ${mmm} ${year}`;
+  return {
+    dayName,
+    dateLabel,
+    searchText: `${dayName}, ${dateLabel}`,
+  };
+}
+
+export function normalizeIndonesianWeekday(val: unknown): string {
+  const s = String(val ?? '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!s || s === '-' || s === '—' || s.startsWith('=')) return '';
+  if (
+    s.startsWith('minggu') ||
+    s.startsWith('ahad') ||
+    s === 'sun' ||
+    s.startsWith('sunday')
+  )
+    return 'Minggu';
+  if (s.startsWith('senin') || s === 'mon' || s.startsWith('monday'))
+    return 'Senin';
+  if (
+    s.startsWith('selasa') ||
+    s === 'tue' ||
+    s === 'tues' ||
+    s.startsWith('tuesday')
+  )
+    return 'Selasa';
+  if (s.startsWith('rabu') || s === 'wed' || s.startsWith('wednesday'))
+    return 'Rabu';
+  if (
+    s.startsWith('kamis') ||
+    s === 'thu' ||
+    s === 'thur' ||
+    s === 'thurs' ||
+    s.startsWith('thursday')
+  )
+    return 'Kamis';
+  if (
+    s.startsWith('jumat') ||
+    s.startsWith("jum'at") ||
+    s === 'fri' ||
+    s.startsWith('friday')
+  )
+    return 'Jumat';
+  if (s.startsWith('sabtu') || s === 'sat' || s.startsWith('saturday'))
+    return 'Sabtu';
+  return '';
+}
+
+export function getTodayIndonesianWeekday(now: Date = new Date()): string {
+  return ID_WEEKDAYS[now.getDay()] || '';
+}
+
+function parseExcelSerialToParts(serial: number): ParsedDateDisplayParts | null {
+  if (!Number.isFinite(serial) || serial <= 20000 || serial >= 90000) {
+    return null;
+  }
+  const dt = new Date(Math.round((serial - 25569) * 86400 * 1000));
+  if (Number.isNaN(dt.getTime())) return null;
+  return buildCalendarDateParts(
+    dt.getUTCFullYear(),
+    dt.getUTCMonth(),
+    dt.getUTCDate()
+  );
+}
+
+/**
+ * Parser & formatter tanggal terpusat untuk seluruh tabel mY Branch.
+ * Mendukung: angka serial Excel, objek Date, epoch ms, ISO string, DD/MM/YYYY,
+ * DD-MM-YYYY, teks bulan Indonesia/Inggris (dengan atau tanpa nama hari / jam).
+ * Menghasilkan { dayName: 'Senin', dateLabel: '07 Des 2026', searchText: 'Senin, 07 Des 2026' }
+ * atau null jika kosong / tidak valid.
+ */
+export function parseAndFormatDateParts(
+  val: unknown,
+  fallbackWeekday?: unknown
+): ParsedDateDisplayParts | null {
+  if (val === null || val === undefined || val === '') return null;
+
+  if (val instanceof Date) {
+    return buildLocalDateParts(val);
+  }
+
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return null;
+    // Epoch timestamp in milliseconds (e.g. Date.now() / Firebase timestamp ms)
+    if (val > 1e11 && val < 9e12) {
+      return buildLocalDateParts(new Date(val));
+    }
+    // Excel serial date
+    return parseExcelSerialToParts(val);
+  }
+
+  const raw = String(val)
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    !raw ||
+    raw === '-' ||
+    raw === '—' ||
+    raw === '--' ||
+    raw.toLowerCase() === 'n/a' ||
+    raw.toLowerCase() === 'null' ||
+    raw.toLowerCase() === 'undefined' ||
+    raw.startsWith('=')
+  ) {
+    return null;
+  }
+
+  // Numeric Excel serial string (e.g. "45996" or "45996.5")
+  if (/^\d{5}(?:\.\d+)?$/.test(raw)) {
+    const parts = parseExcelSerialToParts(parseFloat(raw));
+    if (parts) return parts;
+  }
+
+  // Epoch ms string (12-13 digits)
+  if (/^\d{12,13}$/.test(raw)) {
+    const parts = buildLocalDateParts(new Date(Number(raw)));
+    if (parts) return parts;
+  }
+
+  // Strip optional leading weekday (e.g. "Senin, 07 Des 2026" or "Senin / 07-Des-2026")
+  const stripped = raw.replace(KNOWN_WEEKDAY_PREFIX_REGEX, '').trim();
+  if (!stripped || stripped === '-' || stripped === '—') return null;
+
+  // Full ISO timestamp with T + timezone (e.g. "2026-12-07T09:30:00.000Z" or "+08:00")
+  if (
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(stripped) &&
+    /(?:Z|[+-]\d{2}:?\d{2})$/i.test(stripped)
+  ) {
+    const dt = new Date(stripped);
+    const localParts = buildLocalDateParts(dt);
+    if (localParts) return localParts;
+  }
+
+  // ISO date YYYY-MM-DD or YYYY/MM/DD (with optional time)
+  const isoMatch = stripped.match(
+    /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:[T\s].*)?$/
+  );
+  if (isoMatch) {
+    const parts = buildCalendarDateParts(
+      parseInt(isoMatch[1], 10),
+      parseInt(isoMatch[2], 10) - 1,
+      parseInt(isoMatch[3], 10)
+    );
+    if (parts) return parts;
+  }
+
+  // DD/MM/YYYY or D/M/YYYY or DD-MM-YYYY or DD.MM.YYYY (2 or 4 digit year, optional trailing time)
+  const dmyMatch = stripped.match(
+    /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})(?:[,\s]+.*)?$/
+  );
+  if (dmyMatch) {
+    const p1 = parseInt(dmyMatch[1], 10);
+    const p2 = parseInt(dmyMatch[2], 10);
+    let year = parseInt(dmyMatch[3], 10);
+    if (year < 100) year += 2000;
+    if (p2 >= 1 && p2 <= 12) {
+      const parts = buildCalendarDateParts(year, p2 - 1, p1);
+      if (parts) return parts;
+    }
+    if (p1 >= 1 && p1 <= 12 && p2 >= 1 && p2 <= 31) {
+      const parts = buildCalendarDateParts(year, p1 - 1, p2);
+      if (parts) return parts;
+    }
+  }
+
+  // Text month format: "07 Des 2026", "7 Desember 2026", "07-Des-2026", "07 Des 2026, 14.30"
+  const textDmyMatch = stripped.match(
+    /^(\d{1,2})[\s/.-]+([A-Za-z]{3,})[\s/.-]+(\d{2,4})(?:[,\s]+.*)?$/
+  );
+  if (textDmyMatch) {
+    const day = parseInt(textDmyMatch[1], 10);
+    const monRaw = textDmyMatch[2].toLowerCase();
+    const monIdx =
+      ID_MONTH_MAP[monRaw] ?? ID_MONTH_MAP[monRaw.slice(0, 3)];
+    let year = parseInt(textDmyMatch[3], 10);
+    if (year < 100) year += 2000;
+    if (monIdx !== undefined) {
+      const parts = buildCalendarDateParts(year, monIdx, day);
+      if (parts) return parts;
+    }
+  }
+
+  // US text month format: "Dec 07, 2026" or "December 7 2026"
+  const textMdyMatch = stripped.match(
+    /^([A-Za-z]{3,})\s+(\d{1,2}),?\s+(\d{2,4})(?:[,\s]+.*)?$/
+  );
+  if (textMdyMatch) {
+    const monRaw = textMdyMatch[1].toLowerCase();
+    const monIdx =
+      ID_MONTH_MAP[monRaw] ?? ID_MONTH_MAP[monRaw.slice(0, 3)];
+    const day = parseInt(textMdyMatch[2], 10);
+    let year = parseInt(textMdyMatch[3], 10);
+    if (year < 100) year += 2000;
+    if (monIdx !== undefined) {
+      const parts = buildCalendarDateParts(year, monIdx, day);
+      if (parts) return parts;
+    }
+  }
+
+  // Fallback native Date parsing only for strings that genuinely look like dates (contain 4-digit year + separator)
+  if (stripped.length >= 8 && /\d{4}/.test(stripped) && /[/-\s,]/.test(stripped)) {
+    const parsed = new Date(stripped);
+    const localParts = buildLocalDateParts(parsed);
+    if (localParts) return localParts;
+  }
+
+  // If explicit fallback weekday was supplied alongside a non-empty unparsed date text, do not fabricate invalid dates
+  const explicitDay = normalizeIndonesianWeekday(fallbackWeekday);
+  if (explicitDay && /\d/.test(stripped)) {
+    return {
+      dayName: explicitDay,
+      dateLabel: stripped,
+      searchText: `${explicitDay}, ${stripped}`,
+    };
+  }
+
+  return null;
+}
+
+export function formatTwoLineDateSearchText(
+  val: unknown,
+  fallbackWeekday?: unknown
+): string {
+  const parts = parseAndFormatDateParts(val, fallbackWeekday);
+  return parts ? parts.searchText : '';
+}
+
+/**
+ * Deteksi ketat apakah suatu sel bernilai tanggal (untuk tabel Excel dinamis
+ * seperti sheet BULANAN/TAHUNAN/LAIN-LAIN) tanpa salah mengenali angka nominal/jumlah biasa.
+ */
+export function isStrictDateLikeValue(
+  val: unknown,
+  headerHint?: string
+): boolean {
+  if (val === null || val === undefined || val === '') return false;
+  if (val instanceof Date) return !Number.isNaN(val.getTime());
+
+  const hasDateHeader = Boolean(
+    headerHint && DATE_HEADER_HINT_REGEX.test(headerHint)
+  );
+
+  if (typeof val === 'number') {
+    if (!hasDateHeader) return false;
+    return Number.isFinite(val) && val > 20000 && val < 90000;
+  }
+
+  const raw = String(val)
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw || raw === '-' || raw === '—') return false;
+
+  if (/^\d{5}(?:\.\d+)?$/.test(raw)) {
+    if (!hasDateHeader) return false;
+    const n = parseFloat(raw);
+    return n > 20000 && n < 90000;
+  }
+
+  // Must contain a clear date separator & year pattern (not plain numbers or Rupiah)
+  if (/^Rp\.?\s*[-+]?[\d.,]+$/i.test(raw) || /^[-+]?[\d.,]+%?$/.test(raw)) {
+    return false;
+  }
+
+  const stripped = raw.replace(KNOWN_WEEKDAY_PREFIX_REGEX, '').trim();
+  const looksStructuredDate =
+    /^\d{4}[/-]\d{1,2}[/-]\d{1,2}/.test(stripped) ||
+    /^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}(?:[,\s]+.*)?$/.test(stripped) ||
+    /^\d{1,2}[\s/.-]+[A-Za-z]{3,}[\s/.-]+\d{2,4}(?:[,\s]+.*)?$/.test(stripped) ||
+    /^[A-Za-z]{3,}\s+\d{1,2},?\s+\d{2,4}(?:[,\s]+.*)?$/.test(stripped);
+
+  if (!looksStructuredDate) return false;
+  return parseAndFormatDateParts(raw) !== null;
+}
 
 export function formatDisplayUploadLabel(uploadedAt?: string): string {
   const raw = String(uploadedAt || '').trim();
@@ -131,118 +507,24 @@ export function formatDisplayUploadLabel(uploadedAt?: string): string {
   return raw;
 }
 
-const ID_FULL_MONTHS = [
-  'Januari',
-  'Februari',
-  'Maret',
-  'April',
-  'Mei',
-  'Juni',
-  'Juli',
-  'Agustus',
-  'September',
-  'Oktober',
-  'November',
-  'Desember',
-];
-
 export function formatExcelDateWithWeekday(val: unknown): string {
-  if (val === null || val === undefined || val === '') return '-';
-
-  const formatParts = (year: number, monthIdx: number, day: number): string => {
-    const dt = new Date(Date.UTC(year, monthIdx, day));
-    if (Number.isNaN(dt.getTime())) return '-';
-    const weekday = ID_WEEKDAYS[dt.getUTCDay()];
-    const fullMonth = ID_FULL_MONTHS[dt.getUTCMonth()];
-    return `${weekday}, ${dt.getUTCDate()} ${fullMonth} ${dt.getUTCFullYear()}`;
-  };
-
-  if (typeof val === 'number' && val > 20000 && val < 90000) {
-    const dt = new Date(Math.round((val - 25569) * 86400 * 1000));
-    if (!Number.isNaN(dt.getTime())) {
-      return formatParts(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
-    }
-  }
-
-  const raw = String(val).replace(/\s+/g, ' ').trim();
-  if (!raw || raw === '-') return '-';
-
-  if (/^\d{5}$/.test(raw)) {
-    const serial = parseInt(raw, 10);
-    if (serial > 20000 && serial < 90000) {
-      const dt = new Date(Math.round((serial - 25569) * 86400 * 1000));
-      if (!Number.isNaN(dt.getTime())) {
-        return formatParts(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
-      }
-    }
-  }
-
-  const hasWeekday = ID_WEEKDAYS.some((day) =>
-    raw.toLowerCase().startsWith(`${day.toLowerCase()},`)
-  );
-  if (hasWeekday) return raw;
-
-  const textMatch = raw.match(/^(\d{1,2})\s+([A-Za-z]{3,})\s+(\d{4})$/);
-  if (textMatch) {
-    const dayNum = parseInt(textMatch[1], 10);
-    const monIdx = ID_MONTH_MAP[textMatch[2].slice(0, 3).toLowerCase()];
-    const yearNum = parseInt(textMatch[3], 10);
-    if (monIdx !== undefined && !Number.isNaN(dayNum) && !Number.isNaN(yearNum)) {
-      return formatParts(yearNum, monIdx, dayNum);
-    }
-  }
-
-  const slashMatch = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-  if (slashMatch) {
-    const dayNum = parseInt(slashMatch[1], 10);
-    const monNum = parseInt(slashMatch[2], 10) - 1;
-    const yearNum = parseInt(slashMatch[3], 10);
-    if (monNum >= 0 && monNum <= 11 && !Number.isNaN(dayNum) && !Number.isNaN(yearNum)) {
-      return formatParts(yearNum, monNum, dayNum);
-    }
-  }
-
-  const isoMatch = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (isoMatch) {
-    const yearNum = parseInt(isoMatch[1], 10);
-    const monNum = parseInt(isoMatch[2], 10) - 1;
-    const dayNum = parseInt(isoMatch[3], 10);
-    if (monNum >= 0 && monNum <= 11) {
-      return formatParts(yearNum, monNum, dayNum);
-    }
-  }
-
-  const parsed = new Date(raw);
-  if (!Number.isNaN(parsed.getTime()) && raw.length >= 8) {
-    return formatParts(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
-  }
-
-  return raw;
+  const parts = parseAndFormatDateParts(val);
+  if (!parts) return '-';
+  return parts.searchText;
 }
 
 export function splitExcelDateWeekdayParts(val: unknown): {
   weekday: string;
   dateText: string;
 } {
-  const formatted = formatExcelDateWithWeekday(val);
-  if (!formatted || formatted === '-') {
+  const parts = parseAndFormatDateParts(val);
+  if (!parts) {
     return { weekday: '', dateText: '-' };
   }
-  const commaIdx = formatted.indexOf(',');
-  if (commaIdx > 0) {
-    const maybeDay = formatted.slice(0, commaIdx).trim();
-    const isIdDay = ID_WEEKDAYS.some(
-      (d) => d.toLowerCase() === maybeDay.toLowerCase()
-    );
-    if (isIdDay) {
-      const rest = formatted.slice(commaIdx + 1).trim();
-      return {
-        weekday: maybeDay,
-        dateText: rest || '-',
-      };
-    }
-  }
-  return { weekday: '', dateText: formatted };
+  return {
+    weekday: parts.dayName,
+    dateText: parts.dateLabel,
+  };
 }
 
 export function getExcelDateMonthWeek(val: unknown): number | null {
@@ -342,17 +624,25 @@ export function generateWeeklySchedule(
 
   for (let w = 1; w <= tenorWeeks; w++) {
     const startBal = balance;
-    let marginWeek = Math.round(startBal * weeklyRate);
-    let pokokWeek = installmentPM - marginWeek;
+    let marginWeek: number;
+    let pokokWeek: number;
 
-    if (w === tenorWeeks || pokokWeek > startBal) {
+    if (w === tenorWeeks) {
       pokokWeek = startBal;
-      marginWeek = Math.max(0, installmentPM - pokokWeek);
+      marginWeek = installmentPM - pokokWeek;
+    } else {
+      const marginRaw = startBal * weeklyRate;
+      marginWeek = Math.floor((marginRaw + 1e-9) / 100) * 100;
+      pokokWeek = installmentPM - marginWeek;
+      if (pokokWeek > startBal) {
+        pokokWeek = startBal;
+        marginWeek = installmentPM - pokokWeek;
+      }
     }
 
     const pmWeek = pokokWeek + marginWeek;
     const totalWeek = pmWeek + swPerWeek;
-    const endBal = Math.max(0, startBal - pokokWeek);
+    const endBal = w === tenorWeeks ? 0 : Math.max(0, startBal - pokokWeek);
 
     schedule.push({
       week: w,

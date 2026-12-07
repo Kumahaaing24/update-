@@ -47,6 +47,8 @@ import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
   db,
+  extractFirebaseErrorDetails,
+  formatFirebaseErrorForDisplay,
   googleProvider,
   handleFirestoreError,
   OperationType,
@@ -121,10 +123,16 @@ import type {
   StaffMissionBoard,
   StaffMissionItem,
   StaffTargetReport,
+  TableCustomizationEntry,
+  TableCustomizationsMap,
   ToastMessage,
   UserProfile,
   ViewId,
 } from './types/branch';
+import {
+  TableCustomizationContext,
+  type TableCustomizationBranchOverrides,
+} from './contexts/TableCustomizationContext';
 import { normalizeAccessCode, normalizeNikText } from './utils/authCrypto';
 import {
   createGlobalStaffSessionFilter,
@@ -156,6 +164,8 @@ import {
   sanitizeParThresholds,
   sanitizePencairanColumns,
   sanitizeRekapSheetConfig,
+  sanitizeTableCustomizationEntry,
+  sanitizeTableCustomizations,
 } from './utils/excelParser';
 import { formatNowShort, formatUploadDateTime } from './utils/formatters';
 import {
@@ -346,6 +356,7 @@ interface PersistedState {
   bulananConfig: RekapSheetConfig;
   tahunanConfig: RekapSheetConfig;
   parThresholds: ParThresholdsConfig;
+  tableCustomizations: TableCustomizationsMap;
   legacySeedStaffCleaned?: boolean;
 }
 
@@ -379,6 +390,7 @@ function loadInitialState(): PersistedState {
     bulananConfig: { ...DEFAULT_REKAP_SHEET_CONFIG },
     tahunanConfig: { ...DEFAULT_REKAP_SHEET_CONFIG },
     parThresholds: { ...DEFAULT_PAR_THRESHOLDS },
+    tableCustomizations: {},
     legacySeedStaffCleaned: true,
   };
 
@@ -500,6 +512,17 @@ function loadInitialState(): PersistedState {
       ) {
         fallback.parThresholds = sanitizeParThresholds(
           parsed.parThresholds as Partial<ParThresholdsConfig>
+        );
+      }
+      if (
+        parsed.tableCustomizations &&
+        typeof parsed.tableCustomizations === 'object'
+      ) {
+        fallback.tableCustomizations = sanitizeTableCustomizations(
+          parsed.tableCustomizations as Record<
+            string,
+            Partial<TableCustomizationEntry>
+          >
         );
       }
     }
@@ -719,6 +742,12 @@ export default function App() {
   const [parThresholds, setParThresholds] = useState<ParThresholdsConfig>(
     initial.parThresholds
   );
+  const [tableCustomizations, setTableCustomizations] =
+    useState<TableCustomizationsMap>(initial.tableCustomizations);
+  const tableCustomizationsRef = useRef<TableCustomizationsMap>(
+    initial.tableCustomizations
+  );
+  tableCustomizationsRef.current = tableCustomizations;
 
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settingsSection, setSettingsSection] =
@@ -733,6 +762,8 @@ export default function App() {
   const [firebaseIdToken, setFirebaseIdToken] = useState<string>('');
   const [isCloudAdmin, setIsCloudAdmin] = useState<boolean>(false);
   const [isMsaFsaCloudDelegate, setIsMsaFsaCloudDelegate] =
+    useState<boolean>(false);
+  const [isBranchManagerCloudMember, setIsBranchManagerCloudMember] =
     useState<boolean>(false);
   const [cloudAccessStatus, setCloudAccessStatus] = useState<
     'GUEST' | 'ADMIN' | 'APPROVED' | 'PENDING' | 'REJECTED'
@@ -749,6 +780,7 @@ export default function App() {
   >([]);
   const [isBroadcastingResults, setIsBroadcastingResults] =
     useState<boolean>(false);
+  const [broadcastError, setBroadcastError] = useState<string | null>(null);
   const { hasPendingUpdate, applyUpdate } = usePWAOfflineStatus();
 
   const touchedLoginUidRef = useRef<string | null>(null);
@@ -1060,6 +1092,7 @@ export default function App() {
         bulananConfig,
         tahunanConfig,
         parThresholds,
+        tableCustomizations,
         legacySeedStaffCleaned: true,
       };
       localStorage.setItem(APP_STORAGE_KEY, JSON.stringify(payload));
@@ -1112,6 +1145,7 @@ export default function App() {
     bulananConfig,
     tahunanConfig,
     parThresholds,
+    tableCustomizations,
   ]);
 
   useEffect(() => {
@@ -1170,6 +1204,7 @@ export default function App() {
       if (!user) {
         setIsCloudAdmin(false);
         setIsMsaFsaCloudDelegate(false);
+        setIsBranchManagerCloudMember(false);
         setCloudAccessStatus('GUEST');
         setCloudMembers([]);
         setCloudRequests([]);
@@ -1192,6 +1227,7 @@ export default function App() {
       if (isBootstrap) {
         setIsCloudAdmin(true);
         setIsMsaFsaCloudDelegate(false);
+        setIsBranchManagerCloudMember(true);
         setCloudAccessStatus('ADMIN');
         if (appliedAuthUidRef.current !== user.uid) {
           appliedAuthUidRef.current = user.uid;
@@ -1448,6 +1484,7 @@ export default function App() {
             const managerTitleMember =
               !tamuMember && isManagerTitlePosition(data.position);
             setIsMsaFsaCloudDelegate(msaFsaDelegate);
+            setIsBranchManagerCloudMember(managerTitleMember);
             const accessMode: 'FULL' | 'SELECTED' =
               msaFsaDelegate || tamuMember || managerTitleMember
                 ? 'FULL'
@@ -1494,11 +1531,13 @@ export default function App() {
           } else {
             hasApproved = false;
             setIsMsaFsaCloudDelegate(false);
+            setIsBranchManagerCloudMember(false);
             void tryAutoBindFromDirectory();
           }
         } else {
           hasApproved = false;
           setIsMsaFsaCloudDelegate(false);
+          setIsBranchManagerCloudMember(false);
           void tryAutoBindFromDirectory();
         }
         recomputeStatus();
@@ -1547,7 +1586,8 @@ export default function App() {
     cloudUser &&
       !isTamuProfile(profile) &&
       (cloudAccessStatus === 'ADMIN' ||
-        (cloudAccessStatus === 'APPROVED' && isMsaFsaCloudDelegate))
+        (cloudAccessStatus === 'APPROVED' &&
+          (isMsaFsaCloudDelegate || isBranchManagerCloudMember)))
   );
   const isTamuCloudMember = Boolean(
     cloudUser &&
@@ -1600,6 +1640,19 @@ export default function App() {
             setParThresholds(
               sanitizeParThresholds(
                 data.parThresholds as Partial<ParThresholdsConfig>
+              )
+            );
+          }
+          if (
+            data.tableCustomizations &&
+            typeof data.tableCustomizations === 'object'
+          ) {
+            setTableCustomizations(
+              sanitizeTableCustomizations(
+                data.tableCustomizations as Record<
+                  string,
+                  Partial<TableCustomizationEntry>
+                >
               )
             );
           }
@@ -2509,6 +2562,7 @@ export default function App() {
     setFirebaseIdToken('');
     setIsCloudAdmin(false);
     setIsMsaFsaCloudDelegate(false);
+    setIsBranchManagerCloudMember(false);
     setCloudAccessStatus('GUEST');
     setProfile({ ...DEFAULT_PROFILE, saveSession: false });
     const freshRoot: AppHistoryState = { ...ROOT_NAV_STATE };
@@ -2604,8 +2658,22 @@ export default function App() {
       bulananConfig?: RekapSheetConfig;
       tahunanConfig?: RekapSheetConfig;
       parThresholds?: ParThresholdsConfig;
-    }) => {
-      if (!cloudUser || !isCloudManagerCapable) return;
+      tableCustomizations?: TableCustomizationsMap;
+    }): Promise<{ ok: boolean; localOnly?: boolean; errorSummary?: string }> => {
+      if (!cloudUser || !isCloudManagerCapable) {
+        return { ok: true, localOnly: true };
+      }
+      try {
+        if (typeof auth.authStateReady === 'function') {
+          await auth.authStateReady();
+        }
+      } catch {
+        // ignore authStateReady errors
+      }
+      const activeAuthUser = auth.currentUser;
+      if (!activeAuthUser) {
+        return { ok: true, localOnly: true };
+      }
       const baseProfile = overrides?.profile || profile;
       const usePublishedMeta =
         hasUnsharedExcelDraftRef.current && !overrides?.excelData;
@@ -2632,7 +2700,7 @@ export default function App() {
           };
       try {
         await saveBranchConfigToCloud({
-          uid: cloudUser.uid,
+          uid: activeAuthUser.uid,
           profile: branchProfile,
           excelData: effectiveExcelData,
           branchNotes: overrides?.branchNotes || branchNotes,
@@ -2647,14 +2715,30 @@ export default function App() {
           bulananConfig: overrides?.bulananConfig || bulananConfig,
           tahunanConfig: overrides?.tahunanConfig || tahunanConfig,
           parThresholds: overrides?.parThresholds || parThresholds,
+          tableCustomizations:
+            overrides?.tableCustomizations ?? tableCustomizationsRef.current,
         });
+        return { ok: true };
       } catch (err) {
-        console.error(err);
+        const details = extractFirebaseErrorDetails(err);
+        console.error('[BranchConfig Sync Error]', {
+          code: details.code || 'unknown',
+          message: details.message,
+          path: details.path || 'branchConfig/main',
+          uid: activeAuthUser.uid,
+          email: activeAuthUser.email,
+          error: err,
+        });
+        const shortDetail =
+          details.summary.length > 140
+            ? `${details.summary.slice(0, 137)}...`
+            : details.summary;
         showToast(
           'Sinkron Cloud Tertunda',
-          'Perubahan tersimpan lokal, namun gagal diunggah ke cloud.',
+          `Perubahan tersimpan lokal, namun gagal diunggah ke cloud. ${shortDetail}`,
           'warning'
         );
+        return { ok: false, errorSummary: shortDetail };
       }
     },
     [
@@ -2675,6 +2759,7 @@ export default function App() {
       bulananConfig,
       tahunanConfig,
       parThresholds,
+      tableCustomizations,
       showToast,
     ]
   );
@@ -2997,6 +3082,7 @@ export default function App() {
         }
 
         // Tahap 1: simpan hanya di localStorage perangkat Pemilik/Manajer (0 KB ke Firebase)
+        setBroadcastError(null);
         setExcelData(nextExcel);
         setProfile(nextProfile);
 
@@ -3045,6 +3131,7 @@ export default function App() {
       return;
     }
 
+    setBroadcastError(null);
     setIsBroadcastingResults(true);
     try {
       const sharedAtLabel = formatUploadDateTime();
@@ -3085,6 +3172,7 @@ export default function App() {
           bulananConfig,
           tahunanConfig,
           parThresholds,
+          tableCustomizations,
           shareRevision,
           sharedAtLabel,
           sharedByName,
@@ -3112,6 +3200,7 @@ export default function App() {
         // ignore storage quota errors
       }
 
+      setBroadcastError(null);
       setExcelData(nextExcel);
       setProfile(nextProfile);
 
@@ -3121,11 +3210,9 @@ export default function App() {
       );
     } catch (err) {
       console.error(err);
-      showToast(
-        'Gagal Membagikan Hasil',
-        'Periksa koneksi internet Anda lalu coba kirim ulang.',
-        'error'
-      );
+      const detailMessage = formatFirebaseErrorForDisplay(err);
+      setBroadcastError(detailMessage);
+      showToast('Gagal Membagikan Hasil', detailMessage, 'error');
     } finally {
       setIsBroadcastingResults(false);
     }
@@ -3224,6 +3311,7 @@ export default function App() {
 
   const handleClearExcelData = async () => {
     if (isTamuProfile(profile)) return;
+    setBroadcastError(null);
     const ownerNorm = normalizeNikText(ownerConfig.nik);
     const nextExcel: ExcelDataState = {
       fileName: '',
@@ -3302,6 +3390,7 @@ export default function App() {
               bulananConfig,
               tahunanConfig,
               parThresholds,
+              tableCustomizations,
               shareRevision: 0,
               sharedAtLabel: '',
               sharedByName: '',
@@ -3342,16 +3431,23 @@ export default function App() {
     anggota: string,
     center: string,
     staffName: string,
-    systemNote: string
+    systemNote: string,
+    manualNoteOverride?: string
   ) => {
     if (isTamuProfile(profile)) return;
     const current = admChecklist[rowKey] || { done: false, note: '' };
+    const resolvedNote =
+      manualNoteOverride !== undefined
+        ? String(manualNoteOverride)
+        : String(current.note || '');
     const nextChecklist: AdmChecklistMap = {
       ...admChecklist,
       [rowKey]: {
         ...current,
+        note: resolvedNote,
         done: isChecked,
-        returnedByAdmin: isChecked ? false : current.returnedByAdmin,
+        completedAt: isChecked ? new Date().toISOString() : '',
+        returnedByAdmin: isChecked ? false : Boolean(current.returnedByAdmin),
       },
     };
     setAdmChecklist(nextChecklist);
@@ -3373,7 +3469,7 @@ export default function App() {
       ).padStart(2, '0')}/${now.getFullYear()} ${String(
         now.getHours()
       ).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-      const manualNote = (current.note || '').trim();
+      const manualNote = resolvedNote.trim();
       const ketDisplay = manualNote || systemNote || 'Sudah dikerjakan';
 
       const notifItem: AdminNotification = {
@@ -3433,15 +3529,16 @@ export default function App() {
 
   const handleUpdateAdmManualNote = (rowKey: string, noteVal: string) => {
     if (isTamuProfile(profile)) return;
+    const safeNote = String(noteVal ?? '');
     const current = admChecklist[rowKey] || { done: false, note: '' };
     const nextChecklist: AdmChecklistMap = {
       ...admChecklist,
-      [rowKey]: { ...current, note: noteVal },
+      [rowKey]: { ...current, note: safeNote },
     };
     setAdmChecklist(nextChecklist);
     setAdminNotifications((prev) =>
       prev.map((n) =>
-        n.rowKey === rowKey ? { ...n, manualNote: noteVal.trim() } : n
+        n.rowKey === rowKey ? { ...n, manualNote: safeNote.trim() } : n
       )
     );
 
@@ -3487,7 +3584,9 @@ export default function App() {
       ...admChecklist,
       [rowKey]: {
         ...current,
+        note: String(current.note || ''),
         done: false,
+        completedAt: '',
         adminNote: cleanNote,
         returnedByAdmin: true,
         returnedAtMs,
@@ -3959,6 +4058,198 @@ export default function App() {
     !isTamuGuest &&
     (sessionFilter.roleScope === 'MANAJER' ||
       sessionFilter.roleScope === 'ASMEN');
+  const canCustomizeTables =
+    !isTamuGuest && sessionFilter.roleScope === 'MANAJER';
+  const handleSaveTableCustomization = useCallback(
+    async (
+      tableId: string,
+      entry: TableCustomizationEntry,
+      extraConfig?: TableCustomizationBranchOverrides
+    ) => {
+      if (!canCustomizeTables) return;
+      const safeId = String(tableId || '')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 64);
+      if (!safeId) return;
+      const cleanEntry = sanitizeTableCustomizationEntry(entry);
+      const nextMap: TableCustomizationsMap = sanitizeTableCustomizations({
+        ...tableCustomizationsRef.current,
+        [safeId]: cleanEntry,
+      });
+      tableCustomizationsRef.current = nextMap;
+      setTableCustomizations(nextMap);
+
+      const syncOverrides: {
+        tableCustomizations: TableCustomizationsMap;
+        parColumns?: ParColumnsConfig;
+        monitoringColumns?: MonitoringColumnsConfig;
+        pencairanColumns?: PencairanColumnsConfig;
+        bulananConfig?: RekapSheetConfig;
+        tahunanConfig?: RekapSheetConfig;
+        lainLainRange?: LainLainRangeConfig;
+      } = { tableCustomizations: nextMap };
+
+      if (extraConfig?.parColumns) {
+        const sanitizedPar = sanitizeParColumns(extraConfig.parColumns);
+        setParColumns(sanitizedPar);
+        syncOverrides.parColumns = sanitizedPar;
+      }
+      if (extraConfig?.monitoringColumns) {
+        const sanitizedMon = sanitizeMonitoringColumns(
+          extraConfig.monitoringColumns
+        );
+        setMonitoringColumns(sanitizedMon);
+        syncOverrides.monitoringColumns = sanitizedMon;
+      }
+      if (extraConfig?.pencairanColumns) {
+        const sanitizedPenc = sanitizePencairanColumns(
+          extraConfig.pencairanColumns
+        );
+        setPencairanColumns(sanitizedPenc);
+        syncOverrides.pencairanColumns = sanitizedPenc;
+      }
+      if (extraConfig?.bulananConfig) {
+        const sanitizedBul = sanitizeRekapSheetConfig(
+          extraConfig.bulananConfig
+        );
+        setBulananConfig(sanitizedBul);
+        syncOverrides.bulananConfig = sanitizedBul;
+      }
+      if (extraConfig?.tahunanConfig) {
+        const sanitizedTah = sanitizeRekapSheetConfig(
+          extraConfig.tahunanConfig
+        );
+        setTahunanConfig(sanitizedTah);
+        syncOverrides.tahunanConfig = sanitizedTah;
+      }
+      if (extraConfig?.lainLainRange) {
+        const sanitizedLL = sanitizeLainLainRange(extraConfig.lainLainRange);
+        setLainLainRange(sanitizedLL);
+        syncOverrides.lainLainRange = sanitizedLL;
+      }
+
+      const syncResult = await syncBranchConfigIfAdmin(syncOverrides);
+      if (syncResult.ok) {
+        showToast(
+          'Pengaturan Tabel Disimpan',
+          syncResult.localOnly
+            ? 'Pengaturan kolom & judul tabel tersimpan di perangkat lokal.'
+            : cleanEntry.useRangeMode
+            ? `Sheet ${cleanEntry.sheet} (${cleanEntry.startCol}–${cleanEntry.endCol}) diterapkan dan disinkronkan ke semua staf.`
+            : 'Kustomisasi kolom & judul tampilan diterapkan dan disinkronkan ke semua staf.',
+          'success'
+        );
+      }
+    },
+    [canCustomizeTables, syncBranchConfigIfAdmin, showToast]
+  );
+
+  const handleResetTableCustomization = useCallback(
+    async (
+      tableId: string,
+      extraConfig?: TableCustomizationBranchOverrides
+    ) => {
+      if (!canCustomizeTables) return;
+      const nextMap: TableCustomizationsMap = {
+        ...tableCustomizationsRef.current,
+      };
+      delete nextMap[tableId];
+      const sanitizedMap = sanitizeTableCustomizations(nextMap);
+      tableCustomizationsRef.current = sanitizedMap;
+      setTableCustomizations(sanitizedMap);
+
+      const syncOverrides: {
+        tableCustomizations: TableCustomizationsMap;
+        parColumns?: ParColumnsConfig;
+        monitoringColumns?: MonitoringColumnsConfig;
+        pencairanColumns?: PencairanColumnsConfig;
+        bulananConfig?: RekapSheetConfig;
+        tahunanConfig?: RekapSheetConfig;
+        lainLainRange?: LainLainRangeConfig;
+      } = { tableCustomizations: sanitizedMap };
+
+      if (extraConfig?.parColumns) {
+        const sanitizedPar = sanitizeParColumns(extraConfig.parColumns);
+        setParColumns(sanitizedPar);
+        syncOverrides.parColumns = sanitizedPar;
+      }
+      if (extraConfig?.monitoringColumns) {
+        const sanitizedMon = sanitizeMonitoringColumns(
+          extraConfig.monitoringColumns
+        );
+        setMonitoringColumns(sanitizedMon);
+        syncOverrides.monitoringColumns = sanitizedMon;
+      }
+      if (extraConfig?.pencairanColumns) {
+        const sanitizedPenc = sanitizePencairanColumns(
+          extraConfig.pencairanColumns
+        );
+        setPencairanColumns(sanitizedPenc);
+        syncOverrides.pencairanColumns = sanitizedPenc;
+      }
+      if (extraConfig?.bulananConfig) {
+        const sanitizedBul = sanitizeRekapSheetConfig(
+          extraConfig.bulananConfig
+        );
+        setBulananConfig(sanitizedBul);
+        syncOverrides.bulananConfig = sanitizedBul;
+      }
+      if (extraConfig?.tahunanConfig) {
+        const sanitizedTah = sanitizeRekapSheetConfig(
+          extraConfig.tahunanConfig
+        );
+        setTahunanConfig(sanitizedTah);
+        syncOverrides.tahunanConfig = sanitizedTah;
+      }
+      if (extraConfig?.lainLainRange) {
+        const sanitizedLL = sanitizeLainLainRange(extraConfig.lainLainRange);
+        setLainLainRange(sanitizedLL);
+        syncOverrides.lainLainRange = sanitizedLL;
+      }
+
+      const syncResult = await syncBranchConfigIfAdmin(syncOverrides);
+      if (syncResult.ok) {
+        showToast(
+          'Tabel Direset ke Bawaan',
+          syncResult.localOnly
+            ? 'Pengaturan kolom & judul tabel dikembalikan ke setelan bawaan di perangkat lokal.'
+            : 'Pengaturan kolom & judul tabel kembali ke setelan bawaan dan disinkronkan ke semua staf.',
+          'info'
+        );
+      }
+    },
+    [canCustomizeTables, syncBranchConfigIfAdmin, showToast]
+  );
+
+  const tableCustomizationContextValue = useMemo(
+    () => ({
+      sheets: excelData.sheets,
+      profile,
+      cloudAccessStatus,
+      canCustomizeTables,
+      tableCustomizations,
+      saveTableCustomization: handleSaveTableCustomization,
+      resetTableCustomization: handleResetTableCustomization,
+      getCustomHeader: (
+        tableId: string,
+        colKey: string,
+        defaultLabel: string
+      ) => {
+        const custom = tableCustomizations[tableId]?.customHeaders?.[colKey];
+        return custom && custom.trim() ? custom.trim() : defaultLabel;
+      },
+    }),
+    [
+      excelData.sheets,
+      profile,
+      cloudAccessStatus,
+      canCustomizeTables,
+      tableCustomizations,
+      handleSaveTableCustomization,
+      handleResetTableCustomization,
+    ]
+  );
+
   const unreadNotifCount = hasFullAccessOrManager
     ? adminNotifications.filter((n) => !n.readByAdmin).length
     : 0;
@@ -4447,6 +4738,7 @@ export default function App() {
   }
 
   return (
+    <TableCustomizationContext.Provider value={tableCustomizationContextValue}>
     <div className="min-h-screen flex flex-col bg-[#F4F6F7] text-slate-900">
       <OfflineIndicator />
       <FloatingNotificationBar
@@ -4774,7 +5066,7 @@ export default function App() {
               void syncBranchConfigIfAdmin({ monitoringColumns: resetCols });
               showToast(
                 'Referensi Kolom Monitoring Direset',
-                'Pengaturan kolom DETAIL MONITORING kembali ke bawaan (F, E, I, H, N, U, R, Q).',
+                'Pengaturan kolom DETAIL MONITORING kembali ke bawaan (F, E, I, H, N, U, W, Q).',
                 'info'
               );
             }}
@@ -5881,6 +6173,7 @@ export default function App() {
         onUploadExcelFile={handleUploadExcelFile}
         onBroadcastResultsToStaff={handleBroadcastResultsToStaff}
         isBroadcastingResults={isBroadcastingResults}
+        broadcastError={broadcastError}
         onClearExcelData={handleClearExcelData}
         onResetStaffList={handleResetStaffList}
         notificationSettings={notificationSettings}
@@ -6013,5 +6306,6 @@ export default function App() {
         MY BRANCH · Versi {APP_VERSION}
       </footer>
     </div>
+    </TableCustomizationContext.Provider>
   );
 }

@@ -9,7 +9,7 @@ import type {
   UserProfile,
 } from '../types/branch';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.0.1';
 
 export const TENORS: TenorWeeks[] = [13, 25, 50, 75, 100, 125, 150];
 

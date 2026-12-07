@@ -37,6 +37,7 @@ export enum OperationType {
 
 export interface FirestoreErrorInfo {
   error: string;
+  code?: string;
   operationType: OperationType;
   path: string | null;
   authInfo: {
@@ -52,13 +53,29 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export interface DecoratedFirestoreError extends Error {
+  code?: string;
+  firebaseMessage?: string;
+  firestorePath?: string | null;
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  const firebaseCode =
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof (error as { code?: unknown }).code === 'string'
+      ? (error as { code: string }).code
+      : '';
+  const rawMessage = error instanceof Error ? error.message : String(error);
+
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: rawMessage,
+    ...(firebaseCode ? { code: firebaseCode } : {}),
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -75,7 +92,81 @@ export function handleFirestoreError(
     path,
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  const wrapped = new Error(JSON.stringify(errInfo)) as DecoratedFirestoreError;
+  if (firebaseCode) {
+    wrapped.code = firebaseCode;
+  }
+  wrapped.firebaseMessage = rawMessage;
+  wrapped.firestorePath = path;
+  throw wrapped;
+}
+
+export interface ExtractedFirebaseErrorDetails {
+  code: string;
+  message: string;
+  path: string;
+  summary: string;
+}
+
+export function extractFirebaseErrorDetails(
+  error: unknown
+): ExtractedFirebaseErrorDetails {
+  if (!error) {
+    return {
+      code: '',
+      message: 'Terjadi kesalahan tidak diketahui.',
+      path: '',
+      summary: 'Terjadi kesalahan tidak diketahui.',
+    };
+  }
+
+  const errObj = error as Partial<DecoratedFirestoreError> & {
+    code?: unknown;
+    message?: unknown;
+  };
+  let code = typeof errObj.code === 'string' ? errObj.code.trim() : '';
+  let message =
+    typeof errObj.firebaseMessage === 'string'
+      ? errObj.firebaseMessage.trim()
+      : error instanceof Error
+      ? error.message.trim()
+      : String(error).trim();
+  let path =
+    typeof errObj.firestorePath === 'string' ? errObj.firestorePath.trim() : '';
+
+  if (message.startsWith('{') && message.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(message) as Partial<FirestoreErrorInfo>;
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        message = parsed.error.trim();
+      }
+      if (!code && typeof parsed.code === 'string' && parsed.code.trim()) {
+        code = parsed.code.trim();
+      }
+      if (!path && typeof parsed.path === 'string' && parsed.path.trim()) {
+        path = parsed.path.trim();
+      }
+    } catch {
+      // keep raw message if not JSON
+    }
+  }
+
+  const cleanMessage =
+    message || 'Gagal menulis data ke Firebase Firestore.';
+  const codePrefix = code ? `[${code}] ` : '';
+  const pathSuffix = path ? ` (${path})` : '';
+  const summary = `${codePrefix}${cleanMessage}${pathSuffix}`;
+
+  return {
+    code,
+    message: cleanMessage,
+    path,
+    summary,
+  };
+}
+
+export function formatFirebaseErrorForDisplay(error: unknown): string {
+  return extractFirebaseErrorDetails(error).summary;
 }
 
 export async function testConnection(): Promise<void> {

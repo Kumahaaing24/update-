@@ -161,6 +161,27 @@ export interface ParThresholdsConfig {
   waspadaMax: number;
 }
 
+export interface TableCustomizationEntry {
+  useRangeMode: boolean;
+  sheet: string;
+  startCol: string;
+  endCol: string;
+  headerRow: number;
+  dataStartRow: number;
+  customHeaders: Record<string, string>;
+  customMapping: Record<string, string>;
+}
+
+export type TableCustomizationsMap = Record<string, TableCustomizationEntry>;
+
+export interface TableBuiltinColumnDef {
+  key: string;
+  defaultLabel: string;
+  colLetter?: string;
+  mappingKey?: string;
+  lockMapping?: boolean;
+}
+
 export interface PencairanColumnsConfig {
   center: string;
   namaAnggota: string;
@@ -216,6 +237,7 @@ export interface BulananColumnsConfig {
 export interface AdmChecklistItem {
   done: boolean;
   note: string;
+  completedAt?: string;
   adminNote?: string;
   returnedByAdmin?: boolean;
   returnedAtMs?: number;

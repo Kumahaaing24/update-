@@ -12,6 +12,8 @@ import type {
   ProgresPeriod,
   RekapRow,
   RekapSheetConfig,
+  TableCustomizationEntry,
+  TableCustomizationsMap,
   UserProfile,
 } from '../types/branch';
 
@@ -22,7 +24,7 @@ export const DEFAULT_MONITORING_COLUMNS: MonitoringColumnsConfig = {
   tanggalPencairan: 'H',
   namaStaf: 'N',
   poin: 'U',
-  catatanAdmin: 'R',
+  catatanAdmin: 'W',
   statusMonitoring: 'Q',
 };
 
@@ -313,7 +315,58 @@ export function getMonitoringColRNote(
     r,
     noteColLetter,
     DEFAULT_MONITORING_COLUMNS.catatanAdmin,
-    ['Catatan Admin', 'CATATAN ADMIN', 'Catatan', 'CATATAN', 'COL_17']
+    ['Catatan Admin', 'CATATAN ADMIN', 'COL_22']
+  );
+  return String(raw ?? '')
+    .replace(/^dikembalikan\s+admin\s*[:\-–—]?\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function getMonitoringAdminNoteExcel(
+  r: GenericSheetRow,
+  adminNoteColLetter: string = 'W'
+): string {
+  const raw = getMonitoringCellByCol(
+    r,
+    adminNoteColLetter,
+    'W',
+    ['Catatan Admin', 'CATATAN ADMIN', 'COL_22']
+  );
+  return String(raw ?? '')
+    .replace(/^dikembalikan\s+admin\s*[:\-–—]?\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function getMonitoringCompletedAtExcel(
+  r: GenericSheetRow,
+  completedAtColLetter: string = 'V'
+): unknown {
+  return getMonitoringCellByCol(
+    r,
+    completedAtColLetter,
+    'V',
+    [
+      'TANGGAL PENYELESAIAN',
+      'Tanggal Penyelesaian',
+      'Tgl Penyelesaian',
+      'TGL PENYELESAIAN',
+      'Tgl. Penyelesaian',
+      'COL_21',
+    ]
+  );
+}
+
+export function getMonitoringKeteranganExcel(
+  r: GenericSheetRow,
+  keteranganColLetter: string = 'R'
+): string {
+  const raw = getMonitoringCellByCol(
+    r,
+    keteranganColLetter,
+    'R',
+    ['Keterangan', 'KETERANGAN', 'Catatan', 'CATATAN', 'COL_17']
   );
   return String(raw ?? '').replace(/\s+/g, ' ').trim();
 }
@@ -1788,4 +1841,126 @@ export function sanitizeParThresholds(
 export function formatThresholdPctValue(val: number): string {
   const safe = Number.isFinite(val) ? Math.round(val * 100) / 100 : 0;
   return String(safe).replace('.', ',');
+}
+
+export function sanitizeExcelColLetter(
+  val: unknown,
+  fallback = 'A'
+): string {
+  const letters = String(val ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z]/g, '')
+    .slice(0, 3);
+  if (!letters) return fallback;
+  const idx = excelColLetterToIndex(letters);
+  if (idx < 0 || idx > 119) return fallback;
+  return letters;
+}
+
+export function sanitizeTableCustomizationEntry(
+  raw?: Partial<TableCustomizationEntry> | null,
+  defaults?: Partial<TableCustomizationEntry>
+): TableCustomizationEntry {
+  const defStart = sanitizeExcelColLetter(defaults?.startCol || 'A', 'A');
+  const defEnd = sanitizeExcelColLetter(defaults?.endCol || 'J', 'J');
+  let startCol = sanitizeExcelColLetter(raw?.startCol, defStart);
+  let endCol = sanitizeExcelColLetter(raw?.endCol, defEnd);
+  if (excelColLetterToIndex(endCol) < excelColLetterToIndex(startCol)) {
+    const tmp = startCol;
+    startCol = endCol;
+    endCol = tmp;
+  }
+
+  const parsedHeaderRow = Number(raw?.headerRow);
+  const headerRow =
+    Number.isFinite(parsedHeaderRow) && parsedHeaderRow >= 1
+      ? Math.min(1000, Math.floor(parsedHeaderRow))
+      : Math.max(1, Math.min(1000, Math.floor(Number(defaults?.headerRow) || 1)));
+
+  const parsedDataStartRow = Number(raw?.dataStartRow);
+  const dataStartRow =
+    Number.isFinite(parsedDataStartRow) && parsedDataStartRow >= 1
+      ? Math.min(5000, Math.floor(parsedDataStartRow))
+      : Math.max(
+          1,
+          Math.min(5000, Math.floor(Number(defaults?.dataStartRow) || 2))
+        );
+
+  const rawSheet = String(raw?.sheet ?? defaults?.sheet ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64);
+
+  const customHeaders: Record<string, string> = {};
+  if (raw?.customHeaders && typeof raw.customHeaders === 'object') {
+    let count = 0;
+    for (const [k, v] of Object.entries(raw.customHeaders)) {
+      if (count >= 64) break;
+      const safeKey = String(k || '')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 48);
+      const safeVal = String(v ?? '')
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+      if (safeKey && safeVal) {
+        customHeaders[safeKey] = safeVal;
+        count += 1;
+      }
+    }
+  }
+
+  const customMapping: Record<string, string> = {};
+  if (raw?.customMapping && typeof raw.customMapping === 'object') {
+    let count = 0;
+    for (const [k, v] of Object.entries(raw.customMapping)) {
+      if (count >= 64) break;
+      const safeKey = String(k || '')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 48);
+      const letters = String(v ?? '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z]/g, '')
+        .slice(0, 3);
+      if (safeKey && letters) {
+        const idx = excelColLetterToIndex(letters);
+        if (idx >= 0 && idx <= 119) {
+          customMapping[safeKey] = letters;
+          count += 1;
+        }
+      }
+    }
+  }
+
+  return {
+    useRangeMode: Boolean(raw?.useRangeMode),
+    sheet: rawSheet,
+    startCol,
+    endCol,
+    headerRow,
+    dataStartRow,
+    customHeaders,
+    customMapping,
+  };
+}
+
+export function sanitizeTableCustomizations(
+  raw?: Record<string, Partial<TableCustomizationEntry>> | null
+): TableCustomizationsMap {
+  const out: TableCustomizationsMap = {};
+  if (!raw || typeof raw !== 'object') return out;
+  let count = 0;
+  for (const [tableId, entry] of Object.entries(raw)) {
+    if (count >= 30) break;
+    const safeId = String(tableId || '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 64);
+    if (!safeId || !entry || typeof entry !== 'object') continue;
+    out[safeId] = sanitizeTableCustomizationEntry(entry);
+    count += 1;
+  }
+  return out;
 }

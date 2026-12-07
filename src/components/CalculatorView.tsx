@@ -13,6 +13,8 @@ import {
   formatRupiah,
   generateWeeklySchedule,
 } from '../utils/formatters';
+import { useTableCustomization } from '../contexts/TableCustomizationContext';
+import { TableFullscreenWrapper } from './TableFullscreenWrapper';
 
 interface CalculatorViewProps {
   marginTables: MarginTables;
@@ -33,6 +35,7 @@ const PRODUCT_LABELS: Record<LoanProduct, string> = {
 };
 
 export function CalculatorView({ marginTables }: CalculatorViewProps) {
+  const { getCustomHeader } = useTableCustomization();
   const [category, setCategory] = useState<LoanCategory | null>(null);
   const [product, setProduct] = useState<LoanProduct | null>(null);
   const [tenor, setTenor] = useState<TenorWeeks | null>(null);
@@ -462,18 +465,52 @@ export function CalculatorView({ marginTables }: CalculatorViewProps) {
         </div>
 
         {rundownVisible && (
-          <div className="table-scroll-x rounded-xl border border-slate-200 max-h-[460px]">
-            <table className="w-full min-w-[720px] text-left border-collapse text-xs">
-              <thead className="bg-[#0f5c63] text-white sticky top-0 z-10">
+          <TableFullscreenWrapper
+            tableId="kalkulator_jadwal"
+            defaultSheet="BULANAN"
+            defaultStartCol="A"
+            defaultEndCol="H"
+            builtinColumns={[
+              { key: 'minggu', defaultLabel: 'Mgg Ke-' },
+              { key: 'saldoAwal', defaultLabel: 'Saldo Awal Pokok' },
+              { key: 'angsuranPokok', defaultLabel: 'Angsuran Pokok' },
+              { key: 'angsuranMargin', defaultLabel: 'Angsuran Margin' },
+              { key: 'pokokMargin', defaultLabel: 'Pokok + Margin' },
+              { key: 'simpWajib', defaultLabel: 'Simp. Wajib (SW)' },
+              { key: 'totalBayar', defaultLabel: 'Total Bayar / Mgg' },
+              { key: 'sisaSaldo', defaultLabel: 'Sisa Saldo Pokok' },
+            ]}
+            title="Rundown Jadwal Angsuran Pokok & Margin"
+            subtitle={`${calculation.schedule.length} minggu · Kolom pertama & judul terkunci`}
+            maxHeightClass="max-h-[460px]"
+          >
+            <table className="w-full min-w-[640px] text-left border-collapse text-xs tabular-nums">
+              <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
                 <tr>
-                  <th className="py-3 px-3.5 font-bold">Mgg Ke-</th>
-                  <th className="py-3 px-3.5 font-bold text-right">Saldo Awal Pokok</th>
-                  <th className="py-3 px-3.5 font-bold text-right">Angsuran Pokok</th>
-                  <th className="py-3 px-3.5 font-bold text-right">Angsuran Margin</th>
-                  <th className="py-3 px-3.5 font-bold text-right">Pokok + Margin</th>
-                  <th className="py-3 px-3.5 font-bold text-right">Simp. Wajib (SW)</th>
-                  <th className="py-3 px-3.5 font-bold text-right">Total Bayar / Mgg</th>
-                  <th className="py-3 px-3.5 font-bold text-right">Sisa Saldo Pokok</th>
+                  <th className="py-2 px-2.5 font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark">
+                    {getCustomHeader('kalkulator_jadwal', 'minggu', 'Mgg Ke-')}
+                  </th>
+                  <th className="py-2 px-2.5 font-bold text-right whitespace-nowrap">
+                    {getCustomHeader('kalkulator_jadwal', 'saldoAwal', 'Saldo Awal Pokok')}
+                  </th>
+                  <th className="py-2 px-2.5 font-bold text-right whitespace-nowrap">
+                    {getCustomHeader('kalkulator_jadwal', 'angsuranPokok', 'Angsuran Pokok')}
+                  </th>
+                  <th className="py-2 px-2.5 font-bold text-right whitespace-nowrap">
+                    {getCustomHeader('kalkulator_jadwal', 'angsuranMargin', 'Angsuran Margin')}
+                  </th>
+                  <th className="py-2 px-2.5 font-bold text-right whitespace-nowrap">
+                    {getCustomHeader('kalkulator_jadwal', 'pokokMargin', 'Pokok + Margin')}
+                  </th>
+                  <th className="py-2 px-2.5 font-bold text-right whitespace-nowrap">
+                    {getCustomHeader('kalkulator_jadwal', 'simpWajib', 'Simp. Wajib (SW)')}
+                  </th>
+                  <th className="py-2 px-2.5 font-bold text-right whitespace-nowrap">
+                    {getCustomHeader('kalkulator_jadwal', 'totalBayar', 'Total Bayar / Mgg')}
+                  </th>
+                  <th className="py-2 px-2.5 font-bold text-right whitespace-nowrap">
+                    {getCustomHeader('kalkulator_jadwal', 'sisaSaldo', 'Sisa Saldo Pokok')}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-700">
@@ -481,7 +518,7 @@ export function CalculatorView({ marginTables }: CalculatorViewProps) {
                   <tr>
                     <td
                       colSpan={8}
-                      className="py-10 text-center text-slate-400 text-sm"
+                      className="py-8 text-center text-slate-400 text-xs sm:text-sm"
                     >
                       Pilih kategori, isi nominal pokok pinjaman, pilih jenis pinjaman, dan jangka waktu untuk menampilkan rundown mingguan.
                     </td>
@@ -490,30 +527,30 @@ export function CalculatorView({ marginTables }: CalculatorViewProps) {
                   calculation.schedule.map((row) => (
                     <tr
                       key={row.week}
-                      className="hover:bg-teal-50/40 transition-colors"
+                      className="group hover:bg-teal-50/40 transition-colors"
                     >
-                      <td className="py-2.5 px-3.5 font-mono font-bold text-slate-800">
+                      <td className="py-1.5 px-2.5 font-mono font-bold text-slate-800 whitespace-nowrap tabular-nums sticky left-0 z-10 bg-white group-hover:bg-teal-50 border-r border-slate-200/80 sticky-col-shadow">
                         {row.week}
                       </td>
-                      <td className="py-2.5 px-3.5 text-right font-mono tabular-nums">
+                      <td className="py-1.5 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                         {formatRupiah(row.startBal, '')}
                       </td>
-                      <td className="py-2.5 px-3.5 text-right font-semibold text-teal-700 font-mono tabular-nums">
+                      <td className="py-1.5 px-2.5 text-right font-semibold text-teal-700 font-mono tabular-nums whitespace-nowrap">
                         {formatRupiah(row.pokokWeek, '')}
                       </td>
-                      <td className="py-2.5 px-3.5 text-right text-amber-700 font-mono tabular-nums">
+                      <td className="py-1.5 px-2.5 text-right text-amber-700 font-mono tabular-nums whitespace-nowrap">
                         {formatRupiah(row.marginWeek, '')}
                       </td>
-                      <td className="py-2.5 px-3.5 text-right font-bold text-slate-900 font-mono tabular-nums">
+                      <td className="py-1.5 px-2.5 text-right font-bold text-slate-900 font-mono tabular-nums whitespace-nowrap">
                         {formatRupiah(row.pmWeek, '')}
                       </td>
-                      <td className="py-2.5 px-3.5 text-right text-slate-500 font-mono tabular-nums">
+                      <td className="py-1.5 px-2.5 text-right text-slate-500 font-mono tabular-nums whitespace-nowrap">
                         {formatRupiah(row.swPerWeek, '')}
                       </td>
-                      <td className="py-2.5 px-3.5 text-right font-extrabold text-teal-950 font-mono tabular-nums">
+                      <td className="py-1.5 px-2.5 text-right font-extrabold text-teal-950 font-mono tabular-nums whitespace-nowrap">
                         {formatRupiah(row.totalWeek, '')}
                       </td>
-                      <td className="py-2.5 px-3.5 text-right font-mono tabular-nums text-slate-600">
+                      <td className="py-1.5 px-2.5 text-right font-mono tabular-nums whitespace-nowrap text-slate-600">
                         {formatRupiah(row.endBal, '')}
                       </td>
                     </tr>
@@ -521,31 +558,33 @@ export function CalculatorView({ marginTables }: CalculatorViewProps) {
                 )}
               </tbody>
               {calculation.schedule.length > 0 && (
-                <tfoot className="bg-slate-100 font-extrabold text-slate-900 border-t-2 border-slate-300 sticky bottom-0">
+                <tfoot className="bg-slate-100 font-extrabold text-slate-900 border-t-2 border-slate-300 sticky bottom-0 z-20">
                   <tr>
-                    <td className="py-3 px-3.5">TOTAL</td>
-                    <td className="py-3 px-3.5 text-right">—</td>
-                    <td className="py-3 px-3.5 text-right font-mono tabular-nums">
+                    <td className="py-2 px-2.5 whitespace-nowrap sticky left-0 z-30 bg-slate-100 border-r border-slate-300 sticky-col-shadow">
+                      TOTAL
+                    </td>
+                    <td className="py-2 px-2.5 text-right whitespace-nowrap">—</td>
+                    <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                       {formatRupiah(calculation.sumPokok, '')}
                     </td>
-                    <td className="py-3 px-3.5 text-right font-mono tabular-nums">
+                    <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                       {formatRupiah(calculation.sumMargin, '')}
                     </td>
-                    <td className="py-3 px-3.5 text-right font-mono tabular-nums">
+                    <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                       {formatRupiah(calculation.sumPM, '')}
                     </td>
-                    <td className="py-3 px-3.5 text-right font-mono tabular-nums">
+                    <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                       {formatRupiah(calculation.sumSW, '')}
                     </td>
-                    <td className="py-3 px-3.5 text-right font-mono tabular-nums text-teal-900">
+                    <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap text-teal-900">
                       {formatRupiah(calculation.sumTotalBayar, '')}
                     </td>
-                    <td className="py-3 px-3.5 text-right font-mono tabular-nums">0</td>
+                    <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">0</td>
                   </tr>
                 </tfoot>
               )}
             </table>
-          </div>
+          </TableFullscreenWrapper>
         )}
       </div>
     </section>

@@ -337,12 +337,12 @@ export function AnalisaView({
         </div>
       </div>
 
-      {/* Ringkasan Eksekutif Portofolio */}
+      {/* Ringkasan Portofolio */}
       <div className="space-y-4">
         <div className="rounded-2xl bg-[#0f5c63] text-white p-5 sm:p-6 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h2 className="text-lg sm:text-xl font-extrabold tracking-tight font-display">
-              Ringkasan Eksekutif Portofolio
+              Ringkasan Portofolio
             </h2>
 
             <div
@@ -667,7 +667,7 @@ export function AnalisaView({
               </div>
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[11px] text-slate-500">
-                  Est. Net PAR (Lain-Lain)
+                  Estimasi Net PAR (Target)
                 </span>
                 <span className="text-xs sm:text-sm font-bold text-slate-700 tabular-nums">
                   {formatSignedRupiah(report.planComparison.plannedNetParOs)} (
@@ -918,7 +918,7 @@ export function AnalisaView({
                   <div className="bg-white/80 rounded-lg p-2 border border-emerald-100">
                     <div className="text-slate-500 truncate">Belum Bayar</div>
                     <div className="font-extrabold text-slate-800 tabular-nums">
-                      {formatNumberID(report.ctapRisk.quickWin.belumBayarClient)} kl
+                      {formatNumberID(report.ctapRisk.quickWin.belumBayarClient)} klien
                     </div>
                     <div className="text-[10px] text-slate-500 tabular-nums truncate">
                       {formatRupiah(report.ctapRisk.quickWin.belumBayarOs)}
@@ -927,7 +927,7 @@ export function AnalisaView({
                   <div className="bg-white/80 rounded-lg p-2 border border-emerald-100">
                     <div className="text-slate-500 truncate">Tidak Full</div>
                     <div className="font-extrabold text-slate-800 tabular-nums">
-                      {formatNumberID(report.ctapRisk.quickWin.tidakFullClient)} kl
+                      {formatNumberID(report.ctapRisk.quickWin.tidakFullClient)} klien
                     </div>
                     <div className="text-[10px] text-slate-500 tabular-nums truncate">
                       {formatRupiah(report.ctapRisk.quickWin.tidakFullOs)}
@@ -939,7 +939,7 @@ export function AnalisaView({
                       {formatNumberID(
                         report.ctapRisk.quickWin.belumKetutupClient
                       )}{' '}
-                      kl
+                      klien
                     </div>
                     <div className="text-[10px] text-slate-500 tabular-nums truncate">
                       {formatRupiah(report.ctapRisk.quickWin.belumKetutupOs)}
@@ -1039,7 +1039,7 @@ export function AnalisaView({
                             {isPeak ? ' (Tertinggi)' : ''}
                           </span>
                           <span className="tabular-nums text-slate-600 font-semibold">
-                            {formatNumberID(day.client)} kl ·{' '}
+                            {formatNumberID(day.client)} klien ·{' '}
                             {formatRupiah(day.os)}
                           </span>
                         </div>
@@ -1081,7 +1081,7 @@ export function AnalisaView({
                       {report.ctapRisk.peakCategory
                         ? `${formatNumberID(
                             report.ctapRisk.peakCategory.client
-                          )} kl · ${formatRupiah(
+                          )} klien · ${formatRupiah(
                             report.ctapRisk.peakCategory.os
                           )}`
                         : 'Rp 0'}
@@ -1098,7 +1098,7 @@ export function AnalisaView({
                       {report.ctapRisk.peakProduct
                         ? `${formatNumberID(
                             report.ctapRisk.peakProduct.client
-                          )} kl · ${formatRupiah(
+                          )} klien · ${formatRupiah(
                             report.ctapRisk.peakProduct.os
                           )}`
                         : 'Rp 0'}
@@ -1124,7 +1124,7 @@ export function AnalisaView({
                             {prod.label}
                           </span>
                           <span className="tabular-nums text-slate-600 font-semibold">
-                            {formatNumberID(prod.client)} kl ·{' '}
+                            {formatNumberID(prod.client)} klien ·{' '}
                             {formatRupiah(prod.os)}
                           </span>
                         </div>

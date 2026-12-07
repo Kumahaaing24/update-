@@ -70,7 +70,9 @@ import {
 } from '../utils/excelParser';
 import { registerBackgroundReportSync } from '../utils/backgroundSync';
 import { getDailyMonitoringAndAdmAlert } from '../utils/staffReminders';
+import { useTableCustomization } from '../contexts/TableCustomizationContext';
 import { OfflineReadinessBadge, PWAInstallButton } from './PWAInstallButton';
+import { TableFullscreenWrapper } from './TableFullscreenWrapper';
 
 function detectStandaloneOrApk(): boolean {
   if (typeof window === 'undefined') return false;
@@ -182,6 +184,7 @@ interface SettingsModalProps {
   onUploadExcelFile: (file: File) => void;
   onBroadcastResultsToStaff?: () => void | Promise<void>;
   isBroadcastingResults?: boolean;
+  broadcastError?: string | null;
   onClearExcelData: () => void;
   onResetStaffList: () => void;
   notificationSettings: NotificationSettings;
@@ -237,6 +240,7 @@ export function SettingsModal({
   onUploadExcelFile,
   onBroadcastResultsToStaff,
   isBroadcastingResults = false,
+  broadcastError = null,
   onClearExcelData,
   onResetStaffList,
   notificationSettings,
@@ -248,6 +252,7 @@ export function SettingsModal({
   onMarkAllNotifRead,
   onSaveMarginTables,
 }: SettingsModalProps) {
+  const { getCustomHeader } = useTableCustomization();
   const [editMotivation, setEditMotivation] = useState(profile.motivation);
 
   const [newNik, setNewNik] = useState('');
@@ -2728,6 +2733,20 @@ export function SettingsModal({
                   </button>
                 </div>
 
+                {broadcastError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-rose-900">
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-xs font-bold text-rose-800">
+                        Gagal Membagikan Hasil
+                      </div>
+                      <div className="text-[11px] font-mono text-rose-700 break-words select-text leading-relaxed">
+                        {broadcastError}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {confirmClearExcel && (
                   <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
                     <div className="text-xs font-semibold text-rose-900 leading-relaxed">
@@ -3155,27 +3174,42 @@ export function SettingsModal({
                 <strong>TIDAK ADA</strong>.
               </p>
 
-              <div className="table-scroll-x border border-slate-200 rounded-xl">
+              <TableFullscreenWrapper
+                tableId="settings_margin"
+                defaultSheet="BULANAN"
+                defaultStartCol="A"
+                defaultEndCol="G"
+                builtinColumns={[
+                  { key: 'jenisPinjaman', defaultLabel: 'JENIS PINJAMAN' },
+                  ...TENORS.map((t) => ({
+                    key: `tenor_${t}`,
+                    defaultLabel: `${t} Mgg`,
+                  })),
+                ]}
+                title="Tabel Margin Pinjaman"
+                subtitle="Kolom jenis pinjaman & judul terkunci"
+                maxHeightClass="max-h-[420px]"
+              >
                 <table className="w-full min-w-[540px] text-xs text-left border-collapse">
-                  <thead className="bg-amber-400 text-slate-900 font-extrabold">
+                  <thead className="bg-amber-400 text-slate-900 font-extrabold sticky top-0 z-20">
                     <tr>
-                      <th className="py-2.5 px-3 border-b border-amber-500">
-                        JENIS PINJAMAN
+                      <th className="py-2.5 px-3 border-b border-amber-500 whitespace-nowrap sticky left-0 z-30 bg-amber-400 border-r border-amber-500/80 sticky-col-shadow">
+                        {getCustomHeader('settings_margin', 'jenisPinjaman', 'JENIS PINJAMAN')}
                       </th>
                       {TENORS.map((t) => (
                         <th
                           key={t}
-                          className="py-2.5 px-2 text-center border-b border-amber-500 font-mono"
+                          className="py-2.5 px-2 text-center border-b border-amber-500 font-mono whitespace-nowrap"
                         >
-                          {t} Mgg
+                          {getCustomHeader('settings_margin', `tenor_${t}`, `${t} Mgg`)}
                         </th>
                       ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200">
+                  <tbody className="divide-y divide-slate-200 bg-white">
                     {PRODUCTS.map((prod) => (
                       <tr key={prod}>
-                        <td className="py-2 px-3 font-bold text-slate-800 bg-slate-50">
+                        <td className="py-2 px-3 font-bold text-slate-800 bg-slate-50 whitespace-nowrap sticky left-0 z-10 border-r border-slate-200 sticky-col-shadow">
                           {prod}
                         </td>
                         {TENORS.map((t) => (
@@ -3201,7 +3235,7 @@ export function SettingsModal({
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableFullscreenWrapper>
 
               <button
                 type="button"

@@ -14,6 +14,7 @@ import {
   Lock,
   Maximize2,
   RotateCcw,
+  Settings2,
   ShieldCheck,
   SlidersHorizontal,
   Star,
@@ -48,7 +49,12 @@ import type {
   StaffMissionBoard,
   UserProfile,
 } from '../types/branch';
-import { formatNumberID, formatRupiah, parseNumericValue } from '../utils/formatters';
+import {
+  formatNumberID,
+  formatRupiah,
+  isStrictDateLikeValue,
+  parseNumericValue,
+} from '../utils/formatters';
 import {
   createGlobalStaffSessionFilter,
   DEFAULT_REKAP_SHEET_CONFIG,
@@ -56,11 +62,17 @@ import {
   extractRekapSheetData,
   getRekapCellByCol,
   getSheetRowsCaseInsensitive,
+  indexToExcelColLetter,
   isSummaryRow,
+  sanitizeExcelColLetter,
   sanitizeRekapSheetConfig,
 } from '../utils/excelParser';
+import { useTableCustomization } from '../contexts/TableCustomizationContext';
+import { FullscreenTablePortal } from './TableFullscreenWrapper';
+import { TableCustomizeModal } from './TableCustomizeModal';
 import { LainLainDynamicSection } from './LainLainDynamicSection';
 import { TahunanOpsBulananSection } from './TahunanOpsBulananSection';
+import { TwoLineDateCell } from './TwoLineDateCell';
 
 interface ProgresViewProps {
   sheets: ExcelSheetsMap;
@@ -283,6 +295,7 @@ interface ActiveColumn {
   index: number;
   label: string;
   isText: boolean;
+  isDate?: boolean;
   isPercent: boolean;
   isStickyName?: boolean;
   isOsPerubahan?: boolean;
@@ -416,6 +429,26 @@ function computeAutoRekapColumnMeta(
     }
   });
 
+  const dateCount = nonEmptyVals.filter((v) =>
+    isStrictDateLikeValue(v, cleanHeader)
+  ).length;
+  if (
+    !isOsPerubahan &&
+    !isNetAnggota &&
+    !isPoin &&
+    nonEmptyVals.length > 0 &&
+    dateCount / nonEmptyVals.length >= 0.5
+  ) {
+    return {
+      isText: true,
+      isDate: true,
+      isPercent: false,
+      widthPx: Math.max(118, Math.min(156, headerMinWidth)),
+      thClass: 'px-3.5 text-center leading-snug whitespace-normal',
+      tdClass: 'px-3.5 text-center whitespace-nowrap',
+    };
+  }
+
   const numericCount = nonEmptyVals.filter(isNumericAutoCell).length;
   const isTextByValues =
     nonEmptyVals.length > 0
@@ -520,15 +553,21 @@ export function ProgresView({
   onApplyTahunanConfig,
   onResetTahunanConfig,
 }: ProgresViewProps) {
+  const { canCustomizeTables, tableCustomizations } = useTableCustomization();
   const [period, setPeriod] = useState<ProgresPeriod>('BULANAN');
   const [chartMetric, setChartMetric] = useState<ProgresChartMetric>('POIN');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [localFullscreen, setLocalFullscreen] = useState<boolean>(false);
+  const [customizeModalOpen, setCustomizeModalOpen] = useState<boolean>(false);
   const [selectedTahunanStaff, setSelectedTahunanStaff] =
     useState<TahunanStaffData | null>(null);
   const [missionDraft, setMissionDraft] = useState<string>('');
   const [bulananPanelOpen, setBulananPanelOpen] = useState<boolean>(false);
   const [tahunanPanelOpen, setTahunanPanelOpen] = useState<boolean>(false);
+
+  const activeTableId =
+    period === 'BULANAN' ? 'progres_bulanan' : 'progres_tahunan';
+  const activeTableCustomization = tableCustomizations[activeTableId];
 
   const effectiveBulananConfig = useMemo(
     () => sanitizeRekapSheetConfig(bulananConfig),
@@ -540,6 +579,20 @@ export function ProgresView({
   );
   const activePeriodConfig =
     period === 'BULANAN' ? effectiveBulananConfig : effectiveTahunanConfig;
+  const effectiveTablePeriodConfig = useMemo<RekapSheetConfig>(() => {
+    if (!activeTableCustomization) return activePeriodConfig;
+    return sanitizeRekapSheetConfig({
+      ...activePeriodConfig,
+      startCol: activeTableCustomization.startCol || activePeriodConfig.startCol,
+      endCol: activeTableCustomization.endCol || activePeriodConfig.endCol,
+      headerRow:
+        activeTableCustomization.headerRow || activePeriodConfig.headerRow,
+      dataStartRow:
+        activeTableCustomization.dataStartRow || activePeriodConfig.dataStartRow,
+    });
+  }, [activePeriodConfig, activeTableCustomization]);
+  const effectiveSheetName =
+    activeTableCustomization?.sheet?.trim() || period;
   const activePanelOpen =
     period === 'BULANAN' ? bulananPanelOpen : tahunanPanelOpen;
 
@@ -886,9 +939,9 @@ export function ProgresView({
   };
 
   const extractedPeriodSheet = useMemo(() => {
-    const rawRows = getSheetRowsCaseInsensitive(sheets, period);
-    return extractRekapSheetData(rawRows, period, activePeriodConfig);
-  }, [sheets, period, activePeriodConfig]);
+    const rawRows = getSheetRowsCaseInsensitive(sheets, effectiveSheetName);
+    return extractRekapSheetData(rawRows, period, effectiveTablePeriodConfig);
+  }, [sheets, effectiveSheetName, period, effectiveTablePeriodConfig]);
 
   const allBranchRows = extractedPeriodSheet.dataRows;
 
@@ -1033,36 +1086,66 @@ export function ProgresView({
 
     const startIdx = Math.max(
       0,
-      excelColLetterToIndex(activePeriodConfig.startCol)
+      excelColLetterToIndex(effectiveTablePeriodConfig.startCol)
     );
     const endIdx = Math.max(
       startIdx,
-      excelColLetterToIndex(activePeriodConfig.endCol)
+      excelColLetterToIndex(effectiveTablePeriodConfig.endCol)
     );
     const keyIndices = {
       namaStafIdx: Math.max(
         0,
-        excelColLetterToIndex(activePeriodConfig.namaStaf)
+        excelColLetterToIndex(effectiveTablePeriodConfig.namaStaf)
       ),
-      osPerubahanIdx: excelColLetterToIndex(activePeriodConfig.osPerubahan),
-      netAnggotaIdx: excelColLetterToIndex(activePeriodConfig.netAnggota),
-      totalPoinIdx: excelColLetterToIndex(activePeriodConfig.totalPoin),
+      osPerubahanIdx: excelColLetterToIndex(
+        effectiveTablePeriodConfig.osPerubahan
+      ),
+      netAnggotaIdx: excelColLetterToIndex(
+        effectiveTablePeriodConfig.netAnggota
+      ),
+      totalPoinIdx: excelColLetterToIndex(effectiveTablePeriodConfig.totalPoin),
     };
+
+    const customMapping = activeTableCustomization?.customMapping || {};
+    const customHeaders = activeTableCustomization?.customHeaders || {};
 
     const cols: ActiveColumn[] = [];
     for (let c = startIdx; c <= endIdx; c++) {
-      const hRaw = headerCells[c] ? String(headerCells[c]).trim() : '';
+      const baseLetter = indexToExcelColLetter(c);
+      const mappedLetter = sanitizeExcelColLetter(
+        customMapping[baseLetter],
+        baseLetter
+      );
+      const sourceIdx = Math.max(0, excelColLetterToIndex(mappedLetter));
+      const hRaw = headerCells[sourceIdx]
+        ? String(headerCells[sourceIdx]).trim()
+        : '';
+      // Auto-Hide: jika sel header di sheet Excel kosong, otomatis sembunyikan kolom
       if (shouldSkipAutoHeader(hRaw)) continue;
 
+      const customLabel = customHeaders[baseLetter]?.trim();
+      const displayLabel = customLabel || hRaw;
+
       cols.push({
-        key: `${period.toLowerCase()}_col_${c}`,
-        index: c,
-        label: hRaw,
-        ...computeAutoRekapColumnMeta(hRaw, c, tableFiltered, keyIndices),
+        key: `${period.toLowerCase()}_col_${baseLetter}_${sourceIdx}`,
+        index: sourceIdx,
+        label: displayLabel,
+        ...computeAutoRekapColumnMeta(
+          displayLabel,
+          sourceIdx,
+          tableFiltered,
+          keyIndices
+        ),
       });
     }
     return cols;
-  }, [extractedPeriodSheet, tableFiltered, period, activePeriodConfig]);
+  }, [
+    extractedPeriodSheet,
+    tableFiltered,
+    period,
+    effectiveTablePeriodConfig,
+    activeTableCustomization,
+  ]);
 
   const hasStickyNameCol = useMemo(
     () => activeCols.some((c) => c.isStickyName),
@@ -1162,16 +1245,33 @@ export function ProgresView({
       return (
         <tr
           key={`${rowIdx}_${rowKeyName}`}
-          className="hover:bg-teal-50/40 transition-colors"
+          className="group hover:bg-teal-50/40 transition-colors"
         >
-          {activeCols.map((col) => {
+          {activeCols.map((col, colIdx) => {
             const rawVal = getActiveColRawValue(r, col);
             const colStyle = getColWidthStyle(col);
+            const isPinnedFirstCol =
+              col.isStickyName || (!hasStickyNameCol && colIdx === 0);
+
+            if (col.isDate) {
+              const stickyCls = isPinnedFirstCol
+                ? 'sticky left-0 z-10 bg-white group-hover:bg-teal-50 border-r border-slate-200/80 sticky-col-shadow'
+                : '';
+              return (
+                <td
+                  key={col.key}
+                  style={colStyle}
+                  className={`py-2.5 ${col.tdClass} ${stickyCls}`}
+                >
+                  <TwoLineDateCell value={rawVal} />
+                </td>
+              );
+            }
 
             if (col.isText) {
               const textVal = String(rawVal || '-');
-              const stickyCls = col.isStickyName
-                ? 'sticky left-0 z-10 bg-white shadow-[1px_0_0_#e2e8f0]'
+              const stickyCls = isPinnedFirstCol
+                ? 'sticky left-0 z-10 bg-white group-hover:bg-teal-50 border-r border-slate-200/80 sticky-col-shadow'
                 : '';
               return (
                 <td
@@ -2308,6 +2408,25 @@ export function ProgresView({
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
+            {canCustomizeTables && (
+              <button
+                type="button"
+                onClick={() => setCustomizeModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px] ${
+                  activeTableCustomization
+                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                    : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                }`}
+                title="Atur referensi sheet, rentang kolom, dan judul tabel (Khusus Manajer Cabang)"
+                aria-label="Atur Tabel"
+              >
+                <Settings2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Atur Tabel</span>
+                {activeTableCustomization && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setFullscreen(true)}
@@ -2480,13 +2599,13 @@ export function ProgresView({
                 </tr>
               ) : (
                 <tr>
-                  {activeCols.map((col) => (
+                  {activeCols.map((col, idx) => (
                     <th
                       key={col.key}
                       style={getColWidthStyle(col)}
                       className={`py-2.5 font-bold text-[11px] tracking-[0.01em] border-r border-white/10 last:border-r-0 ${col.thClass} ${
-                        col.isStickyName
-                          ? 'sticky left-0 z-30 bg-[#0f5c63] shadow-[1px_0_0_rgba(255,255,255,0.18)]'
+                        col.isStickyName || (!hasStickyNameCol && idx === 0)
+                          ? 'sticky left-0 z-30 bg-[#0f5c63] sticky-col-shadow-dark'
                           : ''
                       }`}
                     >
@@ -2521,7 +2640,7 @@ export function ProgresView({
                         <td
                           key={col.key}
                           style={colStyle}
-                          className={`py-2.5 ${col.tdClass} text-white sticky left-0 z-30 bg-[#08383d] shadow-[1px_0_0_rgba(255,255,255,0.15)]`}
+                          className={`py-2.5 ${col.tdClass} text-white sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark`}
                         >
                           TOTAL ({tableFiltered.length})
                         </td>
@@ -2595,159 +2714,167 @@ export function ProgresView({
         </>
       )}
 
-      {/* Modal Layar Penuh Laporan Progres */}
-      {fullscreen &&
-        createPortal(
-          <div className="fixed inset-0 z-50 bg-white flex flex-col">
-          <div className="bg-[#08383d] text-white px-4 sm:px-6 py-3 flex items-center justify-between border-b border-cyan-800 shrink-0 gap-3">
-            <div>
-              <h3 className="text-sm sm:text-base font-extrabold leading-tight">
-                Laporan Lengkap ({tableFiltered.length} Staf)
-              </h3>
-              <p className="text-xs text-cyan-200">
-                Mode layar penuh · Geser horizontal/vertikal untuk melihat seluruh kolom
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <div className="inline-flex rounded-lg bg-[#0f5c63] p-0.5 border border-cyan-700">
-                {(['BULANAN', 'TAHUNAN'] as ProgresPeriod[]).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setPeriod(p)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-bold cursor-pointer ${
-                      period === p
-                        ? 'bg-white text-[#08383d]'
-                        : 'text-cyan-200 hover:text-white'
-                    }`}
-                  >
-                    {p === 'BULANAN' ? 'Bulanan' : 'Tahunan'}
-                  </button>
-                ))}
-              </div>
-              <div className="hidden sm:inline-flex items-center rounded-lg bg-[#0f5c63] border border-cyan-700 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() =>
-                    fsScrollRef.current?.scrollBy({ left: -260, behavior: 'smooth' })
-                  }
-                  className="px-2.5 py-1.5 text-white hover:bg-[#17737b] cursor-pointer"
-                  aria-label="Geser kiri"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    fsScrollRef.current?.scrollBy({ left: 260, behavior: 'smooth' })
-                  }
-                  className="px-2.5 py-1.5 text-white hover:bg-[#17737b] border-l border-cyan-700 cursor-pointer"
-                  aria-label="Geser kanan"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
+      {/* Modal Layar Penuh Laporan Progres (Auto Landscape + Portrait Fallback) */}
+      <FullscreenTablePortal
+        open={fullscreen}
+        title={`Laporan Lengkap (${tableFiltered.length} Staf)`}
+        subtitle="Mode layar penuh · Kolom pertama & judul terkunci"
+        onClose={() => setFullscreen(false)}
+        scrollRef={fsScrollRef}
+        headerExtra={
+          <div className="flex items-center gap-1.5">
+            {canCustomizeTables && (
               <button
                 type="button"
-                onClick={() => setFullscreen(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                onClick={() => setCustomizeModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 text-amber-100 border border-amber-300/40 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                title="Atur referensi sheet, rentang kolom, dan judul tabel"
               >
-                <X className="w-4 h-4" />
-                <span>Tutup</span>
+                <Settings2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Atur Tabel</span>
               </button>
+            )}
+            <div className="inline-flex rounded-lg bg-[#0f5c63] p-0.5 border border-cyan-700">
+              {(['BULANAN', 'TAHUNAN'] as ProgresPeriod[]).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => setPeriod(p)}
+                  className={`px-2 sm:px-2.5 py-1 rounded-md text-[11px] sm:text-xs font-bold cursor-pointer ${
+                    period === p
+                      ? 'bg-white text-[#08383d]'
+                      : 'text-cyan-200 hover:text-white'
+                  }`}
+                >
+                  {p === 'BULANAN' ? 'Bulanan' : 'Tahunan'}
+                </button>
+              ))}
             </div>
           </div>
-          <div ref={fsScrollRef} className="flex-1 bg-white overflow-auto">
-            <table className="w-max min-w-full text-left border-collapse text-[11px] sm:text-xs">
-              {activeCols.length > 0 && (
-                <colgroup>
-                  {activeCols.map((col) => (
-                    <col key={col.key} style={getColWidthStyle(col)} />
-                  ))}
-                </colgroup>
-              )}
-              <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
-                <tr>
-                  {activeCols.map((col) => (
-                    <th
+        }
+      >
+        <table className="w-max min-w-full text-left border-collapse text-[11px] sm:text-xs">
+          {activeCols.length > 0 && (
+            <colgroup>
+              {activeCols.map((col) => (
+                <col key={col.key} style={getColWidthStyle(col)} />
+              ))}
+            </colgroup>
+          )}
+          <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
+            <tr>
+              {activeCols.map((col, idx) => (
+                <th
+                  key={col.key}
+                  style={getColWidthStyle(col)}
+                  className={`py-2.5 font-bold text-[11px] tracking-[0.01em] border-r border-white/10 last:border-r-0 ${col.thClass} ${
+                    col.isStickyName || (!hasStickyNameCol && idx === 0)
+                      ? 'sticky left-0 z-30 bg-[#0f5c63] sticky-col-shadow-dark'
+                      : ''
+                  }`}
+                >
+                  {col.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-200 text-slate-800">
+            {renderTableRows(tableFiltered)}
+          </tbody>
+          {tableFiltered.length > 0 && activeCols.length > 0 && (
+            <tfoot className="bg-[#08383d] text-white font-extrabold sticky bottom-0 z-20 border-t-2 border-cyan-600">
+              <tr>
+                {activeCols.map((col, idx) => {
+                  const colStyle = getColWidthStyle(col);
+                  if (col.isStickyName || (!hasStickyNameCol && idx === 0)) {
+                    return (
+                      <td
+                        key={col.key}
+                        style={colStyle}
+                        className={`py-2.5 ${col.tdClass} text-white sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark`}
+                      >
+                        TOTAL ({tableFiltered.length})
+                      </td>
+                    );
+                  }
+                  if (col.isText) {
+                    return (
+                      <td
+                        key={col.key}
+                        style={colStyle}
+                        className={`py-2.5 ${col.tdClass} text-cyan-200`}
+                      >
+                        —
+                      </td>
+                    );
+                  }
+                  const tot = columnTotals[col.key] || 0;
+                  if (col.isPercent) {
+                    return (
+                      <td
+                        key={col.key}
+                        style={colStyle}
+                        className={`py-2.5 ${col.tdClass} text-cyan-100`}
+                      >
+                        {formatNumberID(tot, 2)}%
+                      </td>
+                    );
+                  }
+                  const prefixPlus =
+                    (col.isOsPerubahan || col.isNetAnggota) && tot > 0
+                      ? '+'
+                      : '';
+                  return (
+                    <td
                       key={col.key}
-                      style={getColWidthStyle(col)}
-                      className={`py-2.5 font-bold text-[11px] tracking-[0.01em] border-r border-white/10 last:border-r-0 ${col.thClass} ${
-                        col.isStickyName
-                          ? 'sticky left-0 z-30 bg-[#0f5c63] shadow-[1px_0_0_rgba(255,255,255,0.18)]'
-                          : ''
-                      }`}
+                      style={colStyle}
+                      className={`py-2.5 ${col.tdClass} text-white`}
                     >
-                      {col.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 text-slate-800">
-                {renderTableRows(tableFiltered)}
-              </tbody>
-              {tableFiltered.length > 0 && activeCols.length > 0 && (
-                <tfoot className="bg-[#08383d] text-white font-extrabold sticky bottom-0 z-20 border-t-2 border-cyan-600">
-                  <tr>
-                    {activeCols.map((col, idx) => {
-                      const colStyle = getColWidthStyle(col);
-                      if (col.isStickyName || (!hasStickyNameCol && idx === 0)) {
-                        return (
-                          <td
-                            key={col.key}
-                            style={colStyle}
-                            className={`py-2.5 ${col.tdClass} text-white sticky left-0 z-30 bg-[#08383d]`}
-                          >
-                            TOTAL ({tableFiltered.length})
-                          </td>
-                        );
-                      }
-                      if (col.isText) {
-                        return (
-                          <td
-                            key={col.key}
-                            style={colStyle}
-                            className={`py-2.5 ${col.tdClass} text-cyan-200`}
-                          >
-                            —
-                          </td>
-                        );
-                      }
-                      const tot = columnTotals[col.key] || 0;
-                      if (col.isPercent) {
-                        return (
-                          <td
-                            key={col.key}
-                            style={colStyle}
-                            className={`py-2.5 ${col.tdClass} text-cyan-100`}
-                          >
-                            {formatNumberID(tot, 2)}%
-                          </td>
-                        );
-                      }
-                      const prefixPlus =
-                        (col.isOsPerubahan || col.isNetAnggota) && tot > 0
-                          ? '+'
-                          : '';
-                      return (
-                        <td
-                          key={col.key}
-                          style={colStyle}
-                          className={`py-2.5 ${col.tdClass} text-white`}
-                        >
-                          {prefixPlus}
-                          {formatNumberID(tot)}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                </tfoot>
-              )}
-            </table>
-          </div>
-        </div>,
-          document.body
-        )}
+                      {prefixPlus}
+                      {formatNumberID(tot)}
+                    </td>
+                  );
+                })}
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </FullscreenTablePortal>
+
+      {canCustomizeTables && (
+        <TableCustomizeModal
+          open={customizeModalOpen}
+          onClose={() => setCustomizeModalOpen(false)}
+          tableId={activeTableId}
+          tableTitle={`Laporan Lengkap (${
+            period === 'BULANAN' ? 'Bulanan' : 'Tahunan'
+          })`}
+          rangeNative
+          defaultSheet={period}
+          defaultStartCol={effectiveTablePeriodConfig.startCol}
+          defaultEndCol={effectiveTablePeriodConfig.endCol}
+          defaultHeaderRow={effectiveTablePeriodConfig.headerRow}
+          defaultDataStartRow={effectiveTablePeriodConfig.dataStartRow}
+          getSaveExtraConfig={(savedEntry) => {
+            const nextCfg = sanitizeRekapSheetConfig({
+              ...activePeriodConfig,
+              startCol: savedEntry.startCol,
+              endCol: savedEntry.endCol,
+              headerRow: savedEntry.headerRow || activePeriodConfig.headerRow,
+              dataStartRow:
+                savedEntry.dataStartRow || activePeriodConfig.dataStartRow,
+            });
+            return period === 'BULANAN'
+              ? { bulananConfig: nextCfg }
+              : { tahunanConfig: nextCfg };
+          }}
+          getResetExtraConfig={() =>
+            period === 'BULANAN'
+              ? { bulananConfig: { ...DEFAULT_REKAP_SHEET_CONFIG } }
+              : { tahunanConfig: { ...DEFAULT_REKAP_SHEET_CONFIG } }
+          }
+        />
+      )}
     </section>
   );
 }

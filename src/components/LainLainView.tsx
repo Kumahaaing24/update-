@@ -31,6 +31,9 @@ import {
   sanitizeParThresholds,
 } from '../utils/excelParser';
 import { formatNumberID, formatRupiah } from '../utils/formatters';
+import { useTableCustomization } from '../contexts/TableCustomizationContext';
+import { TableFullscreenWrapper } from './TableFullscreenWrapper';
+import { TwoLineDateCell } from './TwoLineDateCell';
 
 interface LainLainViewProps {
   profile: UserProfile;
@@ -275,6 +278,7 @@ export function LainLainView({
   onSaveParThresholds,
   onResetParThresholds,
 }: LainLainViewProps) {
+  const { getCustomHeader } = useTableCustomization();
   const [noteInput, setNoteInput] = useState('');
   const sessionFilter = useMemo(
     () => createGlobalStaffSessionFilter(profile),
@@ -1199,25 +1203,54 @@ export function LainLainView({
             ) : (
               <>
                 {/* Desktop & Tablet Table */}
-                <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
+                <TableFullscreenWrapper
+                  tableId="lainlain_target_staf"
+                  defaultSheet="BULANAN"
+                  defaultStartCol="A"
+                  defaultEndCol="J"
+                  builtinColumns={[
+                    { key: 'staff', defaultLabel: 'Staf & NIK' },
+                    { key: 'netAnggota', defaultLabel: 'Net Anggota' },
+                    { key: 'monitoring', defaultLabel: 'Monitoring' },
+                    { key: 'jmlTpk', defaultLabel: 'Jml TPK' },
+                    { key: 'nominalTpk', defaultLabel: 'Nominal TPK' },
+                    { key: 'pu', defaultLabel: 'PU' },
+                    { key: 'outstandingPar', defaultLabel: 'Outstanding PAR' },
+                    { key: 'ditetapkanOleh', defaultLabel: 'Ditetapkan Oleh' },
+                  ]}
+                  title="Target Ditetapkan ke Staf"
+                  subtitle={`${sortedAssignedTargets.length} staf · Kolom pertama & judul terkunci`}
+                  maxHeightClass="max-h-[420px]"
+                  containerClassName="hidden md:block"
+                >
                   <table className="w-full text-left border-collapse text-xs">
-                    <thead>
+                    <thead className="sticky top-0 z-20">
                       <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
-                        <th className="py-2.5 px-3">Staf &amp; NIK</th>
-                        <th className="py-2.5 px-2.5 text-right">
-                          Net Anggota
+                        <th className="py-2.5 px-3 whitespace-nowrap sticky left-0 z-30 bg-slate-50 border-r border-slate-200 sticky-col-shadow">
+                          {getCustomHeader('lainlain_target_staf', 'staff', 'Staf & NIK')}
                         </th>
-                        <th className="py-2.5 px-2.5 text-right">Monitoring</th>
-                        <th className="py-2.5 px-2.5 text-right">Jml TPK</th>
-                        <th className="py-2.5 px-2.5 text-right">
-                          Nominal TPK
+                        <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                          {getCustomHeader('lainlain_target_staf', 'netAnggota', 'Net Anggota')}
                         </th>
-                        <th className="py-2.5 px-2.5 text-right">PU</th>
-                        <th className="py-2.5 px-2.5 text-right">
-                          Outstanding PAR
+                        <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                          {getCustomHeader('lainlain_target_staf', 'monitoring', 'Monitoring')}
                         </th>
-                        <th className="py-2.5 px-3">Ditetapkan Oleh</th>
-                        <th className="py-2.5 px-3 text-right">Aksi</th>
+                        <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                          {getCustomHeader('lainlain_target_staf', 'jmlTpk', 'Jml TPK')}
+                        </th>
+                        <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                          {getCustomHeader('lainlain_target_staf', 'nominalTpk', 'Nominal TPK')}
+                        </th>
+                        <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                          {getCustomHeader('lainlain_target_staf', 'pu', 'PU')}
+                        </th>
+                        <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                          {getCustomHeader('lainlain_target_staf', 'outstandingPar', 'Outstanding PAR')}
+                        </th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">
+                          {getCustomHeader('lainlain_target_staf', 'ditetapkanOleh', 'Ditetapkan Oleh')}
+                        </th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">
@@ -1227,9 +1260,9 @@ export function LainLainView({
                         return (
                           <tr
                             key={item.id}
-                            className="hover:bg-slate-50/70 transition-colors"
+                            className="group hover:bg-slate-50/70 transition-colors"
                           >
-                            <td className="py-2.5 px-3">
+                            <td className="py-2.5 px-3 sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-200/80 sticky-col-shadow whitespace-nowrap">
                               <div className="font-extrabold text-slate-900">
                                 {item.staffName}
                               </div>
@@ -1274,10 +1307,14 @@ export function LainLainView({
                                   {item.assignedBy}
                                 </span>
                               </div>
-                              {item.updatedAtLabel && (
-                                <div className="text-[10px] text-slate-400 mt-0.5">
-                                  {item.updatedAtLabel}
-                                </div>
+                              {(item.updatedAtMs || item.updatedAtLabel) && (
+                                <TwoLineDateCell
+                                  value={item.updatedAtMs || item.updatedAtLabel}
+                                  align="left"
+                                  className="mt-1"
+                                  dayClassName="text-[10px] font-bold text-slate-600"
+                                  dateClassName="text-[10px] text-slate-400"
+                                />
                               )}
                             </td>
                             <td className="py-2.5 px-3 text-right whitespace-nowrap">
@@ -1322,7 +1359,7 @@ export function LainLainView({
                       })}
                     </tbody>
                   </table>
-                </div>
+                </TableFullscreenWrapper>
 
                 {/* Mobile Cards */}
                 <div className="md:hidden space-y-2.5">
@@ -2696,46 +2733,67 @@ export function LainLainView({
             </div>
           )}
 
-          <div className="table-scroll-x rounded-xl border border-slate-200 max-h-[560px]">
+          <TableFullscreenWrapper
+            tableId="lainlain_rekap_inputan"
+            defaultSheet="BULANAN"
+            defaultStartCol="A"
+            defaultEndCol="L"
+            builtinColumns={[
+              { key: 'namaStaf', defaultLabel: 'Nama Staf' },
+              { key: 'am', defaultLabel: 'AM' },
+              { key: 'ak', defaultLabel: 'AK' },
+              { key: 'net', defaultLabel: 'Net' },
+              { key: 'monitoring', defaultLabel: 'Monitoring' },
+              { key: 'jmlTpk', defaultLabel: 'Jml TPK' },
+              { key: 'nominalTpk', defaultLabel: 'Nominal TPK (Rp)' },
+              { key: 'estimasiNaikPar', defaultLabel: 'Estimasi Naik PAR' },
+              { key: 'estimasiTurunPar', defaultLabel: 'Estimasi Turun PAR' },
+              { key: 'netEstimasiPar', defaultLabel: 'Net Estimasi PAR' },
+              { key: 'keterangan', defaultLabel: 'Keterangan / Rencana' },
+            ]}
+            title="Rekap Inputan Rencana & Target Staf"
+            subtitle={`${managerSentTargets.length} staf · Kolom Nama Staf & judul terkunci`}
+            maxHeightClass="max-h-[560px]"
+          >
             <table className="w-full min-w-[1320px] text-left border-collapse text-xs">
-              <thead className="bg-[#0f5c63] text-white sticky top-0 z-10">
+              <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
                 <tr>
                   <th
-                    className="py-2.5 px-2 w-9 text-center font-bold whitespace-nowrap"
+                    className="py-2.5 px-1.5 w-[38px] min-w-[38px] max-w-[38px] text-center font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/10"
                     aria-label="Toggle rincian baris"
                   />
-                  <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
-                    Nama Staf
+                  <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-[38px] z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark">
+                    {getCustomHeader('lainlain_rekap_inputan', 'namaStaf', 'Nama Staf')}
                   </th>
                   <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
-                    AM
+                    {getCustomHeader('lainlain_rekap_inputan', 'am', 'AM')}
                   </th>
                   <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
-                    AK
+                    {getCustomHeader('lainlain_rekap_inputan', 'ak', 'AK')}
                   </th>
                   <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
-                    Net
+                    {getCustomHeader('lainlain_rekap_inputan', 'net', 'Net')}
                   </th>
                   <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
-                    Monitoring
+                    {getCustomHeader('lainlain_rekap_inputan', 'monitoring', 'Monitoring')}
                   </th>
                   <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
-                    Jml TPK
+                    {getCustomHeader('lainlain_rekap_inputan', 'jmlTpk', 'Jml TPK')}
                   </th>
                   <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
-                    Nominal TPK (Rp)
-                  </th>
-                  <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
-                    Estimasi Naik PAR
+                    {getCustomHeader('lainlain_rekap_inputan', 'nominalTpk', 'Nominal TPK (Rp)')}
                   </th>
                   <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
-                    Estimasi Turun PAR
+                    {getCustomHeader('lainlain_rekap_inputan', 'estimasiNaikPar', 'Estimasi Naik PAR')}
+                  </th>
+                  <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                    {getCustomHeader('lainlain_rekap_inputan', 'estimasiTurunPar', 'Estimasi Turun PAR')}
                   </th>
                   <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
-                    Net Estimasi PAR
+                    {getCustomHeader('lainlain_rekap_inputan', 'netEstimasiPar', 'Net Estimasi PAR')}
                   </th>
                   <th className="py-2.5 px-2.5 font-bold min-w-[180px] max-w-[240px] whitespace-nowrap">
-                    Keterangan / Rencana
+                    {getCustomHeader('lainlain_rekap_inputan', 'keterangan', 'Keterangan / Rencana')}
                   </th>
                   {!readOnly && (
                     <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
@@ -2813,13 +2871,19 @@ export function LainLainView({
                       <Fragment key={`mgr_${item.id}`}>
                         <tr
                           onClick={toggleRowExpand}
-                          className={`transition-colors align-middle cursor-pointer ${
+                          className={`group transition-colors align-middle cursor-pointer ${
                             isExpanded
                               ? 'bg-teal-50/50 hover:bg-teal-50/70'
                               : 'hover:bg-slate-50/80'
                           }`}
                         >
-                          <td className="py-2 px-2 text-center whitespace-nowrap">
+                          <td
+                            className={`py-2 px-1.5 text-center whitespace-nowrap w-[38px] min-w-[38px] max-w-[38px] sticky left-0 z-10 border-r border-slate-100 ${
+                              isExpanded
+                                ? 'bg-teal-50'
+                                : 'bg-white group-hover:bg-slate-50'
+                            }`}
+                          >
                             <button
                               type="button"
                               onClick={(e) => {
@@ -2845,14 +2909,24 @@ export function LainLainView({
                               )}
                             </button>
                           </td>
-                          <td className="py-2 px-2.5 whitespace-nowrap">
-                            <div className="flex items-center gap-2">
+                          <td
+                            className={`py-2 px-2.5 whitespace-nowrap sticky left-[38px] z-10 border-r border-slate-200/80 sticky-col-shadow ${
+                              isExpanded
+                                ? 'bg-teal-50'
+                                : 'bg-white group-hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="flex flex-col leading-tight">
                               <span className="font-extrabold text-slate-900">
                                 {item.staffName}
                               </span>
-                              <span className="text-[10px] text-slate-400 font-mono">
-                                {item.sentAtLabel || '-'}
-                              </span>
+                              <TwoLineDateCell
+                                value={item.createdAtMs || item.sentAtLabel}
+                                align="left"
+                                className="mt-0.5"
+                                dayClassName="text-[10px] font-bold text-slate-500"
+                                dateClassName="text-[10px] text-slate-400"
+                              />
                             </div>
                           </td>
                           <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-bold text-slate-900">
@@ -3165,11 +3239,11 @@ export function LainLainView({
                 )}
               </tbody>
               {managerSentTargets.length > 0 && (
-                <tfoot className="bg-[#08383d] text-white font-extrabold border-t-2 border-cyan-700 sticky bottom-0">
+                <tfoot className="bg-[#08383d] text-white font-extrabold border-t-2 border-cyan-700 sticky bottom-0 z-20">
                   <tr>
                     <td
                       colSpan={2}
-                      className="py-2.5 px-2.5 text-left whitespace-nowrap"
+                      className="py-2.5 px-2.5 text-left whitespace-nowrap sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark"
                     >
                       TOTAL ({managerSentTargets.length})
                     </td>
@@ -3277,7 +3351,7 @@ export function LainLainView({
                 </tfoot>
               )}
             </table>
-          </div>
+          </TableFullscreenWrapper>
 
           {/* Ringkasan Total Keseluruhan Khusus Manajer */}
           <div className="rounded-xl border border-teal-200 bg-[#eaf6f7] p-4 space-y-2.5">

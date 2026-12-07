@@ -3,9 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   BarChart3,
-  RotateCcw,
   Search,
-  SlidersHorizontal,
   TrendingDown,
   TrendingUp,
   Users,
@@ -24,9 +22,9 @@ import {
   sanitizeParColumns,
 } from '../utils/excelParser';
 import {
-  formatExcelDate,
   formatNumberID,
   formatRupiah,
+  formatTwoLineDateSearchText,
   parseNumericValue,
 } from '../utils/formatters';
 import {
@@ -34,7 +32,10 @@ import {
   getCalendarWorkweekNumber,
   parseParTransactionDate,
 } from '../utils/parTrafficAnalytics';
+import { useTableCustomization } from '../contexts/TableCustomizationContext';
 import { DetailParBulananSection } from './DetailParBulananSection';
+import { TableFullscreenWrapper } from './TableFullscreenWrapper';
+import { TwoLineDateCell } from './TwoLineDateCell';
 import { WeeklyParTrafficChart } from './WeeklyParTrafficChart';
 
 interface ParViewProps {
@@ -49,13 +50,13 @@ interface ParViewProps {
 export function ParView({
   sheets,
   profile,
-  canEditColumns = false,
   parColumns,
   onApplyParColumns,
   onResetParColumns,
 }: ParViewProps) {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedWeek, setSelectedWeek] = useState<string>('ALL');
+  const { getCustomHeader } = useTableCustomization();
   const sessionFilter = useMemo(
     () => createGlobalStaffSessionFilter(profile),
     [profile]
@@ -63,51 +64,11 @@ export function ParView({
   const staffFilterName = sessionFilter.isStaffRestricted
     ? sessionFilter.displayName
     : null;
-  const effectiveCanEditColumns =
-    canEditColumns && sessionFilter.canEditBranchConfig;
 
   const effectiveParCols = useMemo(
     () => sanitizeParColumns(parColumns),
     [parColumns]
   );
-  const [draftParCols, setDraftParCols] =
-    useState<ParColumnsConfig>(effectiveParCols);
-
-  useEffect(() => {
-    setDraftParCols(effectiveParCols);
-  }, [effectiveParCols]);
-
-  const handleParColFieldChange = (
-    key: keyof ParColumnsConfig,
-    raw: string
-  ) => {
-    const clean = raw
-      .toUpperCase()
-      .replace(/[^A-Z]/g, '')
-      .slice(0, 3);
-    setDraftParCols((prev) => ({
-      ...prev,
-      [key]: clean,
-    }));
-  };
-
-  const handleApplyParCols = () => {
-    const sanitized = sanitizeParColumns(draftParCols);
-    setDraftParCols(sanitized);
-    if (onApplyParColumns) {
-      onApplyParColumns(sanitized);
-    }
-  };
-
-  const handleResetParCols = () => {
-    const resetCfg = { ...DEFAULT_PAR_COLUMNS };
-    setDraftParCols(resetCfg);
-    if (onResetParColumns) {
-      onResetParColumns();
-    } else if (onApplyParColumns) {
-      onApplyParColumns(resetCfg);
-    }
-  };
 
   const mappedRows = useMemo(() => {
     const rawRows = getSheetRowsCaseInsensitive(sheets, 'DETAIL PAR');
@@ -141,7 +102,8 @@ export function ParView({
           clientName,
           ctr,
           produk,
-          tglCair: formatExcelDate(rawTglCair),
+          rawTglCair,
+          tglCairSearch: formatTwoLineDateSearchText(rawTglCair),
           loanAmt: parseNumericValue(rawLoanAmt),
           totalBalance: parseNumericValue(rawTotalBalance),
           ketPar,
@@ -185,7 +147,7 @@ export function ParView({
         item.clientName.toLowerCase().includes(q) ||
         item.ctr.toLowerCase().includes(q) ||
         item.produk.toLowerCase().includes(q) ||
-        item.tglCair.toLowerCase().includes(q) ||
+        item.tglCairSearch.toLowerCase().includes(q) ||
         item.ketPar.toLowerCase().includes(q) ||
         item.meetingDay.toLowerCase().includes(q) ||
         item.officerName.toLowerCase().includes(q) ||
@@ -405,106 +367,6 @@ export function ParView({
           </div>
         </div>
 
-        {/* Bar Pengaturan Referensi Kolom Dinamis (Khusus Manajer, Asmen, MSA/FSA) */}
-        {effectiveCanEditColumns && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 sm:p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                <SlidersHorizontal className="w-3.5 h-3.5 text-[#0f5c63] shrink-0" />
-                <span>Referensi Kolom DETAIL PAR</span>
-              </div>
-              <span className="text-[11px] font-semibold text-[#0f5c63] bg-white border border-teal-200/80 px-2 py-0.5 rounded-md tabular-nums">
-                Client {effectiveParCols.client} · Ctr {effectiveParCols.center}{' '}
-                · Produk {effectiveParCols.produk} · Cair{' '}
-                {effectiveParCols.tanggalCair} · Loan{' '}
-                {effectiveParCols.loanAmount} · Bal{' '}
-                {effectiveParCols.totalBalance} · Ket {effectiveParCols.ketPar}{' '}
-                · Day {effectiveParCols.meetingDay} · Officer{' '}
-                {effectiveParCols.officerName} · Poin {effectiveParCols.poin} ·
-                Tgl {effectiveParCols.tanggal} · Alasan{' '}
-                {effectiveParCols.alasanPar}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-end gap-2.5">
-              {(
-                [
-                  { key: 'client', label: 'Client', placeholder: 'E' },
-                  { key: 'center', label: 'Center', placeholder: 'C' },
-                  { key: 'produk', label: 'Produk', placeholder: 'G' },
-                  {
-                    key: 'tanggalCair',
-                    label: 'Tanggal Cair',
-                    placeholder: 'K',
-                  },
-                  {
-                    key: 'loanAmount',
-                    label: 'Loan Amount',
-                    placeholder: 'I',
-                  },
-                  {
-                    key: 'totalBalance',
-                    label: 'Total Balance',
-                    placeholder: 'AI',
-                  },
-                  { key: 'ketPar', label: 'Ket PAR', placeholder: 'AJ' },
-                  {
-                    key: 'meetingDay',
-                    label: 'Meeting Day',
-                    placeholder: 'AK',
-                  },
-                  {
-                    key: 'officerName',
-                    label: 'Officer Name',
-                    placeholder: 'AM',
-                  },
-                  { key: 'poin', label: 'Poin', placeholder: 'AS' },
-                  { key: 'tanggal', label: 'Tanggal', placeholder: 'AV' },
-                  { key: 'alasanPar', label: 'Alasan PAR', placeholder: 'AT' },
-                ] as {
-                  key: keyof ParColumnsConfig;
-                  label: string;
-                  placeholder: string;
-                }[]
-              ).map((field) => (
-                <label key={field.key} className="flex flex-col gap-1">
-                  <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap">
-                    {field.label}
-                  </span>
-                  <input
-                    type="text"
-                    maxLength={3}
-                    value={draftParCols[field.key]}
-                    onChange={(e) =>
-                      handleParColFieldChange(field.key, e.target.value)
-                    }
-                    placeholder={field.placeholder}
-                    className="w-16 px-2 py-1.5 text-xs font-bold uppercase text-center rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-[#0f5c63] focus:ring-2 focus:ring-[#0f5c63]/20 min-h-[34px]"
-                  />
-                </label>
-              ))}
-
-              <div className="flex items-center gap-2 sm:ml-auto pt-1 sm:pt-0">
-                <button
-                  type="button"
-                  onClick={handleApplyParCols}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#0f5c63] hover:bg-[#0b474d] text-white font-bold text-xs transition-colors cursor-pointer whitespace-nowrap min-h-[34px]"
-                >
-                  Terapkan
-                </button>
-                <button
-                  type="button"
-                  onClick={handleResetParCols}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-xs transition-colors cursor-pointer whitespace-nowrap min-h-[34px]"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Reset Default</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* Filter Minggu Transaksi Dinamis (Semua, M1, M2, M3, dst.) */}
         {weeklyTraffic.hasDatedRows && weeklyTraffic.weeks.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
@@ -545,36 +407,89 @@ export function ParView({
           </div>
         )}
 
-        <div className="table-scroll-x rounded-xl border border-slate-200 max-h-[500px]">
+        <TableFullscreenWrapper
+          title="Rincian Kasus PAR"
+          subtitle={`${filtered.length} kasus · Kolom pertama & judul terkunci`}
+          maxHeightClass="max-h-[500px]"
+          tableId="par_rincian"
+          defaultSheet="DETAIL PAR"
+          defaultStartCol="A"
+          defaultEndCol="AV"
+          builtinColumns={[
+            { key: 'client', defaultLabel: 'Client / Center', colLetter: effectiveParCols.client },
+            { key: 'center', defaultLabel: 'Center', colLetter: effectiveParCols.center },
+            { key: 'produk', defaultLabel: 'Produk', colLetter: effectiveParCols.produk },
+            { key: 'tanggalCair', defaultLabel: 'Tanggal Cair', colLetter: effectiveParCols.tanggalCair },
+            { key: 'loanAmount', defaultLabel: 'Loan Amount', colLetter: effectiveParCols.loanAmount },
+            { key: 'totalBalance', defaultLabel: 'Total Balance', colLetter: effectiveParCols.totalBalance },
+            { key: 'ketPar', defaultLabel: 'Ket PAR', colLetter: effectiveParCols.ketPar },
+            { key: 'meetingDay', defaultLabel: 'Meeting Day', colLetter: effectiveParCols.meetingDay },
+            { key: 'officerName', defaultLabel: 'Officer Name', colLetter: effectiveParCols.officerName },
+            { key: 'poin', defaultLabel: 'Poin', colLetter: effectiveParCols.poin },
+            { key: 'tanggal', defaultLabel: 'Tanggal Transaksi (Latar)', colLetter: effectiveParCols.tanggal },
+            { key: 'alasanPar', defaultLabel: 'Alasan PAR (Latar)', colLetter: effectiveParCols.alasanPar },
+          ]}
+          getSaveTableCustomizationExtraConfig={(entry) => {
+            if (!entry.useRangeMode && entry.customMapping) {
+              const m = entry.customMapping;
+              const hasAnyChange = (
+                Object.keys(DEFAULT_PAR_COLUMNS) as (keyof ParColumnsConfig)[]
+              ).some((k) => m[k] && m[k] !== effectiveParCols[k]);
+              if (hasAnyChange) {
+                return {
+                  parColumns: sanitizeParColumns({
+                    ...effectiveParCols,
+                    ...(m.client ? { client: m.client } : {}),
+                    ...(m.center ? { center: m.center } : {}),
+                    ...(m.produk ? { produk: m.produk } : {}),
+                    ...(m.tanggalCair ? { tanggalCair: m.tanggalCair } : {}),
+                    ...(m.loanAmount ? { loanAmount: m.loanAmount } : {}),
+                    ...(m.totalBalance ? { totalBalance: m.totalBalance } : {}),
+                    ...(m.ketPar ? { ketPar: m.ketPar } : {}),
+                    ...(m.meetingDay ? { meetingDay: m.meetingDay } : {}),
+                    ...(m.officerName ? { officerName: m.officerName } : {}),
+                    ...(m.poin ? { poin: m.poin } : {}),
+                    ...(m.tanggal ? { tanggal: m.tanggal } : {}),
+                    ...(m.alasanPar ? { alasanPar: m.alasanPar } : {}),
+                  }),
+                };
+              }
+            }
+            return undefined;
+          }}
+          getResetTableCustomizationExtraConfig={() => ({
+            parColumns: { ...DEFAULT_PAR_COLUMNS },
+          })}
+        >
           <table className="w-full min-w-[820px] text-left border-collapse text-xs">
-            <thead className="bg-[#0f5c63] text-white sticky top-0 z-10">
+            <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
               <tr>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">
-                  Client / Center
+                <th className="py-3 px-3 font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark">
+                  {getCustomHeader('par_rincian', 'client', 'Client / Center')}
                 </th>
                 <th className="py-3 px-3 font-bold whitespace-nowrap">
-                  Produk
+                  {getCustomHeader('par_rincian', 'produk', 'Produk')}
                 </th>
                 <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
-                  Tanggal Cair
+                  {getCustomHeader('par_rincian', 'tanggalCair', 'Tanggal Cair')}
                 </th>
                 <th className="py-3 px-3 font-bold text-right whitespace-nowrap">
-                  Loan Amount
+                  {getCustomHeader('par_rincian', 'loanAmount', 'Loan Amount')}
                 </th>
                 <th className="py-3 px-3 font-bold text-right whitespace-nowrap">
-                  Total Balance
+                  {getCustomHeader('par_rincian', 'totalBalance', 'Total Balance')}
                 </th>
                 <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
-                  Ket PAR
+                  {getCustomHeader('par_rincian', 'ketPar', 'Ket PAR')}
                 </th>
                 <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
-                  Meeting Day
+                  {getCustomHeader('par_rincian', 'meetingDay', 'Meeting Day')}
                 </th>
                 <th className="py-3 px-3 font-bold whitespace-nowrap">
-                  Officer Name
+                  {getCustomHeader('par_rincian', 'officerName', 'Officer Name')}
                 </th>
                 <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
-                  Poin
+                  {getCustomHeader('par_rincian', 'poin', 'Poin')}
                 </th>
               </tr>
             </thead>
@@ -605,9 +520,9 @@ export function ParView({
                   return (
                     <tr
                       key={`${item.ctr}_${item.clientName}_${idx}`}
-                      className="hover:bg-rose-50/30 transition-colors"
+                      className="group hover:bg-rose-50/30 transition-colors"
                     >
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-3 sticky left-0 z-10 bg-white group-hover:bg-rose-50 border-r border-slate-200/80 sticky-col-shadow">
                         <div className="font-bold text-slate-900">
                           {item.clientName}
                         </div>
@@ -618,8 +533,8 @@ export function ParView({
                       <td className="py-2.5 px-3 text-slate-700 font-medium">
                         {item.produk}
                       </td>
-                      <td className="py-2.5 px-3 text-center text-slate-600 whitespace-nowrap font-mono tabular-nums">
-                        {item.tglCair}
+                      <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                        <TwoLineDateCell value={item.rawTglCair} />
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-800 whitespace-nowrap">
                         {formatRupiah(item.loanAmt)}
@@ -652,11 +567,12 @@ export function ParView({
               )}
             </tbody>
             {filtered.length > 0 && (
-              <tfoot className="bg-[#08383d] text-white font-extrabold border-t-2 border-cyan-700 sticky bottom-0">
+              <tfoot className="bg-[#08383d] text-white font-extrabold border-t-2 border-cyan-700 sticky bottom-0 z-20">
                 <tr>
-                  <td colSpan={3} className="py-3 px-3 text-left">
+                  <td className="py-3 px-3 text-left whitespace-nowrap sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark">
                     TOTAL ({filtered.length} Kasus)
                   </td>
+                  <td colSpan={2} className="py-3 px-3" />
                   <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                     {formatRupiah(stats.sumLoan)}
                   </td>
@@ -679,7 +595,7 @@ export function ParView({
               </tfoot>
             )}
           </table>
-        </div>
+        </TableFullscreenWrapper>
       </div>
 
       <DetailParBulananSection
