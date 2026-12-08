@@ -5,6 +5,7 @@ import {
   Clock,
   Download,
   FileWarning,
+  RefreshCw,
   Search,
 } from 'lucide-react';
 import type {
@@ -75,6 +76,9 @@ interface AdmViewProps {
     center: string,
     staffName: string
   ) => void;
+  onSyncNow?: () => Promise<void> | void;
+  isSyncing?: boolean;
+  pendingSyncCount?: number;
 }
 
 
@@ -105,6 +109,9 @@ export function AdmView({
   onToggleDone,
   onUpdateManualNote,
   onVerifyReturnMonitoring,
+  onSyncNow,
+  isSyncing = false,
+  pendingSyncCount = 0,
 }: AdmViewProps) {
   const [admSearchQuery, setAdmSearchQuery] = useState<string>('');
   const [searchMon, setSearchMon] = useState<string>('');
@@ -137,6 +144,14 @@ export function AdmView({
   >({});
   const [verifyWarningKey, setVerifyWarningKey] = useState<string | null>(null);
   const verifyInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [monNoteWarningKey, setMonNoteWarningKey] = useState<string | null>(
+    null
+  );
+  const monNoteInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [admNoteWarningKey, setAdmNoteWarningKey] = useState<string | null>(
+    null
+  );
+  const admNoteInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const sessionFilter = useMemo(
     () => createGlobalStaffSessionFilter(profile),
     [profile]
@@ -488,6 +503,22 @@ export function AdmView({
     );
   };
 
+  const triggerMonNoteRequired = (rowKey: string) => {
+    setMonNoteWarningKey(rowKey);
+    const inputEl = monNoteInputRefs.current[rowKey];
+    if (inputEl) {
+      inputEl.focus();
+    }
+  };
+
+  const triggerAdmNoteRequired = (rowKey: string) => {
+    setAdmNoteWarningKey(rowKey);
+    const inputEl = admNoteInputRefs.current[rowKey];
+    if (inputEl) {
+      inputEl.focus();
+    }
+  };
+
   const handleDownloadMonitoringExcel = () => {
     if (allMonItems.length === 0) return;
     exportDetailMonitoringExcel(
@@ -528,15 +559,41 @@ export function AdmView({
 
   return (
     <section className="animate-view space-y-5">
-      <div>
-        <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-          Detail Administrasi &amp; Monitoring
-        </h1>
-        {staffFilterName && (
-          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Detail kekurangan yang harus dilengkapi oleh staf atas nama{' '}
-            {staffFilterName}
-          </p>
+      <div className="flex flex-wrap items-start justify-between gap-2.5">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+            Detail Administrasi &amp; Monitoring
+          </h1>
+          {staffFilterName && (
+            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+              Detail kekurangan yang harus dilengkapi oleh staf atas nama{' '}
+              {staffFilterName}
+            </p>
+          )}
+        </div>
+        {onSyncNow && (
+          <button
+            type="button"
+            onClick={() => void onSyncNow()}
+            disabled={isSyncing}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-teal-50 border border-slate-200 hover:border-teal-300 text-xs font-bold text-[#0f5c63] shadow-xs transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait shrink-0 min-h-[34px]"
+            title="Tarik ulang data terbaru Kekurangan ADM, Monitoring, dan Notifikasi dari server"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 shrink-0 ${
+                isSyncing ? 'animate-spin' : ''
+              }`}
+            />
+            <span>{isSyncing ? 'Menyinkronkan...' : 'Segarkan'}</span>
+            {pendingSyncCount > 0 && !isSyncing && (
+              <span
+                className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-100 text-amber-800 text-[10px] font-mono font-bold tabular-nums"
+                title={`${pendingSyncCount} perubahan menunggu sinkronisasi`}
+              >
+                {pendingSyncCount}
+              </span>
+            )}
+          </button>
         )}
       </div>
 
@@ -772,109 +829,140 @@ export function AdmView({
                   </td>
                 </tr>
               ) : (
-                filteredAdm.map((item) => (
-                  <tr
-                    key={item.rowKey}
-                    className={
-                      item.done
-                        ? 'group bg-teal-50/60 transition-colors'
-                        : 'group hover:bg-amber-50/40 transition-colors'
-                    }
-                  >
-                    <td
-                      className={`py-2 px-2.5 font-bold whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top sticky left-0 z-10 border-r border-slate-200/80 sticky-col-shadow ${
+                filteredAdm.map((item) => {
+                  const hasNoteWarning = admNoteWarningKey === item.rowKey;
+                  return (
+                    <tr
+                      key={item.rowKey}
+                      className={
                         item.done
-                          ? 'line-through text-slate-400 bg-teal-50'
-                          : 'text-slate-900 bg-white group-hover:bg-amber-50'
-                      }`}
+                          ? 'group bg-teal-50/60 transition-colors'
+                          : 'group hover:bg-amber-50/40 transition-colors'
+                      }
                     >
-                      {item.namaAnggota}
-                    </td>
-                    <td className="py-2 px-2.5 text-center font-mono tabular-nums whitespace-nowrap align-top">
-                      {item.center}
-                    </td>
-                    <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
-                      <TwoLineDateCell value={item.rawTgl} />
-                    </td>
-                    <td className="py-2 px-2.5 whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded font-semibold whitespace-normal break-words ${
+                      <td
+                        className={`py-2 px-2.5 font-bold whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top sticky left-0 z-10 border-r border-slate-200/80 sticky-col-shadow ${
                           item.done
-                            ? 'bg-teal-100 text-teal-800'
-                            : 'bg-amber-100 text-amber-800'
+                            ? 'line-through text-slate-400 bg-teal-50'
+                            : 'text-slate-900 bg-white group-hover:bg-amber-50'
                         }`}
                       >
-                        {item.keterangan}
-                      </span>
-                    </td>
-                    <td className="py-2 px-2.5 font-semibold text-slate-800 whitespace-nowrap align-top">
-                      {item.namaStaf}
-                    </td>
-                    <td className="py-2 px-2.5 whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
-                      {effectiveReadOnly ? (
-                        <span className="text-xs text-slate-600 whitespace-normal break-words">
-                          {item.manualNote || '-'}
-                        </span>
-                      ) : (
-                        <input
-                          type="text"
-                          value={item.manualNote}
-                          onChange={(e) =>
-                            onUpdateManualNote(item.rowKey, e.target.value)
-                          }
-                          placeholder="Catatan manual..."
-                          className="w-full text-xs px-2 py-1.5 rounded-lg border border-slate-200 bg-white focus:border-teal-700 outline-none"
-                        />
-                      )}
-                    </td>
-                    <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
-                      {effectiveReadOnly ? (
+                        {item.namaAnggota}
+                      </td>
+                      <td className="py-2 px-2.5 text-center font-mono tabular-nums whitespace-nowrap align-top">
+                        {item.center}
+                      </td>
+                      <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
+                        <TwoLineDateCell value={item.rawTgl} />
+                      </td>
+                      <td className="py-2 px-2.5 whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
                         <span
-                          className={`inline-block px-2 py-0.5 rounded text-xs font-bold ${
+                          className={`inline-block px-2 py-0.5 rounded font-semibold whitespace-normal break-words ${
                             item.done
                               ? 'bg-teal-100 text-teal-800'
-                              : 'bg-slate-100 text-slate-600'
+                              : 'bg-amber-100 text-amber-800'
                           }`}
                         >
-                          {item.done ? 'Selesai' : 'Belum'}
+                          {item.keterangan}
                         </span>
-                      ) : (
-                        <label className="inline-flex items-center justify-center gap-1.5 cursor-pointer select-none min-h-[28px]">
-                          <input
-                            type="checkbox"
-                            checked={item.done}
-                            onChange={(e) =>
-                              onToggleDone(
-                                item.rowKey,
-                                e.target.checked,
-                                'Kekurangan Adm',
-                                item.namaAnggota,
-                                item.center,
-                                item.namaStaf,
-                                item.keterangan,
-                                item.manualNote
-                              )
-                            }
-                            className="w-4 h-4 accent-teal-700 rounded cursor-pointer"
-                          />
+                      </td>
+                      <td className="py-2 px-2.5 font-semibold text-slate-800 whitespace-nowrap align-top">
+                        {item.namaStaf}
+                      </td>
+                      <td className="py-2 px-2.5 whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
+                        {effectiveReadOnly ? (
+                          <span className="text-xs text-slate-600 whitespace-normal break-words">
+                            {item.manualNote || '-'}
+                          </span>
+                        ) : (
+                          <>
+                            <input
+                              ref={(el) => {
+                                admNoteInputRefs.current[item.rowKey] = el;
+                              }}
+                              type="text"
+                              value={item.manualNote}
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                onUpdateManualNote(item.rowKey, nextVal);
+                                if (hasNoteWarning && nextVal.trim()) {
+                                  setAdmNoteWarningKey(null);
+                                }
+                              }}
+                              placeholder="Catatan manual..."
+                              className={`w-full text-xs px-2 py-1.5 rounded-lg border bg-white outline-none transition-colors ${
+                                hasNoteWarning
+                                  ? 'border-rose-500 ring-1 ring-rose-300'
+                                  : 'border-slate-200 focus:border-teal-700'
+                              }`}
+                            />
+                            {hasNoteWarning && (
+                              <p className="text-[10px] font-semibold text-rose-600 mt-1">
+                                Isi Keterangan sebelum mencentang Status.
+                              </p>
+                            )}
+                          </>
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
+                        {effectiveReadOnly ? (
                           <span
-                            className={`text-xs font-bold ${
-                              item.done ? 'text-teal-700' : 'text-slate-500'
+                            className={`inline-block px-2 py-0.5 rounded text-xs font-bold ${
+                              item.done
+                                ? 'bg-teal-100 text-teal-800'
+                                : 'bg-slate-100 text-slate-600'
                             }`}
                           >
                             {item.done ? 'Selesai' : 'Belum'}
                           </span>
-                        </label>
-                      )}
-                    </td>
-                    <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
-                      <TwoLineDateCell
-                        value={item.done ? item.completedAt : ''}
-                        dayClassName="text-teal-700"
-                      />
-                    </td>
-                  </tr>
-                ))
+                        ) : (
+                          <label
+                            title="Isi Keterangan lalu centang untuk mengubah Status"
+                            className="inline-flex items-center justify-center gap-1.5 cursor-pointer select-none min-h-[28px]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={item.done}
+                              onChange={(e) => {
+                                if (e.target.checked && !item.manualNote.trim()) {
+                                  triggerAdmNoteRequired(item.rowKey);
+                                  return;
+                                }
+                                if (hasNoteWarning) {
+                                  setAdmNoteWarningKey(null);
+                                }
+                                onToggleDone(
+                                  item.rowKey,
+                                  e.target.checked,
+                                  'Kekurangan Adm',
+                                  item.namaAnggota,
+                                  item.center,
+                                  item.namaStaf,
+                                  item.keterangan,
+                                  item.manualNote
+                                );
+                              }}
+                              className="w-4 h-4 accent-teal-700 rounded cursor-pointer"
+                            />
+                            <span
+                              className={`text-xs font-bold ${
+                                item.done ? 'text-teal-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {item.done ? 'Selesai' : 'Belum'}
+                            </span>
+                          </label>
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
+                        <TwoLineDateCell
+                          value={item.done ? item.completedAt : ''}
+                          dayClassName="text-teal-700"
+                        />
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -1023,106 +1111,137 @@ export function AdmView({
                   </td>
                 </tr>
               ) : (
-                filteredMon.map((item) => (
-                  <tr
-                    key={item.rowKey}
-                    className={
-                      item.returnedByAdmin || Boolean(item.displayAdminNote.trim())
-                        ? 'group bg-rose-50/40 hover:bg-rose-50/70 transition-colors'
-                        : 'group hover:bg-teal-50/40 transition-colors'
-                    }
-                  >
-                    <td
-                      className={`py-2 px-2 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap align-top w-[54px] min-w-[54px] max-w-[54px] sticky left-0 z-10 border-r border-slate-100 ${
+                filteredMon.map((item) => {
+                  const hasNoteWarning = monNoteWarningKey === item.rowKey;
+                  return (
+                    <tr
+                      key={item.rowKey}
+                      className={
                         item.returnedByAdmin || Boolean(item.displayAdminNote.trim())
-                          ? 'bg-rose-50'
-                          : 'bg-white group-hover:bg-teal-50'
-                      }`}
+                          ? 'group bg-rose-50/40 hover:bg-rose-50/70 transition-colors'
+                          : 'group hover:bg-teal-50/40 transition-colors'
+                      }
                     >
-                      {item.center}
-                    </td>
-                    <td
-                      className={`py-2 px-2.5 font-bold text-slate-900 whitespace-normal break-words min-w-[130px] max-w-[210px] leading-snug align-top sticky left-[54px] z-10 border-r border-slate-200/80 sticky-col-shadow ${
-                        item.returnedByAdmin || Boolean(item.displayAdminNote.trim())
-                          ? 'bg-rose-50'
-                          : 'bg-white group-hover:bg-teal-50'
-                      }`}
-                    >
-                      {item.namaAnggota}
-                    </td>
-                    <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap align-top">
-                      {item.jenisPinjaman}
-                    </td>
-                    <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
-                      <TwoLineDateCell
-                        value={item.rawTglCair}
-                        fallbackWeekday={item.hari}
-                      />
-                    </td>
-                    <td className="py-2 px-2.5 font-semibold text-slate-800 whitespace-nowrap align-top">
-                      {item.namaStaf}
-                    </td>
-                    <td className="py-2 px-2.5 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap align-top">
-                      {item.poin || '-'}
-                    </td>
-                    <td className="py-2 px-2.5 whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
-                      {effectiveReadOnly ? (
-                        <span className="text-xs text-slate-600 whitespace-normal break-words">
-                          {item.manualNote || '-'}
-                        </span>
-                      ) : (
-                        <input
-                          type="text"
-                          value={item.manualNote}
-                          onChange={(e) =>
-                            onUpdateManualNote(item.rowKey, e.target.value)
-                          }
-                          placeholder="Catatan manual..."
-                          className="w-full text-xs px-2 py-1.5 rounded-lg border border-slate-200 bg-white focus:border-teal-700 outline-none"
+                      <td
+                        className={`py-2 px-2 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap align-top w-[54px] min-w-[54px] max-w-[54px] sticky left-0 z-10 border-r border-slate-100 ${
+                          item.returnedByAdmin || Boolean(item.displayAdminNote.trim())
+                            ? 'bg-rose-50'
+                            : 'bg-white group-hover:bg-teal-50'
+                        }`}
+                      >
+                        {item.center}
+                      </td>
+                      <td
+                        className={`py-2 px-2.5 font-bold text-slate-900 whitespace-normal break-words min-w-[130px] max-w-[210px] leading-snug align-top sticky left-[54px] z-10 border-r border-slate-200/80 sticky-col-shadow ${
+                          item.returnedByAdmin || Boolean(item.displayAdminNote.trim())
+                            ? 'bg-rose-50'
+                            : 'bg-white group-hover:bg-teal-50'
+                        }`}
+                      >
+                        {item.namaAnggota}
+                      </td>
+                      <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap align-top">
+                        {item.jenisPinjaman}
+                      </td>
+                      <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
+                        <TwoLineDateCell
+                          value={item.rawTglCair}
+                          fallbackWeekday={item.hari}
                         />
-                      )}
-                    </td>
-                    <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
-                      {effectiveReadOnly ? (
-                        <span className="inline-block px-2 py-0.5 rounded text-xs font-bold bg-slate-100 text-slate-600">
-                          Belum
-                        </span>
-                      ) : (
-                        <label className="inline-flex items-center justify-center gap-1.5 cursor-pointer select-none min-h-[28px]">
-                          <input
-                            type="checkbox"
-                            checked={item.done}
-                            onChange={(e) =>
-                              onToggleDone(
-                                item.rowKey,
-                                e.target.checked,
-                                'Monitoring',
-                                item.namaAnggota,
-                                item.center,
-                                item.namaStaf,
-                                `Tgl Cair ${item.tglCairSearch || '-'}`,
-                                item.manualNote
-                              )
-                            }
-                            className="w-4 h-4 accent-teal-700 rounded cursor-pointer"
-                          />
-                          <span className="text-xs font-bold text-slate-500">
+                      </td>
+                      <td className="py-2 px-2.5 font-semibold text-slate-800 whitespace-nowrap align-top">
+                        {item.namaStaf}
+                      </td>
+                      <td className="py-2 px-2.5 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap align-top">
+                        {item.poin || '-'}
+                      </td>
+                      <td className="py-2 px-2.5 whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
+                        {effectiveReadOnly ? (
+                          <span className="text-xs text-slate-600 whitespace-normal break-words">
+                            {item.manualNote || '-'}
+                          </span>
+                        ) : (
+                          <>
+                            <input
+                              ref={(el) => {
+                                monNoteInputRefs.current[item.rowKey] = el;
+                              }}
+                              type="text"
+                              value={item.manualNote}
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                onUpdateManualNote(item.rowKey, nextVal);
+                                if (hasNoteWarning && nextVal.trim()) {
+                                  setMonNoteWarningKey(null);
+                                }
+                              }}
+                              placeholder="Catatan manual..."
+                              className={`w-full text-xs px-2 py-1.5 rounded-lg border bg-white outline-none transition-colors ${
+                                hasNoteWarning
+                                  ? 'border-rose-500 ring-1 ring-rose-300'
+                                  : 'border-slate-200 focus:border-teal-700'
+                              }`}
+                            />
+                            {hasNoteWarning && (
+                              <p className="text-[10px] font-semibold text-rose-600 mt-1">
+                                Isi Keterangan sebelum mencentang Status.
+                              </p>
+                            )}
+                          </>
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
+                        {effectiveReadOnly ? (
+                          <span className="inline-block px-2 py-0.5 rounded text-xs font-bold bg-slate-100 text-slate-600">
                             Belum
                           </span>
-                        </label>
-                      )}
-                    </td>
-                    <td className="py-2 px-2.5 whitespace-normal break-words min-w-[170px] max-w-[260px] leading-snug align-top">
-                      {item.displayAdminNote.trim() ? (
-                        <div className="rounded-lg bg-rose-50 border border-rose-200 px-2 py-1 text-xs font-semibold text-rose-900 whitespace-normal break-words">
-                          {item.displayAdminNote.trim()}
-                        </div>
-                      ) : (
-                        <span className="text-xs text-slate-400">-</span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                        ) : (
+                          <label
+                            title="Isi Keterangan lalu centang untuk menandai monitoring selesai"
+                            className="inline-flex items-center justify-center gap-1.5 cursor-pointer select-none min-h-[28px]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={item.done}
+                              onChange={(e) => {
+                                if (e.target.checked && !item.manualNote.trim()) {
+                                  triggerMonNoteRequired(item.rowKey);
+                                  return;
+                                }
+                                if (hasNoteWarning) {
+                                  setMonNoteWarningKey(null);
+                                }
+                                onToggleDone(
+                                  item.rowKey,
+                                  e.target.checked,
+                                  'Monitoring',
+                                  item.namaAnggota,
+                                  item.center,
+                                  item.namaStaf,
+                                  `Tgl Cair ${item.tglCairSearch || '-'}`,
+                                  item.manualNote
+                                );
+                              }}
+                              className="w-4 h-4 accent-teal-700 rounded cursor-pointer"
+                            />
+                            <span className="text-xs font-bold text-slate-500">
+                              Belum
+                            </span>
+                          </label>
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 whitespace-normal break-words min-w-[170px] max-w-[260px] leading-snug align-top">
+                        {item.displayAdminNote.trim() ? (
+                          <div className="rounded-lg bg-rose-50 border border-rose-200 px-2 py-1 text-xs font-semibold text-rose-900 whitespace-normal break-words">
+                            {item.displayAdminNote.trim()}
+                          </div>
+                        ) : (
+                          <span className="text-xs text-slate-400">-</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

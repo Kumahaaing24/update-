@@ -198,8 +198,17 @@ export interface StaffEvaluationRadar {
   prioritySupervision: StaffRadarMetrics[];
 }
 
+export type ActionPlanStrategyKey =
+  | 'RECOVERY_CENTER'
+  | 'TANGGUNG_RENTENG'
+  | 'TPK'
+  | 'KUNJUNGAN_NEGOSIASI'
+  | 'MONITORING_ADM'
+  | 'SUPERVISI_CABANG';
+
 export interface ActionPlanItem {
   id: string;
+  strategyKey: ActionPlanStrategyKey;
   category: string;
   priority: 'TINGGI' | 'SEDANG' | 'FOKUS';
   title: string;
@@ -972,39 +981,47 @@ export function computeBranchAnalysis({
     admItems.length > 0 ||
     detailParRows.length > 0;
 
-  const scopeSubject = isBranchScope
-    ? 'Portofolio cabang'
-    : `Portofolio staf ${selectedStaff}`;
+  const scopeWho = isBranchScope ? 'cabang' : selectedStaff;
 
-  const statusTextMap: Record<PortfolioHealthStatus, string> = {
-    SEHAT: `berada pada kategori SEHAT (< ${sehatLabel}%)`,
-    WASPADA: `berada pada kategori WASPADA (${sehatLabel}%–${waspadaLabel}%) dan memerlukan pengendalian aktif`,
-    KRITIS: `berada pada kategori KRITIS (> ${waspadaLabel}%) sehingga perlu percepatan penagihan prioritas`,
+  const osShortText =
+    osPerubahan < 0
+      ? `OS Perubahan turun ${formatRupiah(Math.abs(osPerubahan))}`
+      : osPerubahan > 0
+      ? `OS Perubahan naik ${formatRupiah(osPerubahan)}`
+      : 'OS Perubahan masih Rp 0';
+
+  const netShortText =
+    netAnggota > 0
+      ? `Net Anggota +${formatNumberID(netAnggota)}`
+      : netAnggota < 0
+      ? `Net Anggota ${formatSignedNumberID(netAnggota)}`
+      : 'Net Anggota masih 0';
+
+  const pulseLine = `${osShortText}, ${netShortText}, dan poin sudah ${formatNumberID(
+    Math.round(totalPoin)
+  )}.`;
+
+  const healthDirectiveMap: Record<PortfolioHealthStatus, string> = {
+    SEHAT: `Keren! PAR ${scopeWho} aman di zona hijau (${formatPctID(
+      parPct
+    )} · ${formatRupiah(totalParAmount)} dari total OS ${formatRupiah(
+      totalOs
+    )}). ${pulseLine} Pertahankan ritme solid ini dan terus gas tambah anggota baru sampai tutup bulan!`,
+    WASPADA: `PAR ${scopeWho} lagi di zona kuning (${formatPctID(
+      parPct
+    )} · ${formatRupiah(totalParAmount)} dari total OS ${formatRupiah(
+      totalOs
+    )}). ${pulseLine} Yuk gas tagih harian, maksimalkan Tanggung Renteng & TPK, dan dorong penambahan anggota baru biar cepat balik ke zona hijau!`,
+    KRITIS: `PAR ${scopeWho} lagi di zona merah (${formatPctID(
+      parPct
+    )} · ${formatRupiah(totalParAmount)} dari total OS ${formatRupiah(
+      totalOs
+    )}). ${pulseLine} Yuk kebut penagihan prioritas, jalankan TPK, Tanggung Renteng & Recovery Center, serta dorong penambahan anggota baru!`,
   };
 
-  const osTrendText =
-    osPerubahan < 0
-      ? `OS Perubahan membaik (turun ${formatRupiah(Math.abs(osPerubahan))})`
-      : osPerubahan > 0
-      ? `OS Perubahan mengalami kenaikan ${formatRupiah(osPerubahan)}`
-      : 'OS Perubahan berada di posisi stagnan (Rp 0)';
-
-  const netTrendText =
-    netAnggota > 0
-      ? `Net Anggota tumbuh ${formatSignedNumberID(netAnggota)} anggota`
-      : netAnggota < 0
-      ? `Net Anggota mengalami penyusutan ${formatSignedNumberID(netAnggota)} anggota`
-      : 'Net Anggota masih stagnan (0 anggota)';
-
   const executiveNarrative = hasExcelData
-    ? `${scopeSubject} ${statusTextMap[healthStatus]} dengan tingkat PAR ${formatPctID(
-        parPct
-      )} (OS Bermasalah ${formatRupiah(totalParAmount)} dari total OS ${formatRupiah(
-        totalOs
-      )}). Pada periode berjalan, ${osTrendText}, ${netTrendText}, serta mengumpulkan capaian ${formatNumberID(
-        Math.round(totalPoin)
-      )} poin.`
-    : 'Belum ada data laporan aktif yang dimuat. Unggah laporan cabang melalui menu Pengaturan untuk menampilkan ringkasan portofolio.';
+    ? healthDirectiveMap[healthStatus]
+    : 'Belum ada data laporan aktif yang dimuat. Unggah laporan cabang lewat menu Pengaturan biar langsung kelihatan kondisi cabang & langkah lapangannya.';
 
   // Block 2: Plan (Lain-Lain) vs Realization (Excel)
   const scopedPlans = isBranchScope
@@ -1058,14 +1075,14 @@ export function computeBranchAnalysis({
 
   // Net Anggota evaluation
   const netGap = Math.round(netAnggota - plannedNetAnggota);
-  let netStatusLabel = 'Belum ada input rencana';
+  let netStatusLabel = 'Target belum diisi';
   let netTone: 'emerald' | 'amber' | 'rose' | 'slate' = 'slate';
   if (hasAnyPlan) {
     if (netGap > 0) {
-      netStatusLabel = `Melampaui +${formatNumberID(netGap)} Agt`;
+      netStatusLabel = `Lewati target +${formatNumberID(netGap)} Agt`;
       netTone = 'emerald';
     } else if (netGap === 0) {
-      netStatusLabel = 'Tercapai sesuai rencana';
+      netStatusLabel = 'Pas sesuai target';
       netTone = 'emerald';
     } else {
       netStatusLabel = `Kurang ${formatNumberID(Math.abs(netGap))} Agt`;
@@ -1075,31 +1092,31 @@ export function computeBranchAnalysis({
 
   // PAR Perubahan evaluation (more negative OS Perubahan is better)
   const parOsGap = Math.round(osPerubahan - plannedNetParOs);
-  let parStatusLabel = 'Belum ada estimasi PAR';
+  let parStatusLabel = 'Target PAR belum diisi';
   let parTone: 'emerald' | 'amber' | 'rose' | 'slate' = 'slate';
   if (hasAnyPlan) {
     if (parOsGap < 0) {
-      parStatusLabel = `Lebih baik ${formatRupiah(Math.abs(parOsGap))} dari rencana`;
+      parStatusLabel = `Lebih bagus ${formatRupiah(Math.abs(parOsGap))} dari target`;
       parTone = 'emerald';
     } else if (parOsGap === 0) {
-      parStatusLabel = 'Sesuai estimasi rencana';
+      parStatusLabel = 'Pas sesuai target';
       parTone = 'emerald';
     } else {
-      parStatusLabel = `Deviasi naik +${formatRupiah(parOsGap)} dari rencana`;
+      parStatusLabel = `Meleset naik +${formatRupiah(parOsGap)} dari target`;
       parTone = 'rose';
     }
   }
 
   // Monitoring evaluation
   const monGap = Math.round(monCompleted - plannedMonitoring);
-  let monStatusLabel = 'Belum ada rencana monitoring';
+  let monStatusLabel = 'Target monitoring belum diisi';
   let monTone: 'emerald' | 'amber' | 'rose' | 'slate' = 'slate';
   if (hasAnyPlan && plannedMonitoring > 0) {
     if (monGap > 0) {
-      monStatusLabel = `Melampaui +${formatNumberID(monGap)} monitoring`;
+      monStatusLabel = `Lewati target +${formatNumberID(monGap)} monitoring`;
       monTone = 'emerald';
     } else if (monGap === 0) {
-      monStatusLabel = 'Tercapai sesuai rencana';
+      monStatusLabel = 'Pas sesuai target';
       monTone = 'emerald';
     } else {
       monStatusLabel = `Kurang ${formatNumberID(Math.abs(monGap))} monitoring`;
@@ -1108,7 +1125,7 @@ export function computeBranchAnalysis({
   } else if (monTotal > 0) {
     monStatusLabel =
       monPending === 0
-        ? 'Seluruh monitoring selesai'
+        ? 'Semua monitoring sudah beres'
         : `Sisa ${formatNumberID(monPending)} belum selesai`;
     monTone = monPending === 0 ? 'emerald' : 'amber';
   }
@@ -1309,122 +1326,148 @@ export function computeBranchAnalysis({
     peakProduct,
   };
 
-  // Block 5: Rule-Based Concrete Action Plan (3-5 points)
+  // Block 5: Langkah Nyata di Lapangan (4 Jurus Operasional Koperasi + Monitoring/ADM + Pendampingan Tim)
   const actionPlan: ActionPlanItem[] = [];
 
-  // 1. Plan vs Realization (Lain-Lain)
-  if (!hasAnyPlan) {
+  const hasParPressure =
+    totalParAmount > 0 || detailParRowsCount > 0 || parOsGap > 0;
+  const needsNetBoost = netAnggota < 0 || (hasAnyPlan && netGap < 0);
+
+  // 1. RECOVERY CENTER (2-in-1: PAR Beres + Anggota Nambah)
+  if ((needsNetBoost || netAnggota <= 0) && hasParPressure) {
+    const netDetail =
+      hasAnyPlan && netGap < 0
+        ? `kekurangan Net Anggota ${formatNumberID(Math.abs(netGap))} orang (hasil ${formatSignedNumberID(
+            netAnggota
+          )} vs target ${formatSignedNumberID(plannedNetAnggota)})`
+        : `Net Anggota yang masih ${formatSignedNumberID(netAnggota)} orang`;
+    const parDetail =
+      parOsGap > 0
+        ? `sekaligus tekan PAR yang meleset naik +${formatRupiah(parOsGap)} (total PAR ${formatRupiah(
+            totalParAmount
+          )})`
+        : `sekaligus bereskan PAR ${formatRupiah(totalParAmount)}`;
+
     actionPlan.push({
-      id: 'act-plan-input',
-      category: 'Rencana Lain-Lain',
+      id: 'act-recovery-center',
+      strategyKey: 'RECOVERY_CENTER',
+      category: 'RECOVERY CENTER',
       priority: 'TINGGI',
-      title: isBranchScope
-        ? 'Lengkapi Input Rencana Target Staf di Menu Lain-Lain'
-        : 'Segera Isi Rencana Target Pribadi di Menu Lain-Lain',
-      detail: isBranchScope
-        ? 'Belum ada input rencana target staf yang tercatat. Instruksikan staf lapang mengisi target AM, AK, Estimasi PAR, dan Monitoring agar evaluasi rencana berjalan akurat.'
-        : 'Anda belum mengisi rencana target di menu Lain-Lain. Lengkapi estimasi AM, AK, PAR, dan strategi pencapaian sebagai panduan kerja bulanan.',
+      title: 'Kejar Net Anggota & Bereskan PAR Pakai Recovery Center (2-in-1)',
+      detail: `Jalankan jurus 2-in-1 (target minimal 1 PAR selesai + 2 anggota baru) buat tutup ${netDetail} ${parDetail}. Arahkan calon anggota baru yang kelompoknya belum cukup (kurang dari 6–8 orang) agar tetap bisa cair, dengan syarat ikut tanggung renteng membereskan 1 anggota bermasalah di center itu.`,
     });
-  } else {
+  } else if (parOsGap > 0 || (hasAnyPlan && netGap < 0)) {
     const gapParts: string[] = [];
     if (netGap < 0) {
       gapParts.push(
-        `kejar selisih Net Anggota sebesar ${formatNumberID(Math.abs(netGap))} anggota`
+        `kejar kurangnya ${formatNumberID(Math.abs(netGap))} Net Anggota`
       );
     }
     if (parOsGap > 0) {
       gapParts.push(
-        `tekan deviasi OS PAR sebesar ${formatRupiah(parOsGap)} agar kembali ke jalur rencana`
+        `tekan PAR yang meleset naik +${formatRupiah(parOsGap)} biar balik sesuai target`
       );
     }
-    if (isBranchScope && unsubmittedStaffNames.length > 0) {
-      gapParts.push(
-        `pastikan ${formatNumberID(
-          unsubmittedStaffNames.length
-        )} staf (${unsubmittedStaffNames.slice(0, 3).join(', ')}${
-          unsubmittedStaffNames.length > 3 ? ', dll.' : ''
-        }) melengkapi inputan menu Lain-Lain`
-      );
-    }
-
-    if (gapParts.length > 0) {
-      actionPlan.push({
-        id: 'act-plan-gap',
-        category: 'Evaluasi Target',
-        priority: parOsGap > 0 || netGap < -2 ? 'TINGGI' : 'SEDANG',
-        title: 'Kejar Gap Realisasi Terhadap Rencana Lain-Lain',
-        detail: `Fokuskan tindak lanjut untuk ${gapParts.join('; ')}.`,
-      });
-    } else {
-      actionPlan.push({
-        id: 'act-plan-maintain',
-        category: 'Evaluasi Target',
-        priority: 'FOKUS',
-        title: 'Pertahankan Momentum Pencapaian di Atas Rencana',
-        detail: `Realisasi Net Anggota (${formatSignedNumberID(
-          netAnggota
-        )}) dan tren OS Perubahan (${formatSignedRupiahID(
-          osPerubahan
-        )}) sudah selaras atau melampaui rencana menu Lain-Lain. Jaga konsistensi hingga tutup bulan.`,
-      });
-    }
+    actionPlan.push({
+      id: 'act-target-net-par',
+      strategyKey: 'RECOVERY_CENTER',
+      category: 'RECOVERY CENTER',
+      priority: parOsGap > 0 || netGap < -2 ? 'TINGGI' : 'SEDANG',
+      title: 'Kejar Target Net Anggota & Tekan PAR',
+      detail: `Yuk fokus turun lapangan buat ${gapParts.join(
+        ' sekaligus '
+      )}. Pakai jurus 2-in-1 Recovery Center (1 PAR beres + minimal 2 anggota baru): arahkan calon anggota yang kelompoknya kurang dari 6–8 orang biar tetap bisa cair sambil bantu bereskan center bermasalah.`,
+    });
+  } else if (!hasAnyPlan) {
+    actionPlan.push({
+      id: 'act-target-input',
+      strategyKey: 'SUPERVISI_CABANG',
+      category: 'PENDAMPINGAN TIM',
+      priority: 'SEDANG',
+      title: isBranchScope
+        ? 'Kunci Target Net Anggota & PAR Semua Staf Bulan Ini'
+        : 'Kunci Target Net Anggota & PAR Bulan Ini',
+      detail: isBranchScope
+        ? 'Belum ada staf yang ngisi target bulan ini. Ajak seluruh tim segera kunci angka target AM, AK, PAR, dan Monitoring biar kerja lapangan makin terarah!'
+        : 'Yuk isi dulu angka target AM, AK, PAR, dan Monitoring bulan ini biar ada patokan jelas tiap hari di lapangan!',
+    });
+  } else {
+    actionPlan.push({
+      id: 'act-plan-maintain',
+      strategyKey: 'RECOVERY_CENTER',
+      category: 'RECOVERY CENTER',
+      priority: 'FOKUS',
+      title: 'Keren! Target Net Anggota & PAR Lagi On-Track',
+      detail: `Hasil Net Anggota (${formatSignedNumberID(
+        netAnggota
+      )}) dan OS Perubahan (${formatSignedRupiahID(
+        osPerubahan
+      )}) sudah tembus target! Pertahankan ritme solid ini sampai tutup bulan dan tetap pakai jurus Recovery Center (1 PAR selesai + 2 anggota baru) kalau ada center yang mulai goyah.`,
+    });
   }
 
-  // 2. Quick Win Collection & Peak Weekday (CTAP)
+  // 2. GAS TAGIH & TANGGUNG RENTENG (Paling Cepat Bayar: Belum Bayar, Tidak Full, Belum Ketutup)
   if (hasCtapData && (quickWinClient > 0 || peakWeekday)) {
     const dayStr = peakWeekday
-      ? ` dengan jadwal pendampingan ekstra pada hari ${peakWeekday.label} (${formatNumberID(
+      ? ` — kasih perhatian ekstra di hari ${peakWeekday.label} (${formatNumberID(
           peakWeekday.client
         )} klien · ${formatRupiah(peakWeekday.os)})`
       : '';
     actionPlan.push({
       id: 'act-ctap-quickwin',
-      category: 'Penagihan Quick Win',
+      strategyKey: 'TANGGUNG_RENTENG',
+      category: 'GAS TAGIH & TANGGUNG RENTENG',
       priority: parPct >= effectiveThresholds.sehatMax ? 'TINGGI' : 'SEDANG',
-      title: `Prioritaskan Penagihan ${formatNumberID(
+      title: `Gas Tagih ${formatNumberID(
         quickWinClient
-      )} Klien Quick Win (${formatRupiah(quickWinOs)})`,
-      detail: `Fokus penagihan rutin pada kelompok peluang bayar tinggi (Belum Bayar ${formatNumberID(
+      )} Anggota Paling Cepat Bayar (${formatRupiah(quickWinOs)})`,
+      detail: `Fokus datangi anggota yang paling gampang bayar (Belum Bayar ${formatNumberID(
         ctapSum.belumBayarClient
       )}, Tidak Full ${formatNumberID(
         ctapSum.tidakFullClient
       )}, Belum Ketutup ${formatNumberID(
         ctapSum.belumKetutupClient
-      )})${dayStr}.`,
+      )})${dayStr}. Di center yang masih kompak, dorong Tanggung Renteng (iuran bareng nutup angsuran) — kalau dirasa keberatan, kecilkan dulu angsurannya pakai TPK.`,
     });
   }
 
-  // 3. Heavy Risk & Peak Risk Product/Category (CTAP)
-  if (hasCtapData && (risikoBeratOs > 0 || peakProduct || peakCategory)) {
+  // 3. TPK (TOP UP KHUSUS) — PAR Berat (Tidak Bergerak & Kabur/Pindah)
+  if (
+    hasCtapData &&
+    (risikoBeratOs > 0 || risikoBeratClient > 0 || peakProduct || peakCategory)
+  ) {
     const prodNote =
       peakProduct && peakCategory
-        ? `Perketat mitigasi pada kategori ${peakCategory.label} dan produk ${peakProduct.label} (${formatRupiah(
+        ? ` dan awasi lebih ketat kategori ${peakCategory.label} serta produk ${peakProduct.label} (${formatRupiah(
             peakProduct.os
-          )}).`
+          )})`
         : peakProduct
-        ? `Perketat mitigasi pada produk ${peakProduct.label} (${formatRupiah(
+        ? ` dan awasi lebih ketat produk ${peakProduct.label} (${formatRupiah(
             peakProduct.os
-          )}).`
+          )})`
         : '';
     actionPlan.push({
       id: 'act-ctap-heavy',
-      category: 'Mitigasi Risiko Berat',
+      strategyKey: 'TPK',
+      category: 'TPK (TOP UP KHUSUS)',
       priority:
         risikoBeratOs > 0 && parPct > effectiveThresholds.waspadaMax
           ? 'TINGGI'
           : 'SEDANG',
-      title: `Tangani Risiko Berat & Kunjungan Bersama (${formatNumberID(
+      title: `Atasi ${formatNumberID(
         risikoBeratClient
-      )} Klien · ${formatRupiah(risikoBeratOs)})`,
-      detail: `Jadwalkan kunjungan bersama / penelusuran alamat untuk klien Tidak Bergerak (${formatNumberID(
+      )} Anggota PAR Berat Pakai TPK & Kunjungan Khusus (${formatRupiah(
+        risikoBeratOs
+      )})`,
+      detail: `Untuk ${formatNumberID(
         ctapSum.tidakBergerakClient
-      )}) dan Kabur/Pindah (${formatNumberID(
+      )} anggota PAR berat (Tidak Bergerak), tawarkan jalur aman TPK—sisa pinjaman dicairkan ulang tanpa uang lebih keluar, tenor disesuaikan biar angsuran jadi jauh lebih ringan dan lancar lagi. Lakukan kunjungan khusus & lacak alamat ${formatNumberID(
         ctapSum.kaburPindahClient
-      )}). ${prodNote}`.trim(),
+      )} anggota Kabur/Pindah${prodNote}.`,
     });
   }
 
-  // 3B. Root Cause (Alasan PAR Col AT) & Weekly Traffic (Col AV)
+  // 4. KUNJUNGAN & NGOBROL SOLUSI (Alasan PAR Terbanyak & Naik-Turun Mingguan)
   if (parRootCause.hasData || weeklyParTraffic.hasDatedRows) {
     const top3Text = parRootCause.top3
       .map(
@@ -1435,41 +1478,39 @@ export function computeBranchAnalysis({
       )
       .join(', ');
 
-    const trafficNote = weeklyParTraffic.peakNaikWeek
-      ? `Puncak Naik PAR tercatat pada ${weeklyParTraffic.peakNaikWeek.fullLabel} (${formatNumberID(
+    const peakWeekNote = weeklyParTraffic.peakNaikWeek
+      ? ` Lonjakan PAR tertinggi ada di ${weeklyParTraffic.peakNaikWeek.fullLabel} (${formatNumberID(
           weeklyParTraffic.peakNaikWeek.naikCases
         )} kasus · ${formatRupiah(weeklyParTraffic.peakNaikWeek.naikOs)}).`
-      : weeklyParTraffic.hasDatedRows
-      ? weeklyParTraffic.summaryText
       : '';
 
     const reasonTitle = parRootCause.dominant
-      ? `Evaluasi Akar Masalah PAR: ${parRootCause.dominant.label} (${formatNumberID(
+      ? `Bereskan Alasan PAR Terbanyak: ${parRootCause.dominant.label} (${formatNumberID(
           parRootCause.dominant.cases
         )} Kasus)`
-      : `Pantau Traffic PAR Mingguan (${weeklyParTraffic.activeMonthLabel})`;
+      : `Kawal Naik-Turun PAR Mingguan (${weeklyParTraffic.activeMonthLabel})`;
 
-    const detailSegments: string[] = [];
-    if (parRootCause.hasData && top3Text) {
-      detailSegments.push(`Top 3 penyebab PAR: ${top3Text}.`);
-    }
-    if (trafficNote) {
-      detailSegments.push(trafficNote);
-    }
-    detailSegments.push(
-      'Lakukan pencegahan saat pencairan/kunjungan awal untuk menekan faktor pemicu dominan.'
-    );
+    const leadCauseText =
+      parRootCause.hasData && top3Text
+        ? `Alasan terbanyak: ${top3Text}.${peakWeekNote} `
+        : peakWeekNote
+        ? `${peakWeekNote.trim()} `
+        : '';
 
     actionPlan.push({
       id: 'act-par-root-traffic',
-      category: 'Akar Masalah & Traffic PAR',
-      priority: parRootCause.dominant && parRootCause.dominant.sharePct >= 30 ? 'TINGGI' : 'SEDANG',
+      strategyKey: 'KUNJUNGAN_NEGOSIASI',
+      category: 'KUNJUNGAN & NGOBROL SOLUSI',
+      priority:
+        parRootCause.dominant && parRootCause.dominant.sharePct >= 30
+          ? 'TINGGI'
+          : 'SEDANG',
       title: reasonTitle,
-      detail: detailSegments.join(' '),
+      detail: `${leadCauseText}Datangi langsung anggota yang susah ditemui, ajak ngobrol baik-baik untuk cari kesepakatan bayar yang sama-sama enak, dan perketat cek awal sebelum pencairan.`,
     });
   }
 
-  // 4. Monitoring & ADM Clearance
+  // 5. MONITORING & ADM
   if (monPending > 0 || admPending > 0) {
     const parts: string[] = [];
     if (monPending > 0) {
@@ -1482,28 +1523,30 @@ export function computeBranchAnalysis({
     }
     actionPlan.push({
       id: 'act-adm-mon',
-      category: 'Monitoring & ADM',
+      strategyKey: 'MONITORING_ADM',
+      category: 'MONITORING & ADM',
       priority: monPending >= 5 || admPending >= 5 ? 'TINGGI' : 'SEDANG',
-      title: 'Tuntaskan Sisa Monitoring & Kekurangan Administrasi',
-      detail: `Selesaikan ${parts.join(
-        ' serta '
-      )} melalui menu Administrasi & Monitoring agar tidak menjadi temuan akhir bulan.`,
+      title: 'Bereskan Sisa Monitoring & Berkas ADM Hari Ini',
+      detail: `Yuk langsung tuntaskan ${parts.join(
+        ' dan '
+      )} lewat menu Administrasi & Monitoring! Jangan tunggu numpuk di akhir bulan biar berkas pencairan tim tetap bersih dan aman.`,
     });
   } else if (monTotal > 0 || admTotal > 0) {
     actionPlan.push({
       id: 'act-adm-clear',
-      category: 'Monitoring & ADM',
+      strategyKey: 'MONITORING_ADM',
+      category: 'MONITORING & ADM',
       priority: 'FOKUS',
-      title: 'Kepatuhan Monitoring & Administrasi 100% Tuntas',
-      detail: `Seluruh ${formatNumberID(
+      title: 'Mantap! Monitoring & Berkas ADM 100% Beres',
+      detail: `Semua ${formatNumberID(
         monTotal
       )} jadwal monitoring dan ${formatNumberID(
         admTotal
-      )} catatan ADM pada cakupan ini telah terselesaikan. Pertahankan ketertiban berkas pada pencairan berikutnya.`,
+      )} catatan ADM sudah tuntas tanpa sisa. Pertahankan kerja rapi ini di pencairan selanjutnya!`,
     });
   }
 
-  // 5. Branch Supervision Callout (Branch Mode Only)
+  // 6. PENDAMPINGAN TIM (Mode Cabang)
   if (isBranchScope && prioritySupervision.length > 0) {
     const names = prioritySupervision
       .map(
@@ -1513,76 +1556,78 @@ export function computeBranchAnalysis({
       .join(' dan ');
     actionPlan.push({
       id: 'act-branch-supervision',
-      category: 'Supervisi Cabang',
+      strategyKey: 'SUPERVISI_CABANG',
+      category: 'PENDAMPINGAN TIM',
       priority: 'TINGGI',
-      title: 'Lakukan Pendampingan Khusus Staf Prioritas',
-      detail: `Laksanakan supervisi lapangan serta evaluasi mingguan terhadap ${names}.${
+      title: 'Dampingi Langsung Staf yang Butuh Bantuan Minggu Ini',
+      detail: `Yuk turun bareng ke lapangan dan bantu ${names} biar performanya cepat naik lagi.${
         topPointStaff
-          ? ` Berikan apresiasi kepada ${topPointStaff.nama} (${formatNumberID(
+          ? ` Jadikan ${topPointStaff.nama} (${formatNumberID(
               Math.round(topPointStaff.totalPoin)
-            )} poin) sebagai acuan praktik terbaik tim.`
+            )} poin) sebagai panutan tim dan bagikan cara kerjanya ke rekan lain!`
           : ''
       }`,
     });
   }
 
-  // Guarantee clean 3-6 action items (prioritizing high-signal items without dropping Root Cause/Traffic)
+  // Guarantee clean up to 6 high-signal action items
   const finalActionPlan = actionPlan.slice(0, 6);
 
-  // Build WhatsApp Briefing Copy Text
+  // Build WhatsApp Briefing Copy Text (santai, tegas, jelas, siap kirim ke grup WA cabang)
   const scopeTitle = isBranchScope
     ? `CABANG (${branchDisplayName})`
     : `STAF: ${selectedStaff.toUpperCase()}`;
 
   const waLines: string[] = [
-    `*BRIEFING ANALISA OPERASIONAL — mY Branch.*`,
+    `*BRIEFING TIM LAPANGAN — mY Branch*`,
     `Cakupan: *${scopeTitle}*`,
-    `Status Kesehatan Portofolio: *${healthStatus} (${healthRangeLabel})* — PAR ${formatPctID(parPct)}`,
+    `Kondisi PAR: *${healthStatus} (${healthRangeLabel})* · *${formatPctID(parPct)}*`,
+    `_${executiveNarrative}_`,
     ``,
-    `*1. Ringkasan Kinerja*`,
+    `*1. Cek Kondisi Saat Ini*`,
     `• Total OS: ${formatRupiah(totalOs)}`,
     `• OS Bermasalah (PAR): ${formatRupiah(totalParAmount)} (${formatPctID(parPct)})`,
-    `• OS Perubahan: ${formatSignedRupiahID(osPerubahan)} | PAR Selesai: ${formatNumberID(parSelesai)}`,
+    `• OS Perubahan: ${formatSignedRupiahID(osPerubahan)} | PAR Selesai: ${formatNumberID(parSelesai)} kasus`,
     `• Net Anggota: ${formatSignedNumberID(netAnggota)} | Total Poin: ${formatNumberID(Math.round(totalPoin))}`,
     ``,
-    `*2. Evaluasi Rencana vs Realisasi*`,
-    `• Net Anggota: Aktual ${formatSignedNumberID(netAnggota)} vs Rencana ${formatSignedNumberID(plannedNetAnggota)} (${netStatusLabel})`,
-    `• Perubahan PAR: Aktual ${formatSignedRupiahID(osPerubahan)} vs Est. Net PAR ${formatSignedRupiahID(plannedNetParOs)} (${parStatusLabel})`,
-    `• Monitoring: Selesai ${formatNumberID(monCompleted)}/${formatNumberID(monTotal)} vs Rencana ${formatNumberID(plannedMonitoring)} (${monStatusLabel})`,
+    `*2. Target vs Hasil Nyata*`,
+    `• Net Anggota: Hasil ${formatSignedNumberID(netAnggota)} vs Target ${formatSignedNumberID(plannedNetAnggota)} (${netStatusLabel})`,
+    `• Perubahan PAR: Hasil ${formatSignedRupiahID(osPerubahan)} vs Target ${formatSignedRupiahID(plannedNetParOs)} (${parStatusLabel})`,
+    `• Monitoring: Beres ${formatNumberID(monCompleted)}/${formatNumberID(monTotal)} vs Target ${formatNumberID(plannedMonitoring)} (${monStatusLabel})`,
   ];
 
   if (isBranchScope) {
     waLines.push(
-      `• Kepatuhan Input Lain-Lain: ${formatNumberID(submittedStaffNames.length)}/${formatNumberID(activeExcelStaffList.length)} staf sudah mengisi`
+      `• Staf Sudah Isi Target: ${formatNumberID(submittedStaffNames.length)}/${formatNumberID(activeExcelStaffList.length)} orang`
     );
   } else if (singleStaffPlan?.rencanaTarget) {
-    waLines.push(`• Catatan Strategi Staf: "${singleStaffPlan.rencanaTarget}"`);
+    waLines.push(`• Catatan Target Staf: "${singleStaffPlan.rencanaTarget}"`);
   }
 
   if (hasCtapData) {
     waLines.push(
       ``,
-      `*3. Pola Risiko & Fokus Penagihan*`,
-      `• Kondisi Dominan: ${
+      `*3. Peta PAR & Fokus Tagihan*`,
+      `• Kondisi Terbanyak: ${
         dominantCondition
           ? `${dominantCondition.label} (${formatNumberID(dominantCondition.client)} klien · ${formatRupiah(dominantCondition.os)})`
           : '-'
       }`,
-      `• Target Quick Win: ${formatNumberID(quickWinClient)} klien (${formatRupiah(quickWinOs)})`,
-      `• Risiko Berat: ${formatNumberID(risikoBeratClient)} klien (${formatRupiah(risikoBeratOs)})`,
+      `• Gas Tagih (Paling Cepat Bayar): ${formatNumberID(quickWinClient)} klien (${formatRupiah(quickWinOs)})`,
+      `• PAR Berat (Butuh Kunjungan Khusus): ${formatNumberID(risikoBeratClient)} klien (${formatRupiah(risikoBeratOs)})`,
       `• Hari Paling Rawan: ${
         peakWeekday
           ? `${peakWeekday.label} (${formatNumberID(peakWeekday.client)} klien · ${formatRupiah(peakWeekday.os)})`
           : '-'
       }`,
-      `• Kategori / Produk Paling Berisiko: ${peakCategory?.label || '-'} / ${peakProduct?.label || '-'}`
+      `• Kategori / Produk Paling Rawan: ${peakCategory?.label || '-'} / ${peakProduct?.label || '-'}`
     );
   }
 
   if (weeklyParTraffic.hasDatedRows) {
     waLines.push(
       ``,
-      `*Traffic PAR Mingguan (${weeklyParTraffic.activeMonthLabel}):*`,
+      `*Naik-Turun PAR Mingguan (${weeklyParTraffic.activeMonthLabel}):*`,
       `• ${weeklyParTraffic.summaryText}`
     );
     weeklyParTraffic.weeks
@@ -1601,7 +1646,7 @@ export function computeBranchAnalysis({
   }
 
   if (parRootCause.hasData) {
-    waLines.push(``, `*Top 3 Penyebab / Alasan PAR:*`);
+    waLines.push(``, `*Kenapa PAR Naik? (Top 3 Alasan):*`);
     parRootCause.top3.forEach((item, idx) => {
       waLines.push(
         `${idx + 1}. ${item.label}: ${formatNumberID(item.cases)} kasus (${item.sharePct
@@ -1609,34 +1654,39 @@ export function computeBranchAnalysis({
           .replace('.', ',')}%) · OS ${formatRupiah(item.totalOs)}`
       );
     });
-    waLines.push(`• Kesimpulan: ${parRootCause.conclusionText}`);
   }
 
   if (isBranchScope && (topPointStaff || prioritySupervision.length > 0)) {
-    waLines.push(``, `*4. Radar Evaluasi Staf*`);
+    waLines.push(``, `*4. Rapor & Pantauan Tim*`);
     if (topPointStaff) {
       waLines.push(
-        `• Apresiasi Poin Tertinggi: ${topPointStaff.nama} (${formatNumberID(Math.round(topPointStaff.totalPoin))} poin)`
+        `• Poin Tertinggi (Panutan Tim): *${topPointStaff.nama}* (${formatNumberID(Math.round(topPointStaff.totalPoin))} poin)`
       );
     }
     if (bestOsReductionStaff) {
       waLines.push(
-        `• Penurunan OS Terbaik: ${bestOsReductionStaff.nama} (${formatSignedRupiahID(bestOsReductionStaff.osPerubahan)})`
+        `• Penurunan PAR Terbaik: *${bestOsReductionStaff.nama}* (${formatSignedRupiahID(bestOsReductionStaff.osPerubahan)})`
       );
     }
     if (prioritySupervision.length > 0) {
       waLines.push(
-        `• Prioritas Pendampingan: ${prioritySupervision
+        `• Butuh Pendampingan Khusus: ${prioritySupervision
           .map((s) => `${s.nama} (${s.supervisionReasons.slice(0, 2).join(', ')})`)
           .join(' | ')}`
       );
     }
   }
 
-  waLines.push(``, `*Rekomendasi Aksi Konkret:*`);
+  waLines.push(``, `*LANGKAH NYATA DI LAPANGAN:*`);
   finalActionPlan.forEach((item, idx) => {
-    waLines.push(`${idx + 1}. *${item.title}* — ${item.detail}`);
+    waLines.push(
+      `${idx + 1}. *[${item.category}]* *${item.title}*\n   ${item.detail}`
+    );
   });
+  waLines.push(
+    ``,
+    `_4 Jurus Andalan Lapangan: Recovery Center (2-in-1) · Gas Tagih & Tanggung Renteng · TPK (Top Up Khusus) · Kunjungan & Ngobrol Solusi. Semangat gas pol hari ini!_`
+  );
 
   return {
     scopeMode: isBranchScope ? 'BRANCH' : 'STAFF',
@@ -1713,3 +1763,115 @@ export function computeBranchAnalysis({
     whatsappBriefing: waLines.join('\n'),
   };
 }
+
+export interface ActionScriptExample {
+  id: string;
+  label: string;
+  tone: 'Santai / Persuasif' | 'Tegas / Solutif';
+  text: string;
+}
+
+export function getActionPlanScripts(
+  strategyKey: ActionPlanStrategyKey,
+  topStaffName?: string | null
+): ActionScriptExample[] {
+  const topStaffLabel =
+    topStaffName && topStaffName.trim().length > 0
+      ? topStaffName.trim()
+      : '[Nama Staf Terbaik]';
+
+  switch (strategyKey) {
+    case 'RECOVERY_CENTER':
+      return [
+        {
+          id: 'rc-calon',
+          label: 'Obrolan ke Calon Anggota Baru',
+          tone: 'Santai / Persuasif',
+          text: 'Bu, kabar baik! Ibu sama teman-teman tetap bisa cair pinjaman pertama walaupun kelompoknya belum sampai 6–8 orang. Syaratnya gampang, kita pakai sistem Recovery Center—Ibu dan kelompok bantu tanggung renteng sedikit buat nutup tunggakan 1 anggota lama di sini, biar pinjaman Ibu bisa langsung proses.',
+        },
+        {
+          id: 'rc-ketua',
+          label: 'Obrolan ke Ketua/Anggota Center',
+          tone: 'Tegas / Solutif',
+          text: 'Bu, biar center kita makin ramai dan kuotanya aman, kita masukkan calon anggota baru ya. Nanti mereka ikut bantu bereskan tunggakan Ibu [Nama] lewat tanggung renteng, jadi sama-sama untung dan center balik lancar lagi.',
+        },
+      ];
+    case 'TANGGUNG_RENTENG':
+      return [
+        {
+          id: 'tr-tagih',
+          label: 'Obrolan Gas Tagih (Anggota Belum Bayar/Tidak Full)',
+          tone: 'Santai / Persuasif',
+          text: 'Assalamualaikum Bu, saya mampir sebentar mau bantu cek angsuran minggu ini. Kalau hari ini belum bisa penuh, ada berapa dulu yang siap Bu? Biar catatan Ibu tetap aman dan nggak numpuk minggu depan.',
+        },
+        {
+          id: 'tr-center',
+          label: 'Obrolan Tanggung Renteng di Center',
+          tone: 'Tegas / Solutif',
+          text: 'Ibu-ibu, center kita ini kan kompak banget. Kebetulan Ibu [Nama] lagi ada kendala minggu ini. Gimana kalau kita bantu tanggung renteng dulu bareng-bareng biar jadwal center tetap aman? Kalau dirasa berat, nanti sisa pinjamannya kita kecilkan dulu angsurannya pakai TPK.',
+        },
+      ];
+    case 'TPK':
+      return [
+        {
+          id: 'tpk-tawar',
+          label: 'Obrolan Tawarkan TPK (PAR Berat/Tidak Bergerak)',
+          tone: 'Santai / Persuasif',
+          text: 'Bu, saya datang bukan mau menekan, tapi mau kasih jalan keluar paling ringan. Sisa pinjaman Ibu sekarang tinggal Rp [Sisa], kalau angsuran yang sekarang terasa berat, kita pakai jalur TPK aja. Ini bukan utang baru yang keluar uang lagi, tapi sisa pinjamannya kita atur ulang jangka waktunya biar angsurannya jauh lebih kecil dan Ibu bisa bayar dengan tenang.',
+        },
+        {
+          id: 'tpk-kunjungan',
+          label: 'Obrolan Kunjungan Khusus',
+          tone: 'Tegas / Solutif',
+          text: 'Bu, kita cari jalan tengahnya bareng-bareng ya. Dari kemampuan Ibu sekarang, sanggupnya menyicil berapa per minggu? Nanti saya bantu hitungkan skema TPK-nya di aplikasi biar Ibu lihat langsung ringannya.',
+        },
+      ];
+    case 'KUNJUNGAN_NEGOSIASI':
+      return [
+        {
+          id: 'kn-susah',
+          label: 'Obrolan Anggota Susah Ditemui',
+          tone: 'Santai / Persuasif',
+          text: 'Assalamualaikum Bu, maaf saya mampir sore/pagi biar pas Ibu ada di rumah. Saya cuma mau silaturahmi dan ngobrol santai aja soal pinjaman Ibu, kira-kira kendalanya di mana biar kita cari solusi yang sama-sama enak.',
+        },
+        {
+          id: 'kn-atas-nama',
+          label: 'Obrolan Pinjaman Atas Nama',
+          tone: 'Tegas / Solutif',
+          text: 'Bu, karena pinjaman ini tercatat atas nama Ibu, saya bantu dampingi ya. Yuk kita temui bareng pihak yang pakai dananya biar ada kesepakatan tertulis yang jelas, supaya nama baik Ibu di koperasi tetap terjaga.',
+        },
+      ];
+    case 'MONITORING_ADM':
+      return [
+        {
+          id: 'mon-berkas',
+          label: 'Obrolan Minta Kelengkapan Berkas/Monitoring',
+          tone: 'Santai / Persuasif',
+          text: 'Bu, pinjaman Ibu kemarin sudah cair ya, semoga usahanya makin lancar! Saya izin mampir 5 menit buat foto monitoring usaha dan lengkapi tanda tangan/berkas administrasi yang kemarin kurang, biar arsip Ibu aman dan nanti kalau mau pinjam lagi prosesnya makin cepat.',
+        },
+        {
+          id: 'mon-wa',
+          label: 'Obrolan Pengingat Jadwal via WA',
+          tone: 'Tegas / Solutif',
+          text: 'Assalamualaikum Bu, izin mengingatkan jadwal foto monitoring usaha dan tanda tangan kelengkapan berkas pinjaman kemarin ya. Hari ini Ibu luang jam berapa biar saya mampir sebentar 5 menit saja, supaya arsip pinjaman Ibu beres hari ini.',
+        },
+      ];
+    case 'SUPERVISI_CABANG':
+    default:
+      return [
+        {
+          id: 'sup-briefing',
+          label: 'Obrolan Briefing Manajer ke Staf',
+          tone: 'Santai / Persuasif',
+          text: `Yuk minggu ini kita turun bareng ke lapangan, bukan buat nyalahin tapi buat beresin bareng-bareng center yang lagi berat. Nanti kita coba pakai cara kerja Mas/Mbak ${topStaffLabel} yang poinnya paling tinggi biar target kita cepat kejar.`,
+        },
+        {
+          id: 'sup-target',
+          label: 'Obrolan Kunci Target Harian ke Staf',
+          tone: 'Tegas / Solutif',
+          text: 'Hari ini kita fokus kunci 3 center prioritas dulu ya. Targetnya selesaikan PAR yang paling cepat bayar sambil jalanin Recovery Center—kalau ketemu anggota yang alot, langsung kabari biar kita datangi bareng.',
+        },
+      ];
+  }
+}
+

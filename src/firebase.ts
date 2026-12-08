@@ -1,5 +1,10 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInAnonymously,
+  type User,
+} from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -25,6 +30,72 @@ export const db = initializeFirestore(
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+let pendingAuthEnsurePromise: Promise<User | null> | null = null;
+
+export async function ensureFirebaseAuth(options?: {
+  forceRefreshToken?: boolean;
+  allowAnonymous?: boolean;
+}): Promise<User | null> {
+  const allowAnonymous = options?.allowAnonymous ?? true;
+  const forceRefreshToken = options?.forceRefreshToken ?? false;
+
+  if (pendingAuthEnsurePromise && !forceRefreshToken) {
+    return pendingAuthEnsurePromise;
+  }
+
+  const run = async (): Promise<User | null> => {
+    try {
+      if (typeof auth.authStateReady === 'function') {
+        await auth.authStateReady();
+      }
+    } catch {
+      // Ignore authStateReady errors and inspect currentUser directly
+    }
+
+    let current = auth.currentUser;
+    if (current) {
+      try {
+        await current.getIdToken(forceRefreshToken);
+        return current;
+      } catch {
+        try {
+          await current.getIdToken(true);
+          return current;
+        } catch {
+          // Keep current user reference if offline token refresh failed
+          if (auth.currentUser) return auth.currentUser;
+        }
+      }
+    }
+
+    if (!current && allowAnonymous) {
+      try {
+        const cred = await signInAnonymously(auth);
+        current = cred.user;
+        try {
+          await current.getIdToken(false);
+        } catch {
+          // ignore token pre-warm error
+        }
+        return current;
+      } catch (err) {
+        console.warn('[Firebase Auth] signInAnonymously gagal:', err);
+        return auth.currentUser;
+      }
+    }
+
+    return current;
+  };
+
+  const promise = run().finally(() => {
+    if (pendingAuthEnsurePromise === promise) {
+      pendingAuthEnsurePromise = null;
+    }
+  });
+  pendingAuthEnsurePromise = promise;
+  return promise;
+}
 
 export enum OperationType {
   CREATE = 'create',

@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   query,
   serverTimestamp,
@@ -18,6 +19,8 @@ import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
   db,
+  ensureFirebaseAuth,
+  extractFirebaseErrorDetails,
   handleFirestoreError,
   OperationType,
 } from '../firebase';
@@ -42,8 +45,10 @@ import {
 } from '../utils/excelParser';
 import { normalizeNotificationSound } from '../utils/notificationSound';
 import type {
+  AdmChecklistItem,
   AdmChecklistMap,
   AdminNotification,
+  CustomObrolanScriptsMap,
   ExcelDataState,
   ExcelSheetsMap,
   LainLainRangeConfig,
@@ -261,6 +266,7 @@ export async function saveBranchConfigToCloud(params: {
   tahunanConfig?: RekapSheetConfig;
   parThresholds?: ParThresholdsConfig;
   tableCustomizations?: TableCustomizationsMap;
+  customObrolanScripts?: CustomObrolanScriptsMap;
   shareRevision?: number;
   sharedAtLabel?: string;
   sharedByName?: string;
@@ -337,6 +343,13 @@ export async function saveBranchConfigToCloud(params: {
     ...(params.tableCustomizations !== undefined
       ? { tableCustomizations: resolvedTableCustomizations }
       : {}),
+    ...(params.customObrolanScripts !== undefined
+      ? {
+          customObrolanScripts: sanitizeCustomObrolanScripts(
+            params.customObrolanScripts
+          ),
+        }
+      : {}),
     ...(resolvedShareRevision !== undefined
       ? { shareRevision: resolvedShareRevision }
       : {}),
@@ -350,10 +363,76 @@ export async function saveBranchConfigToCloud(params: {
   });
 
   try {
-    await setDoc(doc(db, 'branchConfig', 'main'), {
-      ...cleanPayload,
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(
+      doc(db, 'branchConfig', 'main'),
+      {
+        ...cleanPayload,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function sanitizeCustomObrolanScripts(
+  raw?: Record<string, unknown> | null
+): CustomObrolanScriptsMap {
+  const result: CustomObrolanScriptsMap = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return result;
+  }
+  const entries = Object.entries(raw);
+  let count = 0;
+  for (const [key, val] of entries) {
+    if (count >= 40) break;
+    const cleanKey = String(key ?? '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(cleanKey)) continue;
+    if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const rec = val as Record<string, unknown>;
+    const label = String(rec.label ?? '').trim().slice(0, 120);
+    const text = String(rec.text ?? '').trim().slice(0, 1500);
+    if (!label && !text) continue;
+    const updatedBy = String(rec.updatedBy ?? '').trim().slice(0, 120);
+    const updatedAt = String(rec.updatedAt ?? '').trim().slice(0, 64);
+    result[cleanKey] = {
+      label,
+      text,
+      ...(updatedBy ? { updatedBy } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
+    };
+    count += 1;
+  }
+  return result;
+}
+
+export async function saveCustomObrolanScriptsToCloud(
+  scripts: CustomObrolanScriptsMap
+): Promise<void> {
+  const path = 'branchConfig/main';
+  const authUser = await ensureFirebaseAuth();
+  if (!authUser || !authUser.uid) {
+    const authErr = Object.assign(
+      new Error('Sesi autentikasi Firebase belum aktif untuk menyimpan contoh obrolan.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, path);
+  }
+  const cleanScripts = sanitizeCustomObrolanScripts(scripts);
+  const cleanPayload = sanitizeFirestorePayload({
+    customObrolanScripts: cleanScripts,
+    updatedByUid: authUser.uid,
+  });
+  try {
+    await setDoc(
+      doc(db, 'branchConfig', 'main'),
+      {
+        ...cleanPayload,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -449,54 +528,568 @@ export async function saveBranchSheetsToCloud(params: {
   }
 }
 
+function sanitizeAdmChecklistItemForCloud(
+  item: Partial<AdmChecklistItem> | undefined | null
+): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    done: Boolean(item?.done),
+    note: String(item?.note ?? '').slice(0, 500),
+    completedAt: String(item?.completedAt ?? '').slice(0, 80),
+    returnedByAdmin: Boolean(item?.returnedByAdmin),
+  };
+  if (item?.adminNote !== undefined) {
+    base.adminNote = String(item.adminNote ?? '').slice(0, 500);
+  }
+  if (
+    typeof item?.returnedAtMs === 'number' &&
+    Number.isFinite(item.returnedAtMs)
+  ) {
+    base.returnedAtMs = Math.floor(item.returnedAtMs);
+  }
+  if (item?.returnedByName !== undefined) {
+    base.returnedByName = String(item.returnedByName ?? '').slice(0, 120);
+  }
+  return sanitizeFirestorePayload(base);
+}
+
 export async function saveAdmChecklistToCloud(params: {
-  uid: string;
+  uid?: string;
   items: AdmChecklistMap;
 }): Promise<void> {
   const path = 'admState/checklist';
+  const authUser = await ensureFirebaseAuth();
+  const resolvedUid = String(authUser?.uid || params.uid || '').trim();
+  if (!authUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi Firebase Auth belum aktif untuk menulis data administrasi.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, path);
+  }
+
+  const sanitizedItems: Record<string, Record<string, unknown>> = {};
+  for (const [key, val] of Object.entries(params.items || {})) {
+    const safeKey = sanitizeFirestoreKey(key, 120);
+    if (!safeKey || !val) continue;
+    sanitizedItems[safeKey] = sanitizeAdmChecklistItemForCloud(val);
+  }
+
   const cleanPayload = sanitizeFirestorePayload({
-    items: params.items || {},
-    updatedByUid: String(params.uid || ''),
+    items: sanitizedItems,
+    updatedByUid: resolvedUid,
   });
   try {
-    await setDoc(doc(db, 'admState', 'checklist'), {
-      ...cleanPayload,
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(
+      doc(db, 'admState', 'checklist'),
+      {
+        ...cleanPayload,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
+export async function saveAdmChecklistEntryToCloud(params: {
+  uid?: string;
+  rowKey: string;
+  entry: AdmChecklistItem;
+}): Promise<void> {
+  const path = 'admState/checklist';
+  const safeRowKey = sanitizeFirestoreKey(params.rowKey, 120);
+  if (!safeRowKey) return;
+
+  const authUser = await ensureFirebaseAuth();
+  const resolvedUid = String(authUser?.uid || params.uid || '').trim();
+  if (!authUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi Firebase Auth belum aktif untuk menyimpan status ke cloud.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, path);
+  }
+
+  const cleanPayload = sanitizeFirestorePayload({
+    items: {
+      [safeRowKey]: sanitizeAdmChecklistItemForCloud(params.entry),
+    },
+    updatedByUid: resolvedUid,
+  });
+
+  try {
+    await setDoc(
+      doc(db, 'admState', 'checklist'),
+      {
+        ...cleanPayload,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function buildCompletionLogId(rowKey?: string): string {
+  const safeSuffix = String(rowKey || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(-16);
+  return `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}${
+    safeSuffix ? `_${safeSuffix}` : ''
+  }`.slice(0, 100);
+}
+
 export async function createCompletionLogInCloud(params: {
-  uid: string;
+  uid?: string;
+  logId?: string;
   notification: AdminNotification;
 }): Promise<void> {
-  const logId = `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const logId =
+    params.logId && /^[a-zA-Z0-9_-]{1,120}$/.test(params.logId)
+      ? params.logId
+      : buildCompletionLogId(params.notification.rowKey);
   const path = `completionLogs/${logId}`;
+
+  const authUser = await ensureFirebaseAuth();
+  const resolvedUid = String(authUser?.uid || params.uid || '').trim();
+  if (!authUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi Firebase Auth belum aktif untuk mengirim notifikasi.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.CREATE, path);
+  }
+
+  const cleanPayload = sanitizeFirestorePayload({
+    rowKey: String(params.notification.rowKey || 'ROW').slice(0, 180) || 'ROW',
+    category:
+      String(params.notification.category || 'Monitoring').slice(0, 64) ||
+      'Monitoring',
+    anggota: String(params.notification.anggota || '-').slice(0, 120) || '-',
+    center: String(params.notification.center || '-').slice(0, 40) || '-',
+    staffName: String(params.notification.staffName || '').slice(0, 120),
+    checkedBy: String(params.notification.checkedBy || '').slice(0, 120),
+    systemNote: String(params.notification.systemNote || '').slice(0, 300),
+    manualNote: String(params.notification.manualNote || '').slice(0, 300),
+    time: String(params.notification.time || '').slice(0, 64),
+    readByAdmin: false,
+    createdByUid: resolvedUid,
+    adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+  });
+
   try {
-    await setDoc(doc(db, 'completionLogs', logId), {
-      rowKey: params.notification.rowKey.slice(0, 180),
-      category: params.notification.category.slice(0, 64),
-      anggota: params.notification.anggota.slice(0, 120) || '-',
-      center: params.notification.center.slice(0, 40) || '-',
-      staffName: params.notification.staffName.slice(0, 120),
-      checkedBy: params.notification.checkedBy.slice(0, 120),
-      systemNote: params.notification.systemNote.slice(0, 300),
-      manualNote: params.notification.manualNote.slice(0, 300),
-      time: params.notification.time.slice(0, 64),
-      readByAdmin: false,
-      createdByUid: params.uid,
-      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
-      createdAt: serverTimestamp(),
-    });
+    await setDoc(
+      doc(db, 'completionLogs', logId),
+      {
+        ...cleanPayload,
+        createdAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
+export type AdmSyncQueueTask =
+  | {
+      id: string;
+      kind: 'adm_entry';
+      rowKey: string;
+      entry: AdmChecklistItem;
+      createdAtMs: number;
+    }
+  | {
+      id: string;
+      kind: 'completion_log';
+      logId: string;
+      notification: AdminNotification;
+      createdAtMs: number;
+    };
+
+const ADM_SYNC_QUEUE_STORAGE_KEY = 'mybranch_adm_sync_retry_queue_v1';
+const MAX_ADM_SYNC_QUEUE_SIZE = 150;
+
+function readAdmSyncQueue(): AdmSyncQueueTask[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(ADM_SYNC_QUEUE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is AdmSyncQueueTask =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        (item.kind === 'adm_entry' || item.kind === 'completion_log')
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeAdmSyncQueue(tasks: AdmSyncQueueTask[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const bounded = tasks.slice(-MAX_ADM_SYNC_QUEUE_SIZE);
+    if (bounded.length === 0) {
+      window.localStorage.removeItem(ADM_SYNC_QUEUE_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(
+        ADM_SYNC_QUEUE_STORAGE_KEY,
+        JSON.stringify(bounded)
+      );
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function getPendingAdmSyncCount(): number {
+  return readAdmSyncQueue().length;
+}
+
+export function getPendingAdmEntriesMap(): AdmChecklistMap {
+  const map: AdmChecklistMap = {};
+  for (const task of readAdmSyncQueue()) {
+    if (task.kind === 'adm_entry' && task.rowKey && task.entry) {
+      map[task.rowKey] = task.entry;
+    }
+  }
+  return map;
+}
+
+export function enqueueAdmSyncTasks(newTasks: AdmSyncQueueTask[]): number {
+  const existing = readAdmSyncQueue();
+  const next = [...existing];
+  for (const task of newTasks) {
+    if (task.kind === 'adm_entry') {
+      const idx = next.findIndex(
+        (t) => t.kind === 'adm_entry' && t.rowKey === task.rowKey
+      );
+      if (idx >= 0) {
+        next[idx] = task;
+      } else {
+        next.push(task);
+      }
+    } else {
+      const idx = next.findIndex(
+        (t) => t.kind === 'completion_log' && t.logId === task.logId
+      );
+      if (idx >= 0) {
+        next[idx] = task;
+      } else {
+        next.push(task);
+      }
+    }
+  }
+  writeAdmSyncQueue(next);
+  return next.length;
+}
+
+let activeAdmQueueFlushPromise: Promise<{
+  flushedCount: number;
+  remainingCount: number;
+  lastErrorSummary?: string;
+}> | null = null;
+
+export async function flushAdmSyncQueue(): Promise<{
+  flushedCount: number;
+  remainingCount: number;
+  lastErrorSummary?: string;
+}> {
+  if (activeAdmQueueFlushPromise) return activeAdmQueueFlushPromise;
+
+  const run = async () => {
+    const initialQueue = readAdmSyncQueue();
+    if (initialQueue.length === 0) {
+      return { flushedCount: 0, remainingCount: 0 };
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return { flushedCount: 0, remainingCount: initialQueue.length };
+    }
+
+    const authUser = await ensureFirebaseAuth();
+    if (!authUser) {
+      return {
+        flushedCount: 0,
+        remainingCount: initialQueue.length,
+        lastErrorSummary: 'Sesi Firebase Auth belum aktif.',
+      };
+    }
+
+    const remaining: AdmSyncQueueTask[] = [];
+    let flushedCount = 0;
+    let lastErrorSummary: string | undefined;
+
+    for (const task of initialQueue) {
+      try {
+        if (task.kind === 'adm_entry') {
+          await saveAdmChecklistEntryToCloud({
+            uid: authUser.uid,
+            rowKey: task.rowKey,
+            entry: task.entry,
+          });
+        } else {
+          await createCompletionLogInCloud({
+            uid: authUser.uid,
+            logId: task.logId,
+            notification: task.notification,
+          });
+        }
+        flushedCount += 1;
+      } catch (err) {
+        lastErrorSummary = extractFirebaseErrorDetails(err).summary;
+        remaining.push(task);
+      }
+    }
+
+    // Preserve any newly enqueued tasks appended while flushing
+    const currentAfter = readAdmSyncQueue();
+    const processedIds = new Set(initialQueue.map((t) => t.id));
+    const newlyAdded = currentAfter.filter((t) => !processedIds.has(t.id));
+    const finalQueue = [...remaining, ...newlyAdded];
+    writeAdmSyncQueue(finalQueue);
+
+    return {
+      flushedCount,
+      remainingCount: finalQueue.length,
+      lastErrorSummary,
+    };
+  };
+
+  const promise = run().finally(() => {
+    if (activeAdmQueueFlushPromise === promise) {
+      activeAdmQueueFlushPromise = null;
+    }
+  });
+  activeAdmQueueFlushPromise = promise;
+  return promise;
+}
+
+export async function syncAdmCompletionAndNotifWithRetry(params: {
+  rowKey: string;
+  entry: AdmChecklistItem;
+  notification?: AdminNotification;
+}): Promise<{
+  ok: boolean;
+  queuedCount: number;
+  errorSummary?: string;
+}> {
+  const nowMs = Date.now();
+  const logId = params.notification
+    ? buildCompletionLogId(params.rowKey)
+    : undefined;
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const tasks: AdmSyncQueueTask[] = [
+      {
+        id: `adm_${params.rowKey}_${nowMs}`,
+        kind: 'adm_entry',
+        rowKey: params.rowKey,
+        entry: params.entry,
+        createdAtMs: nowMs,
+      },
+    ];
+    if (params.notification && logId) {
+      tasks.push({
+        id: `log_${logId}`,
+        kind: 'completion_log',
+        logId,
+        notification: params.notification,
+        createdAtMs: nowMs,
+      });
+    }
+    const queuedCount = enqueueAdmSyncTasks(tasks);
+    return {
+      ok: false,
+      queuedCount,
+      errorSummary: 'Perangkat sedang offline. Masuk antrean sinkron otomatis.',
+    };
+  }
+
+  const authUser = await ensureFirebaseAuth();
+  if (!authUser) {
+    const tasks: AdmSyncQueueTask[] = [
+      {
+        id: `adm_${params.rowKey}_${nowMs}`,
+        kind: 'adm_entry',
+        rowKey: params.rowKey,
+        entry: params.entry,
+        createdAtMs: nowMs,
+      },
+    ];
+    if (params.notification && logId) {
+      tasks.push({
+        id: `log_${logId}`,
+        kind: 'completion_log',
+        logId,
+        notification: params.notification,
+        createdAtMs: nowMs,
+      });
+    }
+    const queuedCount = enqueueAdmSyncTasks(tasks);
+    return {
+      ok: false,
+      queuedCount,
+      errorSummary:
+        'Sesi autentikasi cloud belum aktif (aktifkan Anonymous Auth / login Google).',
+    };
+  }
+
+  const failedTasks: AdmSyncQueueTask[] = [];
+  let firstErrorSummary: string | undefined;
+
+  const jobs: Promise<void>[] = [
+    saveAdmChecklistEntryToCloud({
+      uid: authUser.uid,
+      rowKey: params.rowKey,
+      entry: params.entry,
+    }).catch((err) => {
+      if (!firstErrorSummary) {
+        firstErrorSummary = extractFirebaseErrorDetails(err).summary;
+      }
+      failedTasks.push({
+        id: `adm_${params.rowKey}_${nowMs}`,
+        kind: 'adm_entry',
+        rowKey: params.rowKey,
+        entry: params.entry,
+        createdAtMs: nowMs,
+      });
+    }),
+  ];
+
+  if (params.notification && logId) {
+    const notifCopy = params.notification;
+    jobs.push(
+      createCompletionLogInCloud({
+        uid: authUser.uid,
+        logId,
+        notification: notifCopy,
+      }).catch((err) => {
+        if (!firstErrorSummary) {
+          firstErrorSummary = extractFirebaseErrorDetails(err).summary;
+        }
+        failedTasks.push({
+          id: `log_${logId}`,
+          kind: 'completion_log',
+          logId,
+          notification: notifCopy,
+          createdAtMs: nowMs,
+        });
+      })
+    );
+  }
+
+  await Promise.all(jobs);
+
+  if (failedTasks.length > 0) {
+    const queuedCount = enqueueAdmSyncTasks(failedTasks);
+    return {
+      ok: false,
+      queuedCount,
+      errorSummary: firstErrorSummary,
+    };
+  }
+
+  return { ok: true, queuedCount: getPendingAdmSyncCount() };
+}
+
+export async function fetchLatestAdmAndLogsFromCloud(params: {
+  isManagerOrAdmin: boolean;
+}): Promise<{
+  admItems: AdmChecklistMap | null;
+  branchConfigData: Record<string, unknown> | null;
+  logs: {
+    docId: string;
+    createdAtMs: number;
+    notification: AdminNotification;
+  }[];
+}> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw Object.assign(
+      new Error('Perangkat sedang offline.'),
+      { code: 'unavailable' }
+    );
+  }
+
+  const authUser = await ensureFirebaseAuth({
+    forceRefreshToken: true,
+    allowAnonymous: true,
+  });
+  if (!authUser) {
+    throw Object.assign(
+      new Error('Sesi autentikasi Firebase belum aktif untuk menyegarkan data.'),
+      { code: 'auth/unauthenticated' }
+    );
+  }
+
+  const admRef = doc(db, 'admState', 'checklist');
+  const branchConfigRef = doc(db, 'branchConfig', 'main');
+  const logsQuery = params.isManagerOrAdmin
+    ? query(
+        collection(db, 'completionLogs'),
+        where('adminEmail', '==', BOOTSTRAP_ADMIN_EMAIL),
+        limit(250)
+      )
+    : query(
+        collection(db, 'completionLogs'),
+        where('createdByUid', '==', authUser.uid),
+        limit(200)
+      );
+
+  const [admSnap, branchConfigSnap, logsSnap] = await Promise.all([
+    getDocFromServer(admRef),
+    getDocFromServer(branchConfigRef),
+    getDocsFromServer(logsQuery),
+  ]);
+
+  let admItems: AdmChecklistMap | null = null;
+  if (admSnap.exists()) {
+    const data = admSnap.data();
+    if (data.items && typeof data.items === 'object') {
+      admItems = data.items as AdmChecklistMap;
+    } else {
+      admItems = {};
+    }
+  } else {
+    admItems = {};
+  }
+
+  const branchConfigData = branchConfigSnap.exists()
+    ? (branchConfigSnap.data() as Record<string, unknown>)
+    : null;
+
+  const parsedLogs = logsSnap.docs.map((d, idx) => {
+    const raw = d.data();
+    const rawTs = raw.createdAt as { toMillis?: () => number } | undefined;
+    const createdAtMs =
+      rawTs && typeof rawTs.toMillis === 'function' ? rawTs.toMillis() : 0;
+    const notif: AdminNotification = {
+      id: createdAtMs ? createdAtMs + idx : idx + 1,
+      rowKey: String(raw.rowKey || ''),
+      category: String(raw.category || ''),
+      anggota: String(raw.anggota || '-'),
+      center: String(raw.center || '-'),
+      staffName: String(raw.staffName || ''),
+      checkedBy: String(raw.checkedBy || ''),
+      systemNote: String(raw.systemNote || ''),
+      manualNote: String(raw.manualNote || ''),
+      time: String(raw.time || ''),
+      readByAdmin: Boolean(raw.readByAdmin),
+    };
+    return { docId: d.id, createdAtMs, notification: notif };
+  });
+  parsedLogs.sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+  return { admItems, branchConfigData, logs: parsedLogs };
+}
+
 export async function markCompletionLogReadInCloud(logId: string): Promise<void> {
   const path = `completionLogs/${logId}`;
+  await ensureFirebaseAuth();
   try {
     await updateDoc(doc(db, 'completionLogs', logId), {
       readByAdmin: true,
@@ -508,6 +1101,7 @@ export async function markCompletionLogReadInCloud(logId: string): Promise<void>
 
 export async function deleteCompletionLogInCloud(logId: string): Promise<void> {
   const path = `completionLogs/${logId}`;
+  await ensureFirebaseAuth();
   try {
     await deleteDoc(doc(db, 'completionLogs', logId));
   } catch (error) {

@@ -14,6 +14,7 @@ import {
   Layers,
   Lock,
   Quote,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Target,
@@ -21,10 +22,12 @@ import {
   TrendingUp,
   UserCheck,
   Users,
+  X,
   Zap,
 } from 'lucide-react';
 import type {
   AdmChecklistMap,
+  CustomObrolanScriptsMap,
   ExcelSheetsMap,
   ManagerAssignedTarget,
   MonitoringColumnsConfig,
@@ -37,6 +40,7 @@ import type {
 } from '../types/branch';
 import {
   computeBranchAnalysis,
+  getActionPlanScripts,
   type PortfolioHealthStatus,
 } from '../utils/branchAnalyticsEngine';
 import { createGlobalStaffSessionFilter } from '../utils/excelParser';
@@ -53,6 +57,10 @@ interface AnalisaViewProps {
   parThresholds?: Partial<ParThresholdsConfig> | null;
   staffTargets: StaffTargetReport[];
   managerAssignedTargets?: ManagerAssignedTarget[];
+  customObrolanScripts?: CustomObrolanScriptsMap;
+  onSaveCustomObrolanScripts?: (
+    next: CustomObrolanScriptsMap
+  ) => Promise<{ ok: boolean }>;
   isReadOnlyGuest?: boolean;
   onNavigate?: (view: ViewId) => void;
   onShowToast?: (
@@ -176,6 +184,8 @@ export function AnalisaView({
   parThresholds,
   staffTargets,
   managerAssignedTargets = [],
+  customObrolanScripts = {},
+  onSaveCustomObrolanScripts,
   isReadOnlyGuest = false,
   onNavigate,
   onShowToast,
@@ -194,6 +204,15 @@ export function AnalisaView({
   );
   const [copiedBriefing, setCopiedBriefing] = useState(false);
   const [showAllReasons, setShowAllReasons] = useState(false);
+  const [openScriptCards, setOpenScriptCards] = useState<
+    Record<string, boolean>
+  >({});
+  const [copiedScriptKey, setCopiedScriptKey] = useState<string | null>(null);
+  const [editingScriptKey, setEditingScriptKey] = useState<string | null>(null);
+  const [draftScriptLabel, setDraftScriptLabel] = useState<string>('');
+  const [draftScriptText, setDraftScriptText] = useState<string>('');
+  const [scriptEditError, setScriptEditError] = useState<string | null>(null);
+  const [isSavingScript, setIsSavingScript] = useState<boolean>(false);
 
   // Synchronize scope immediately if user role / profile switches
   useEffect(() => {
@@ -203,6 +222,9 @@ export function AnalisaView({
       setSelectedStaff((prev) => (prev ? prev : 'ALL'));
     }
     setShowAllReasons(false);
+    setOpenScriptCards({});
+    setEditingScriptKey(null);
+    setScriptEditError(null);
   }, [isLockedFieldStaff, lockedStaffName]);
 
   const effectiveSelectedStaff = isLockedFieldStaff
@@ -222,7 +244,7 @@ export function AnalisaView({
         managerAssignedTargets,
         selectedStaff: effectiveSelectedStaff,
         lockedStaffNik: isLockedFieldStaff ? profile.nik : null,
-        branchDisplayName: profile.idTitle || 'Cabang mY Branch.',
+        branchDisplayName: profile.idTitle || 'Cabang mY Branch',
       }),
     [
       sheets,
@@ -271,6 +293,119 @@ export function AnalisaView({
     }
   };
 
+  const toggleScriptCard = (cardId: string) => {
+    setOpenScriptCards((prev) => ({
+      ...prev,
+      [cardId]: !prev[cardId],
+    }));
+  };
+
+  const handleCopyScript = async (scriptKey: string, text: string) => {
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setCopiedScriptKey(scriptKey);
+      onShowToast?.(
+        'Obrolan Tersalin',
+        'Contoh obrolan siap dikirim ke WhatsApp.',
+        'success'
+      );
+      window.setTimeout(() => {
+        setCopiedScriptKey((current) =>
+          current === scriptKey ? null : current
+        );
+      }, 2200);
+    } else {
+      onShowToast?.(
+        'Gagal Menyalin',
+        'Perangkat tidak mengizinkan akses clipboard otomatis.',
+        'warning'
+      );
+    }
+  };
+
+  const handleStartEditScript = (
+    scriptKey: string,
+    currentLabel: string,
+    currentText: string
+  ) => {
+    setEditingScriptKey(scriptKey);
+    setDraftScriptLabel(currentLabel);
+    setDraftScriptText(currentText);
+    setScriptEditError(null);
+  };
+
+  const handleCancelEditScript = () => {
+    setEditingScriptKey(null);
+    setDraftScriptLabel('');
+    setDraftScriptText('');
+    setScriptEditError(null);
+  };
+
+  const handleSaveEditedScript = async (scriptId: string) => {
+    const cleanLabel = draftScriptLabel.trim();
+    const cleanText = draftScriptText.trim();
+    if (!cleanLabel) {
+      setScriptEditError('Judul gaya obrolan tidak boleh kosong.');
+      return;
+    }
+    if (!cleanText) {
+      setScriptEditError('Isi kalimat obrolan tidak boleh kosong.');
+      return;
+    }
+    setScriptEditError(null);
+    setIsSavingScript(true);
+    try {
+      const nextMap: CustomObrolanScriptsMap = {
+        ...customObrolanScripts,
+        [scriptId]: {
+          label: cleanLabel.slice(0, 120),
+          text: cleanText.slice(0, 1500),
+          updatedBy: (profile.name || '').trim().slice(0, 120),
+          updatedAt: new Date().toISOString(),
+        },
+      };
+      if (onSaveCustomObrolanScripts) {
+        await onSaveCustomObrolanScripts(nextMap);
+      }
+      setEditingScriptKey(null);
+      setDraftScriptLabel('');
+      setDraftScriptText('');
+    } finally {
+      setIsSavingScript(false);
+    }
+  };
+
+  const handleResetScriptToDefault = async (
+    scriptId: string,
+    defaultLabel: string,
+    defaultText: string
+  ) => {
+    setScriptEditError(null);
+    if (!customObrolanScripts[scriptId]) {
+      setDraftScriptLabel(defaultLabel);
+      setDraftScriptText(defaultText);
+      onShowToast?.(
+        'Teks Bawaan',
+        'Teks obrolan dikembalikan ke versi bawaan.',
+        'info'
+      );
+      return;
+    }
+    setIsSavingScript(true);
+    try {
+      const nextMap: CustomObrolanScriptsMap = { ...customObrolanScripts };
+      delete nextMap[scriptId];
+      if (onSaveCustomObrolanScripts) {
+        await onSaveCustomObrolanScripts(nextMap);
+      }
+      setEditingScriptKey(null);
+      setDraftScriptLabel('');
+      setDraftScriptText('');
+    } finally {
+      setIsSavingScript(false);
+    }
+  };
+
   const healthMeta = HEALTH_STYLE[report.health.status];
   const HealthStatusIcon =
     report.health.status === 'SEHAT'
@@ -301,7 +436,7 @@ export function AnalisaView({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 font-display">
-            Analisa Kesehatan Portofolio & Evaluasi Target
+            Analisa Cabang & Pantauan Target
           </h1>
         </div>
 
@@ -337,12 +472,12 @@ export function AnalisaView({
         </div>
       </div>
 
-      {/* Ringkasan Portofolio */}
+      {/* Cek Kondisi Cabang */}
       <div className="space-y-4">
         <div className="rounded-2xl bg-[#0f5c63] text-white p-5 sm:p-6 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h2 className="text-lg sm:text-xl font-extrabold tracking-tight font-display">
-              Ringkasan Portofolio
+              Cek Kondisi Cabang
             </h2>
 
             <div
@@ -435,10 +570,10 @@ export function AnalisaView({
               </div>
               <div className="text-[11px] text-slate-500 mt-1">
                 {report.health.osPerubahan < 0
-                  ? 'Tren membaik (PAR turun)'
+                  ? 'Bagus! PAR lagi turun'
                   : report.health.osPerubahan > 0
-                  ? 'Tren naik (butuh penagihan)'
-                  : 'Posisi stagnan'}
+                  ? 'PAR naik, yuk gas tagih!'
+                  : 'Belum ada perubahan'}
               </div>
               <div className="text-[10px] sm:text-[11px] text-slate-400 tabular-nums mt-0.5">
                 PAR Selesai: {formatNumberID(report.health.parSelesai)} kasus
@@ -486,10 +621,10 @@ export function AnalisaView({
               </div>
               <div className="text-[11px] text-slate-500 mt-1">
                 {report.health.netAnggota > 0
-                  ? 'Pertumbuhan anggota positif'
+                  ? 'Anggota lagi nambah'
                   : report.health.netAnggota < 0
-                  ? 'Anggota mengalami penurunan'
-                  : 'Pertumbuhan stagnan'}
+                  ? 'Anggota lagi berkurang'
+                  : 'Belum ada penambahan'}
               </div>
             </div>
           </div>
@@ -517,7 +652,7 @@ export function AnalisaView({
         </div>
       </div>
 
-      {/* Evaluasi Rencana vs Realisasi */}
+      {/* Target vs Hasil Nyata */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -525,7 +660,7 @@ export function AnalisaView({
               <Target className="w-5 h-5" />
             </div>
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900 font-display">
-              Evaluasi Rencana vs Realisasi
+              Target vs Hasil Nyata
             </h2>
           </div>
 
@@ -541,16 +676,16 @@ export function AnalisaView({
             >
               <UserCheck className="w-4 h-4 shrink-0" />
               <span>
-                Kepatuhan Input Lain-Lain:{' '}
+                Staf Sudah Isi Target:{' '}
                 {formatNumberID(report.planComparison.submittedCount)}/
-                {formatNumberID(report.planComparison.totalExpectedStaff)} Staf
+                {formatNumberID(report.planComparison.totalExpectedStaff)} Orang
               </span>
             </div>
           ) : report.planComparison.singleStaffPlan ? (
             <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold self-start sm:self-auto">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>
-                Rencana {report.planComparison.singleStaffPlan.status === 'SENT' ? 'Terkirim' : 'Draft'}
+                Target {report.planComparison.singleStaffPlan.status === 'SENT' ? 'Terkirim' : 'Draft'}
                 {report.planComparison.singleStaffPlan.sentAtLabel
                   ? ` · ${report.planComparison.singleStaffPlan.sentAtLabel}`
                   : ''}
@@ -559,7 +694,7 @@ export function AnalisaView({
           ) : (
             <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold self-start sm:self-auto">
               <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>Belum Mengisi Rencana di Lain-Lain</span>
+              <span>Target Bulan Ini Belum Diisi</span>
             </div>
           )}
         </div>
@@ -587,14 +722,14 @@ export function AnalisaView({
 
             <div className="flex items-end justify-between gap-2">
               <div>
-                <div className="text-[11px] text-slate-500">Realisasi</div>
+                <div className="text-[11px] text-slate-500">Hasil Nyata</div>
                 <div className="text-xl font-extrabold text-slate-900 tabular-nums">
                   {formatSignedCount(report.planComparison.actualNetAnggota)}
                 </div>
               </div>
               <div className="text-right">
                 <div className="text-[11px] text-slate-500">
-                  Rencana (AM {formatNumberID(report.planComparison.plannedAm)} - AK{' '}
+                  Target (AM {formatNumberID(report.planComparison.plannedAm)} - AK{' '}
                   {formatNumberID(report.planComparison.plannedAk)})
                 </div>
                 <div className="text-base font-bold text-slate-700 tabular-nums">
@@ -619,7 +754,7 @@ export function AnalisaView({
                 />
               </div>
               <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
-                <span>Capaian vs Rencana</span>
+                <span>Capaian dari Target</span>
                 <span className="font-bold text-slate-700">
                   {report.planComparison.hasAnyPlan
                     ? `${report.planComparison.netProgressPct}%`
@@ -651,7 +786,7 @@ export function AnalisaView({
             <div className="space-y-1.5">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[11px] text-slate-500">
-                  Aktual OS Perubahan
+                  Hasil OS Perubahan
                 </span>
                 <span
                   className={`text-sm sm:text-base font-extrabold tabular-nums ${
@@ -667,7 +802,7 @@ export function AnalisaView({
               </div>
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[11px] text-slate-500">
-                  Estimasi Net PAR (Target)
+                  Target Perubahan PAR
                 </span>
                 <span className="text-xs sm:text-sm font-bold text-slate-700 tabular-nums">
                   {formatSignedRupiah(report.planComparison.plannedNetParOs)} (
@@ -706,7 +841,7 @@ export function AnalisaView({
             <div className="flex items-end justify-between gap-2">
               <div>
                 <div className="text-[11px] text-slate-500">
-                  Terselesaikan
+                  Sudah Beres
                 </div>
                 <div className="text-xl font-extrabold text-slate-900 tabular-nums">
                   {formatNumberID(report.planComparison.actualMonCompleted)}
@@ -718,7 +853,7 @@ export function AnalisaView({
               </div>
               <div className="text-right">
                 <div className="text-[11px] text-slate-500">
-                  Rencana Staf
+                  Target Staf
                 </div>
                 <div className="text-base font-bold text-slate-700 tabular-nums">
                   {formatNumberID(report.planComparison.plannedMonitoring)}
@@ -789,7 +924,7 @@ export function AnalisaView({
             <div className="rounded-xl bg-amber-50/70 border border-amber-200 px-4 py-3 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <span className="font-extrabold">
-                  Staf belum mengisi rencana di menu Lain-Lain (
+                  Staf belum isi target bulan ini (
                   {formatNumberID(
                     report.planComparison.unsubmittedStaffNames.length
                   )}
@@ -805,7 +940,7 @@ export function AnalisaView({
                   onClick={() => onNavigate('lainlain')}
                   className="text-xs font-bold text-[#0f5c63] hover:underline whitespace-nowrap self-start sm:self-auto cursor-pointer"
                 >
-                  Buka Menu Lain-Lain →
+                  Buka Input Target →
                 </button>
               )}
             </div>
@@ -814,7 +949,7 @@ export function AnalisaView({
               <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-4 py-2.5 text-xs font-semibold text-emerald-800 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>
-                  Seluruh staf aktif cabang telah menginput rencana target pada menu Lain-Lain.
+                  Mantap! Semua staf aktif cabang sudah mengisi target bulan ini.
                 </span>
               </div>
             )
@@ -823,23 +958,23 @@ export function AnalisaView({
           <div className="rounded-xl bg-teal-50/70 border border-teal-200 border-l-4 border-l-[#0f5c63] p-4 space-y-1.5">
             <div className="flex items-center gap-2 text-xs font-extrabold text-[#0f5c63]">
               <Quote className="w-4 h-4 shrink-0" />
-              <span>Catatan Rencana Mencapai Target ({report.scopeLabel})</span>
+              <span>Catatan Target Staf ({report.scopeLabel})</span>
             </div>
             <p className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line">
               {report.planComparison.singleStaffPlan.rencanaTarget ||
-                'Belum ada catatan strategi tertulis yang dicantumkan pada inputan menu Lain-Lain.'}
+                'Belum ada catatan strategi tertulis dari staf.'}
             </p>
           </div>
         ) : (
           <div className="rounded-xl bg-amber-50/70 border border-amber-200 border-l-4 border-l-amber-500 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-0.5">
               <div className="text-xs font-extrabold text-amber-900">
-                Belum Ada Rencana Target di Menu Lain-Lain
+                Target Bulan Ini Belum Diisi
               </div>
               <p className="text-xs text-amber-800/90 leading-relaxed">
                 {isLockedFieldStaff
-                  ? 'Isi estimasi AM, AK, PAR, Monitoring, dan catatan strategi Anda di menu Lain-Lain agar analisa gap realisasi tampil lengkap.'
-                  : `Staf ${report.scopeLabel} belum mengirimkan inputan rencana di menu Lain-Lain.`}
+                  ? 'Yuk isi dulu target AM, AK, PAR, dan Monitoring kamu biar perbandingan Target vs Hasil Nyata langsung kelihatan lengkap!'
+                  : `Staf ${report.scopeLabel} belum mengisi target bulan ini.`}
               </p>
             </div>
             {!effectiveReadOnly && onNavigate && (
@@ -848,14 +983,14 @@ export function AnalisaView({
                 onClick={() => onNavigate('lainlain')}
                 className="px-3.5 py-2 rounded-xl bg-[#0f5c63] hover:bg-[#0c4a50] text-white text-xs font-bold whitespace-nowrap self-start sm:self-auto cursor-pointer transition-colors"
               >
-                Isi Rencana di Lain-Lain
+                Isi Target Sekarang
               </button>
             )}
           </div>
         )}
       </div>
 
-      {/* Pola Risiko PAR & Fokus Penagihan */}
+      {/* Peta PAR & Fokus Tagihan */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-3">
@@ -863,13 +998,13 @@ export function AnalisaView({
               <ShieldAlert className="w-5 h-5" />
             </div>
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900 font-display">
-              Pola Risiko PAR & Fokus Penagihan
+              Peta PAR & Fokus Tagihan
             </h2>
           </div>
 
           {report.ctapRisk.hasData && report.ctapRisk.dominantCondition && (
             <div className="px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 self-start sm:self-auto">
-              Kondisi Dominan:{' '}
+              Kondisi Terbanyak:{' '}
               <span className="text-rose-700">
                 {report.ctapRisk.dominantCondition.label}
               </span>{' '}
@@ -881,19 +1016,19 @@ export function AnalisaView({
 
         {!report.ctapRisk.hasData ? (
           <div className="rounded-xl bg-slate-50 border border-slate-200 p-5 text-center text-xs sm:text-sm text-slate-500">
-            Data pola risiko PAR belum tersedia untuk cakupan{' '}
+            Data peta PAR belum tersedia untuk cakupan{' '}
             <strong>{report.scopeLabel}</strong>.
           </div>
         ) : (
           <div className="space-y-4">
-            {/* Quick Win vs Risiko Berat */}
+            {/* Gas Tagih vs PAR Berat */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {/* Target Quick Win */}
+              {/* GAS TAGIH (PALING CEPAT BAYAR) */}
               <div className="rounded-xl border border-slate-200 border-l-4 border-l-emerald-600 bg-emerald-50/35 p-4 space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-xs font-extrabold text-emerald-800 uppercase tracking-wide">
-                      Target Quick Win (Peluang Bayar Tinggi)
+                      GAS TAGIH (PALING CEPAT BAYAR)
                     </div>
                     <div className="text-[11px] text-slate-600 mt-0.5">
                       Gabungan Belum Bayar + Tidak Full + Belum Ketutup
@@ -948,12 +1083,12 @@ export function AnalisaView({
                 </div>
               </div>
 
-              {/* Risiko Berat */}
+              {/* PAR BERAT (BUTUH KUNJUNGAN KHUSUS) */}
               <div className="rounded-xl border border-slate-200 border-l-4 border-l-rose-600 bg-rose-50/35 p-4 space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-xs font-extrabold text-rose-800 uppercase tracking-wide">
-                      Risiko Berat (Kunjungan Khusus)
+                      PAR BERAT (BUTUH KUNJUNGAN KHUSUS)
                     </div>
                     <div className="text-[11px] text-slate-600 mt-0.5">
                       Gabungan Tidak Bergerak + Kabur / Pindah
@@ -1146,15 +1281,15 @@ export function AnalisaView({
         )}
       </div>
 
-      {/* Ringkasan Traffic PAR Mingguan & Analisa Penyebab PAR */}
+      {/* Naik-Turun PAR Mingguan & Kenapa PAR Naik? */}
       <div className="space-y-4">
         <WeeklyParTrafficChart
           traffic={report.weeklyParTraffic}
-          title="Ringkasan Traffic PAR Mingguan"
+          title="Naik-Turun PAR Mingguan"
           compact
         />
 
-        {/* Analisa Penyebab & Alasan PAR Dominan */}
+        {/* Kenapa PAR Naik? (Alasan Terbanyak) */}
         <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex items-center gap-3">
@@ -1162,7 +1297,7 @@ export function AnalisaView({
                 <FileSearch2 className="w-5 h-5" />
               </div>
               <h2 className="text-base sm:text-xl font-extrabold text-slate-900 font-display">
-                Analisa Penyebab & Alasan PAR Dominan
+                Kenapa PAR Naik? (Alasan Terbanyak)
               </h2>
             </div>
 
@@ -1170,7 +1305,7 @@ export function AnalisaView({
               <div className="px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900 self-start sm:self-auto tabular-nums">
                 {formatNumberID(report.parRootCause.totalCategorizedCases)} Kasus
                 Tercatat · {formatNumberID(report.parRootCause.items.length)}{' '}
-                Penyebab
+                Alasan
               </div>
             )}
           </div>
@@ -1264,7 +1399,7 @@ export function AnalisaView({
                         <ChevronDown className="w-4 h-4" />
                         <span>
                           Lihat {formatNumberID(report.parRootCause.items.length - 5)}{' '}
-                          Penyebab Lainnya
+                          Alasan Lainnya
                         </span>
                       </>
                     )}
@@ -1276,12 +1411,12 @@ export function AnalisaView({
         </div>
       </div>
 
-      {/* Pemetaan & Radar Evaluasi Staf (Hanya Mode Cabang / Bukan Staf Lapang) */}
+      {/* Rapor & Pantauan Tim (Hanya Mode Cabang / Bukan Staf Lapang) */}
       {!isLockedFieldStaff && (
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900 font-display">
-              Pemetaan & Radar Evaluasi Staf
+              Rapor & Pantauan Tim
             </h2>
             {effectiveSelectedStaff !== 'ALL' && (
               <button
@@ -1289,7 +1424,7 @@ export function AnalisaView({
                 onClick={() => setSelectedStaff('ALL')}
                 className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer transition-colors"
               >
-                Kembali ke Akumulasi Cabang
+                Kembali ke Semua Cabang
               </button>
             )}
           </div>
@@ -1303,7 +1438,7 @@ export function AnalisaView({
                     Apresiasi Kinerja Terbaik
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Staf dengan poin tertinggi & penurunan OS Perubahan terbaik
+                    Staf dengan poin tertinggi & penurunan PAR terbaik
                   </p>
                 </div>
                 <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
@@ -1406,15 +1541,15 @@ export function AnalisaView({
               )}
             </div>
 
-            {/* Prioritas Pendampingan / Supervisi */}
+            {/* Butuh Pendampingan Khusus */}
             <div className="bg-white rounded-2xl border border-slate-200 border-l-4 border-l-rose-600 p-4 sm:p-5 shadow-xs space-y-3.5">
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
-                    Prioritas Pendampingan / Supervisi
+                    Butuh Pendampingan Khusus
                   </h3>
                   <p className="text-xs text-slate-500">
-                    2 staf prioritas berdasarkan PAR %, Net Anggota minus, atau sisa Monitoring
+                    2 staf prioritas yang perlu dibantu (PAR tinggi, Net Anggota minus, atau sisa Monitoring)
                   </p>
                 </div>
                 <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
@@ -1424,7 +1559,7 @@ export function AnalisaView({
 
               {report.staffRadar.prioritySupervision.length === 0 ? (
                 <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-4 text-xs text-emerald-800 font-semibold">
-                  Tidak ada staf dengan sinyal risiko tinggi saat ini. Seluruh indikator berada pada rentang terkendali.
+                  Mantap! Semua staf lagi aman dan terkendali, belum ada yang butuh pendampingan khusus.
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -1458,7 +1593,7 @@ export function AnalisaView({
                         onClick={() => setSelectedStaff(staf.nama)}
                         className="px-3 py-1.5 rounded-lg bg-white hover:bg-rose-600 hover:text-white border border-rose-300 text-rose-700 text-xs font-bold whitespace-nowrap self-start sm:self-auto cursor-pointer transition-colors"
                       >
-                        Analisa Detail
+                        Lihat Detail
                       </button>
                     </div>
                   ))}
@@ -1469,7 +1604,7 @@ export function AnalisaView({
         </div>
       )}
 
-      {/* Rekomendasi Aksi Konkret & Salin Briefing WA */}
+      {/* Langkah Nyata di Lapangan & Salin Briefing WA */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -1477,7 +1612,7 @@ export function AnalisaView({
               <ClipboardCheck className="w-5 h-5" />
             </div>
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900 font-display">
-              Rekomendasi Aksi Konkret (Action Plan)
+              Langkah Nyata di Lapangan
             </h2>
           </div>
 
@@ -1500,42 +1635,342 @@ export function AnalisaView({
           </button>
         </div>
 
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           {report.actionPlan.map((item, idx) => {
-            const borderCls =
-              item.priority === 'TINGGI'
-                ? 'border-l-rose-600'
-                : item.priority === 'SEDANG'
-                ? 'border-l-amber-500'
-                : 'border-l-emerald-600';
-            const badgeCls =
-              item.priority === 'TINGGI'
-                ? 'bg-rose-50 text-rose-700 border-rose-200'
-                : item.priority === 'SEDANG'
-                ? 'bg-amber-50 text-amber-800 border-amber-200'
-                : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+            const strategyStyleMap: Record<
+              typeof item.strategyKey,
+              {
+                borderCls: string;
+                numBgCls: string;
+                badgeCls: string;
+                cardBgCls: string;
+                quoteBorderCls: string;
+                toggleBtnCls: string;
+              }
+            > = {
+              RECOVERY_CENTER: {
+                borderCls: 'border-l-indigo-600',
+                numBgCls: 'bg-indigo-600 text-white',
+                badgeCls:
+                  'bg-indigo-600 text-white border-indigo-700 shadow-2xs',
+                cardBgCls: 'bg-indigo-50/35',
+                quoteBorderCls: 'border-l-indigo-500',
+                toggleBtnCls:
+                  'border-indigo-200 bg-white/90 text-indigo-800 hover:bg-indigo-50',
+              },
+              TANGGUNG_RENTENG: {
+                borderCls: 'border-l-teal-600',
+                numBgCls: 'bg-[#0f5c63] text-white',
+                badgeCls: 'bg-[#0f5c63] text-white border-[#0b474d] shadow-2xs',
+                cardBgCls: 'bg-teal-50/35',
+                quoteBorderCls: 'border-l-[#0f5c63]',
+                toggleBtnCls:
+                  'border-teal-200 bg-white/90 text-[#0f5c63] hover:bg-teal-50',
+              },
+              TPK: {
+                borderCls: 'border-l-rose-600',
+                numBgCls: 'bg-rose-600 text-white',
+                badgeCls: 'bg-rose-600 text-white border-rose-700 shadow-2xs',
+                cardBgCls: 'bg-rose-50/35',
+                quoteBorderCls: 'border-l-rose-500',
+                toggleBtnCls:
+                  'border-rose-200 bg-white/90 text-rose-800 hover:bg-rose-50',
+              },
+              KUNJUNGAN_NEGOSIASI: {
+                borderCls: 'border-l-amber-600',
+                numBgCls: 'bg-amber-600 text-white',
+                badgeCls: 'bg-amber-600 text-white border-amber-700 shadow-2xs',
+                cardBgCls: 'bg-amber-50/35',
+                quoteBorderCls: 'border-l-amber-500',
+                toggleBtnCls:
+                  'border-amber-200 bg-white/90 text-amber-800 hover:bg-amber-50',
+              },
+              MONITORING_ADM: {
+                borderCls: 'border-l-sky-600',
+                numBgCls: 'bg-sky-600 text-white',
+                badgeCls: 'bg-sky-600 text-white border-sky-700 shadow-2xs',
+                cardBgCls: 'bg-sky-50/35',
+                quoteBorderCls: 'border-l-sky-500',
+                toggleBtnCls:
+                  'border-sky-200 bg-white/90 text-sky-800 hover:bg-sky-50',
+              },
+              SUPERVISI_CABANG: {
+                borderCls: 'border-l-purple-600',
+                numBgCls: 'bg-purple-600 text-white',
+                badgeCls:
+                  'bg-purple-600 text-white border-purple-700 shadow-2xs',
+                cardBgCls: 'bg-purple-50/35',
+                quoteBorderCls: 'border-l-purple-500',
+                toggleBtnCls:
+                  'border-purple-200 bg-white/90 text-purple-800 hover:bg-purple-50',
+              },
+            };
+            const sStyle =
+              strategyStyleMap[item.strategyKey] ||
+              strategyStyleMap.TANGGUNG_RENTENG;
+            const isScriptsOpen = Boolean(openScriptCards[item.id]);
+            const scripts = getActionPlanScripts(
+              item.strategyKey,
+              report.staffRadar.topPointStaff?.nama
+            );
+
             return (
               <div
                 key={item.id}
-                className={`rounded-xl border border-slate-200 border-l-4 ${borderCls} bg-slate-50/45 p-3.5 sm:p-4 flex items-start gap-3`}
+                className={`rounded-xl border border-slate-200 border-l-4 ${sStyle.borderCls} ${sStyle.cardBgCls} p-3.5 sm:p-4 flex items-start gap-3 sm:gap-3.5 shadow-2xs`}
               >
-                <div className="w-6 h-6 rounded-lg bg-[#0f5c63] text-white text-xs font-extrabold flex items-center justify-center shrink-0 mt-0.5">
+                <div
+                  className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl ${sStyle.numBgCls} text-xs sm:text-sm font-extrabold flex items-center justify-center shrink-0 mt-0.5 shadow-2xs`}
+                >
                   {idx + 1}
                 </div>
-                <div className="min-w-0 flex-1 space-y-1">
+                <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs sm:text-sm font-extrabold text-slate-900">
-                      {item.title}
-                    </span>
                     <span
-                      className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold uppercase tracking-wide ${badgeCls}`}
+                      className={`inline-flex items-center px-2.5 py-0.5 rounded-md border text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider ${sStyle.badgeCls}`}
                     >
                       {item.category}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-600 leading-relaxed">
+                  <h3 className="text-[13px] sm:text-[15px] font-extrabold text-slate-900 leading-snug">
+                    {item.title}
+                  </h3>
+                  <p className="text-xs sm:text-[13px] text-slate-700 leading-relaxed">
                     {item.detail}
                   </p>
+
+                  <div className="pt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleScriptCard(item.id)}
+                      aria-expanded={isScriptsOpen}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shadow-2xs ${sStyle.toggleBtnCls}`}
+                    >
+                      <span aria-hidden="true">💬</span>
+                      <span>
+                        {isScriptsOpen
+                          ? 'Tutup Contoh Obrolan'
+                          : 'Lihat Contoh Obrolan'}
+                      </span>
+                      {isScriptsOpen ? (
+                        <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                    </button>
+
+                    {isScriptsOpen && (
+                      <div className="mt-2.5 space-y-2.5">
+                        {scripts.map((script) => {
+                          const scriptKey = `${item.id}:${script.id}`;
+                          const override = customObrolanScripts[script.id];
+                          const displayLabel =
+                            override?.label?.trim() || script.label;
+                          const displayText =
+                            override?.text?.trim() || script.text;
+                          const isCustomized = Boolean(
+                            override &&
+                              (displayLabel !== script.label ||
+                                displayText !== script.text)
+                          );
+                          const isCopied = copiedScriptKey === scriptKey;
+                          const isEditing = editingScriptKey === scriptKey;
+                          const isSantai =
+                            script.tone === 'Santai / Persuasif';
+
+                          return (
+                            <div
+                              key={scriptKey}
+                              className={`rounded-lg border border-slate-200/90 border-l-[3px] ${sStyle.quoteBorderCls} bg-white/95 p-3 shadow-2xs space-y-2`}
+                            >
+                              {isEditing ? (
+                                <div className="space-y-2.5">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-[11px] font-extrabold uppercase tracking-wide text-[#0f5c63]">
+                                      Edit Contoh Obrolan
+                                    </span>
+                                    <span
+                                      className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                        isSantai
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                                      }`}
+                                    >
+                                      {script.tone}
+                                    </span>
+                                  </div>
+
+                                  <div className="space-y-1">
+                                    <label className="block text-[11px] font-bold text-slate-600">
+                                      Judul Gaya Obrolan
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={draftScriptLabel}
+                                      maxLength={120}
+                                      disabled={isSavingScript}
+                                      onChange={(e) => {
+                                        setDraftScriptLabel(e.target.value);
+                                        if (scriptEditError) {
+                                          setScriptEditError(null);
+                                        }
+                                      }}
+                                      placeholder="Judul contoh obrolan..."
+                                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs sm:text-[13px] font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0f5c63]/30 focus:border-[#0f5c63]"
+                                    />
+                                  </div>
+
+                                  <div className="space-y-1">
+                                    <label className="block text-[11px] font-bold text-slate-600">
+                                      Isi Kalimat Obrolan
+                                    </label>
+                                    <textarea
+                                      rows={4}
+                                      value={draftScriptText}
+                                      maxLength={1500}
+                                      disabled={isSavingScript}
+                                      onChange={(e) => {
+                                        setDraftScriptText(e.target.value);
+                                        if (scriptEditError) {
+                                          setScriptEditError(null);
+                                        }
+                                      }}
+                                      placeholder="Tulis kalimat obrolan lapangan di sini..."
+                                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs sm:text-[13px] text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0f5c63]/30 focus:border-[#0f5c63] resize-y"
+                                    />
+                                  </div>
+
+                                  {scriptEditError && (
+                                    <p className="text-[11px] font-bold text-rose-600">
+                                      {scriptEditError}
+                                    </p>
+                                  )}
+
+                                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                    <button
+                                      type="button"
+                                      disabled={isSavingScript}
+                                      onClick={() =>
+                                        void handleSaveEditedScript(script.id)
+                                      }
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0f5c63] hover:bg-[#0c4a50] disabled:opacity-60 text-white text-[11px] sm:text-xs font-bold transition-colors cursor-pointer shadow-2xs"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>
+                                        {isSavingScript
+                                          ? 'Menyimpan...'
+                                          : 'Simpan'}
+                                      </span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={isSavingScript}
+                                      onClick={handleCancelEditScript}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                      <span>Batal</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      disabled={isSavingScript}
+                                      onClick={() =>
+                                        void handleResetScriptToDefault(
+                                          script.id,
+                                          script.label,
+                                          script.text
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 disabled:opacity-60 text-amber-800 text-[11px] sm:text-xs font-bold transition-colors cursor-pointer ml-auto"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>Reset Bawaan</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                      <span className="text-[11px] sm:text-xs font-extrabold text-slate-800">
+                                        {displayLabel}
+                                      </span>
+                                      <span
+                                        className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                          isSantai
+                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                                        }`}
+                                      >
+                                        {script.tone}
+                                      </span>
+                                      {isCustomized && (
+                                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border bg-teal-50 text-[#0f5c63] border-teal-200">
+                                          Diedit
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleCopyScript(
+                                            scriptKey,
+                                            displayText
+                                          )
+                                        }
+                                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-bold transition-colors cursor-pointer shrink-0 ${
+                                          isCopied
+                                            ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                                            : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                                        }`}
+                                      >
+                                        {isCopied ? (
+                                          <>
+                                            <Check className="w-3 h-3" />
+                                            <span>Tersalin</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Copy className="w-3 h-3" />
+                                            <span>Salin</span>
+                                          </>
+                                        )}
+                                      </button>
+
+                                      {!effectiveReadOnly && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleStartEditScript(
+                                              scriptKey,
+                                              displayLabel,
+                                              displayText
+                                            )
+                                          }
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-700 transition-colors cursor-pointer shrink-0"
+                                        >
+                                          <span aria-hidden="true">✏️</span>
+                                          <span>Edit</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <blockquote className="text-xs sm:text-[13px] text-slate-700 leading-relaxed italic whitespace-pre-line">
+                                    “{displayText}”
+                                  </blockquote>
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             );

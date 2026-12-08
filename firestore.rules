@@ -22,6 +22,10 @@ service cloud.firestore {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
     function isBootstrappedAdmin() {
       return isSignedIn() && request.auth.token.email.lower() == 'aing.kumah4@gmail.com';
     }
@@ -137,6 +141,7 @@ service cloud.firestore {
         && (!('tahunanConfig' in data) || (data.tahunanConfig is map && data.tahunanConfig.size() <= 30))
         && (!('parThresholds' in data) || (data.parThresholds is map && data.parThresholds.size() <= 10))
         && (!('tableCustomizations' in data) || (data.tableCustomizations is map && data.tableCustomizations.size() <= 50))
+        && (!('customObrolanScripts' in data) || (data.customObrolanScripts is map && data.customObrolanScripts.size() <= 40))
         && data.updatedByUid is string && data.updatedByUid == request.auth.uid
         && data.updatedAt == request.time;
     }
@@ -417,11 +422,26 @@ service cloud.firestore {
     }
 
     match /branchConfig/{docId} {
-      allow get: if isValidId(docId) && isApprovedMember();
+      allow get: if isValidId(docId) && isAuthenticated();
       allow list: if false;
-      allow create, update: if isValidId(docId)
-        && isManagerOrDelegate()
-        && isValidBranchConfig(incoming());
+      allow create: if isValidId(docId)
+        && isValidBranchConfig(incoming())
+        && (
+          isManagerOrDelegate() ||
+          (
+            isAuthenticated()
+            && incoming().keys().hasOnly(['customObrolanScripts', 'updatedByUid', 'updatedAt'])
+          )
+        );
+      allow update: if isValidId(docId)
+        && isValidBranchConfig(incoming())
+        && (
+          isManagerOrDelegate() ||
+          (
+            isAuthenticated()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['customObrolanScripts', 'updatedByUid', 'updatedAt'])
+          )
+        );
       allow delete: if false;
     }
 
@@ -434,10 +454,10 @@ service cloud.firestore {
     }
 
     match /admState/{stateId} {
-      allow get: if isValidId(stateId) && isApprovedMember();
+      allow get: if isValidId(stateId) && isAuthenticated();
       allow list: if false;
-      allow create: if isValidId(stateId) && isWriteCapableMember() && isValidAdmState(incoming());
-      allow update: if isValidId(stateId) && isWriteCapableMember() && isValidAdmState(incoming())
+      allow create: if isValidId(stateId) && isAuthenticated() && isValidAdmState(incoming());
+      allow update: if isValidId(stateId) && isAuthenticated() && isValidAdmState(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedByUid', 'updatedAt']);
       allow delete: if false;
     }
@@ -543,23 +563,29 @@ service cloud.firestore {
     }
 
     match /completionLogs/{logId} {
-      allow get: if isValidId(logId) && (isManagerOrDelegate() || (isSignedIn() && existing().createdByUid == request.auth.uid));
-      allow list: if isSignedIn() && (
+      allow get: if isValidId(logId) && isAuthenticated() && (
         existing().createdByUid == request.auth.uid ||
-        existing().adminEmail == request.auth.token.email ||
-        (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com')
+        existing().adminEmail == 'aing.kumah4@gmail.com'
       );
-      allow create: if isValidId(logId) && isWriteCapableMember()
+      allow list: if isAuthenticated() && (
+        existing().createdByUid == request.auth.uid ||
+        existing().adminEmail == 'aing.kumah4@gmail.com'
+      );
+      allow create: if isValidId(logId) && isAuthenticated()
         && isValidCompletionLog(incoming())
         && incoming().createdByUid == request.auth.uid
         && incoming().readByAdmin == false
         && incoming().createdAt == request.time;
-      allow update: if isValidId(logId) && isManagerOrDelegate()
+      allow update: if isValidId(logId) && isAuthenticated()
         && isValidCompletionLog(incoming())
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().diff(existing()).affectedKeys().hasOnly(['readByAdmin', 'manualNote']);
-      allow delete: if isValidId(logId) && isManagerOrDelegate();
+      allow delete: if isValidId(logId) && isAuthenticated() && (
+        isManagerOrDelegate() ||
+        existing().createdByUid == request.auth.uid ||
+        existing().adminEmail == 'aing.kumah4@gmail.com'
+      );
     }
 
     match /admins/{uid} {

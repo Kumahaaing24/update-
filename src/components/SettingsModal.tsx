@@ -118,6 +118,10 @@ interface SettingsModalProps {
   staffList: StaffMember[];
   marginTables: MarginTables;
   adminNotifications: AdminNotification[];
+  onSyncNow?: () => void | Promise<void>;
+  isSyncing?: boolean;
+  lastSyncTimeLabel?: string;
+  pendingSyncCount?: number;
   cloudUserEmail: string | null;
   cloudAccessStatus: 'GUEST' | 'ADMIN' | 'APPROVED' | 'PENDING' | 'REJECTED';
   isPrimaryOwner?: boolean;
@@ -207,6 +211,10 @@ export function SettingsModal({
   staffList,
   marginTables,
   adminNotifications,
+  onSyncNow,
+  isSyncing = false,
+  lastSyncTimeLabel = '',
+  pendingSyncCount = 0,
   cloudUserEmail,
   cloudAccessStatus,
   isPrimaryOwner = false,
@@ -306,6 +314,7 @@ export function SettingsModal({
   const [staffSubTab, setStaffSubTab] = useState<'list' | 'add' | 'system'>(
     'list'
   );
+  const [notifTab, setNotifTab] = useState<'riwayat' | 'pengaturan'>('riwayat');
   const [staffSearchQuery, setStaffSearchQuery] = useState('');
   const [showCloudMembers, setShowCloudMembers] = useState(false);
   const [accountSearchQuery, setAccountSearchQuery] = useState('');
@@ -385,6 +394,12 @@ export function SettingsModal({
     branchAccessCode,
     onMarkAllNotifRead,
   ]);
+
+  useEffect(() => {
+    if (open && section === 'notif') {
+      setNotifTab('riwayat');
+    }
+  }, [open, section]);
 
   useEffect(() => {
     setIsStandaloneOrApk(detectStandaloneOrApk());
@@ -789,27 +804,6 @@ export function SettingsModal({
                 </button>
               )}
 
-              {/* 6. Logout / Ganti Akun (Khusus Manajer Cabang / Akses Full) */}
-              {hasFullAccessOrManager && (
-                <button
-                  type="button"
-                  onClick={() => onChangeSection('account')}
-                  className="w-full text-left p-3.5 rounded-xl bg-[#fdf0f0] hover:bg-[#fbe2e2] border border-rose-200/70 transition-colors flex items-center justify-between gap-3 cursor-pointer"
-                >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="w-11 h-11 rounded-lg bg-[#fbd9d9] text-[#c53030] flex items-center justify-center shrink-0">
-                      <LogOut className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0 text-left">
-                      <div className="text-base sm:text-lg font-bold text-[#c53030] leading-tight">
-                        Logout / Ganti Akun
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-5 h-5 text-[#c53030] shrink-0" />
-                </button>
-              )}
-
               {/* Pengaturan Khusus Akun Staf Lapangan */}
               {!hasFullAccessOrManager && (
                 <div className="space-y-3">
@@ -906,6 +900,41 @@ export function SettingsModal({
                 </div>
               )}
 
+              {/* Tombol Singkronisasi Ringkas — Dapat diakses oleh semua peran tanpa logout/reset */}
+              {onSyncNow && (
+                <div className="pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void onSyncNow()}
+                    disabled={isSyncing}
+                    className="w-full py-3 px-4 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-75 disabled:cursor-wait"
+                  >
+                    <RefreshCw
+                      className={`w-4 h-4 sm:w-4.5 sm:h-4.5 shrink-0 ${
+                        isSyncing ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span>
+                      {isSyncing ? 'Menyingkronkan...' : 'Singkronisasi'}
+                    </span>
+                    {pendingSyncCount > 0 && (
+                      <span
+                        className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-300/60 text-amber-200 text-[11px] font-bold leading-none"
+                        title={`${pendingSyncCount} perubahan tertunda`}
+                      >
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                        <span>{pendingSyncCount}</span>
+                      </span>
+                    )}
+                  </button>
+                  {lastSyncTimeLabel && (
+                    <p className="mt-1.5 text-center text-[11px] sm:text-xs font-medium text-slate-500">
+                      Terakhir singkron: {lastSyncTimeLabel}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* Bagikan & Instal PWA di HP Staf */}
               {showShareAndInstallBox && (
                 <div className="pt-1">
@@ -943,6 +972,27 @@ export function SettingsModal({
                     <OfflineReadinessBadge />
                   </div>
                 </div>
+              )}
+
+              {/* Logout / Ganti Akun (Khusus Manajer Cabang / Akses Full) */}
+              {hasFullAccessOrManager && (
+                <button
+                  type="button"
+                  onClick={() => onChangeSection('account')}
+                  className="w-full text-left p-3.5 rounded-xl bg-[#fdf0f0] hover:bg-[#fbe2e2] border border-rose-200/70 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-11 h-11 rounded-lg bg-[#fbd9d9] text-[#c53030] flex items-center justify-center shrink-0">
+                      <LogOut className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0 text-left">
+                      <div className="text-base sm:text-lg font-bold text-[#c53030] leading-tight">
+                        Logout / Ganti Akun
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-5 h-5 text-[#c53030] shrink-0" />
+                </button>
               )}
 
               {/* 2. Logout Akun (Khusus Staf Lapangan, di bagian bawah menu) */}
@@ -2788,348 +2838,412 @@ export function SettingsModal({
           {/* SUB-PANEL: NOTIFIKASI */}
           {hasFullAccessOrManager && section === 'notif' && (
             <div className="space-y-3.5">
-              {/* Bagian Atas — Kartu Pratinjau Notifikasi & Status Izin Perangkat Terpadu */}
-              <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-7 h-7 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
-                      <Bell className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-teal-800">
-                        Pratinjau Notifikasi
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
-                        {dailyNotifPreview.weekdayLabel}
-                      </span>
-                    </div>
-                  </div>
+              {/* 2 Tab Navigasi (Segmented Control: Penuh di HP, Ringkas di Desktop) */}
+              <div
+                role="tablist"
+                aria-label="Navigasi Pengaturan Notifikasi"
+                className="grid grid-cols-2 sm:inline-grid sm:grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 w-full sm:w-auto"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={notifTab === 'riwayat'}
+                  onClick={() => setNotifTab('riwayat')}
+                  className={`flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 sm:py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    notifTab === 'riwayat'
+                      ? 'bg-white text-teal-800 shadow-xs border border-slate-200'
+                      : 'text-slate-600 hover:text-slate-900 border border-transparent'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Riwayat Laporan</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold tabular-nums shrink-0 ${
+                      notifTab === 'riwayat'
+                        ? 'bg-teal-50 text-teal-800 border border-teal-200'
+                        : 'bg-slate-200/80 text-slate-700'
+                    }`}
+                  >
+                    {adminNotifications.length}
+                  </span>
+                </button>
 
-                  {typeof window !== 'undefined' && 'Notification' in window && (
-                    <div className="shrink-0">
-                      {browserNotifPermission === 'granted' ||
-                      Notification.permission === 'granted' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
-                          <Check className="w-3 h-3 shrink-0" />
-                          <span>Notifikasi HP Aktif</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void Notification.requestPermission().then((res) => {
-                              setBrowserNotifPermission(res);
-                              if (res === 'granted') {
-                                onUpdateNotificationSettings({
-                                  notifyDueReminder: true,
-                                });
-                                void registerBackgroundReportSync();
-                              }
-                            });
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-800 hover:bg-teal-900 text-white text-[11px] font-bold transition-colors cursor-pointer"
-                        >
-                          <BellRing className="w-3 h-3 shrink-0" />
-                          <span>Izinkan Notifikasi HP</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="pt-1 border-t border-slate-100 space-y-0.5">
-                  <div className="text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">
-                    {dailyNotifPreview.title}
-                  </div>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    {dailyNotifPreview.body}
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={notifTab === 'pengaturan'}
+                  onClick={() => setNotifTab('pengaturan')}
+                  className={`flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 sm:py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    notifTab === 'pengaturan'
+                      ? 'bg-white text-teal-800 shadow-xs border border-slate-200'
+                      : 'text-slate-600 hover:text-slate-900 border border-transparent'
+                  }`}
+                >
+                  <Settings className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Pengaturan</span>
+                </button>
               </div>
 
-              {/* Bagian Tengah — Grid 2 Kolom (Pemicu Notifikasi & Pilihan Suara + Tombol Tes) */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                {/* Kolom 1 — Pemicu Notifikasi */}
-                <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-3">
-                  <div className="space-y-0.5 pb-2 border-b border-slate-100">
-                    <div className="text-xs font-extrabold text-slate-900">
-                      Pemicu Notifikasi
+              {/* TAB 1: RIWAYAT LAPORAN PENYELESAIAN STAF */}
+              {notifTab === 'riwayat' && (
+                <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 space-y-3">
+                  <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate">
+                        Riwayat Laporan Penyelesaian Staf
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px] font-bold tabular-nums shrink-0">
+                        {adminNotifications.length}
+                      </span>
                     </div>
-                    <div className="text-[11px] text-slate-500">
-                      Atur jenis pop-up peringatan dan pengingat otomatis.
-                    </div>
+                    <button
+                      type="button"
+                      onClick={onClearNotifications}
+                      className="text-[11px] sm:text-xs font-bold text-rose-700 hover:text-rose-800 hover:underline cursor-pointer shrink-0"
+                    >
+                      Bersihkan Log
+                    </button>
                   </div>
 
-                  <div className="divide-y divide-slate-100 flex-1 flex flex-col justify-center">
-                    {/* Toggle 1: Penyelesaian Staf */}
-                    <div className="py-2.5 first:pt-0 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-900">
-                          Notifikasi Penyelesaian Staf ke Admin &amp; Manajer
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                          Pop-up mengambang, suara &amp; log saat staf mencentang
-                          Selesai di ADM/Monitoring.
-                        </div>
+                  <div className="space-y-2.5 max-h-[60vh] sm:max-h-[460px] overflow-y-auto pr-0.5">
+                    {adminNotifications.length === 0 ? (
+                      <div className="p-6 rounded-lg bg-slate-50/70 border border-slate-200 text-center text-xs text-slate-500">
+                        Belum ada notifikasi penyelesaian dari staf.
                       </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={notificationSettings.notifyStaffCompletion}
-                        aria-label="Notifikasi Penyelesaian Staf ke Admin & Manajer"
-                        onClick={() =>
-                          onUpdateNotificationSettings({
-                            notifyStaffCompletion:
-                              !notificationSettings.notifyStaffCompletion,
-                          })
-                        }
-                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                          notificationSettings.notifyStaffCompletion
-                            ? 'bg-teal-800'
-                            : 'bg-slate-200'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                            notificationSettings.notifyStaffCompletion
-                              ? 'translate-x-4.5'
-                              : 'translate-x-1'
-                          }`}
-                        />
-                      </button>
-                    </div>
+                    ) : (
+                      adminNotifications.map((n) => (
+                        <div
+                          key={n.id}
+                          className="p-3 sm:p-3.5 rounded-xl bg-white border border-slate-200 text-xs space-y-2 shadow-2xs"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="px-2 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-bold">
+                              {n.category}
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                              {n.time}
+                            </span>
+                          </div>
 
-                    {/* Toggle 2: Jatuh Tempo PAR & ADM */}
-                    <div className="py-2.5 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-900">
-                          Pengingat Jatuh Tempo PAR &amp; Berkas ADM
-                        </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                          Tampilkan pop-up &amp; suara pengingat saat ada berkas
-                          ADM atau PAR aktif.
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={notificationSettings.notifyDueReminder}
-                        aria-label="Pengingat Jatuh Tempo PAR & Berkas ADM"
-                        onClick={() =>
-                          onUpdateNotificationSettings({
-                            notifyDueReminder:
-                              !notificationSettings.notifyDueReminder,
-                          })
-                        }
-                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                          notificationSettings.notifyDueReminder
-                            ? 'bg-teal-800'
-                            : 'bg-slate-200'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                            notificationSettings.notifyDueReminder
-                              ? 'translate-x-4.5'
-                              : 'translate-x-1'
-                          }`}
-                        />
-                      </button>
-                    </div>
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                            <div className="font-extrabold text-slate-900 text-xs sm:text-[13px]">
+                              {n.anggota}{' '}
+                              <span className="font-normal text-slate-500">
+                                (Center {n.center || '-'})
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-teal-800 font-semibold">
+                              Diselesaikan oleh: {n.staffName}{' '}
+                              <span className="text-slate-500 font-normal">
+                                (Dicentang oleh {n.checkedBy})
+                              </span>
+                            </div>
+                          </div>
 
-                    {/* Toggle 3: Update Versi Aplikasi */}
-                    <div className="py-2.5 last:pb-0 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-900">
-                          Notifikasi Update Versi Aplikasi
+                          <div className="text-xs text-slate-700 bg-slate-50/80 px-2.5 py-2 rounded-lg border border-slate-200 leading-relaxed">
+                            <strong>Keterangan:</strong>{' '}
+                            {n.manualNote || n.systemNote || 'Sudah dikerjakan'}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                          Munculkan pop-up di atas bar HP &amp; suara saat
-                          update aplikasi tersedia.
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={notificationSettings.notifyAppUpdate}
-                        aria-label="Notifikasi Update Versi Aplikasi"
-                        onClick={() =>
-                          onUpdateNotificationSettings({
-                            notifyAppUpdate:
-                              !notificationSettings.notifyAppUpdate,
-                          })
-                        }
-                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                          notificationSettings.notifyAppUpdate
-                            ? 'bg-teal-800'
-                            : 'bg-slate-200'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                            notificationSettings.notifyAppUpdate
-                              ? 'translate-x-4.5'
-                              : 'translate-x-1'
-                          }`}
-                        />
-                      </button>
-                    </div>
+                      ))
+                    )}
                   </div>
                 </div>
+              )}
 
-                {/* Kolom 2 — Suara & Uji Coba Notifikasi */}
-                <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-3">
-                  <div className="space-y-0.5 pb-2 border-b border-slate-100">
-                    <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                      <Volume2 className="w-3.5 h-3.5 text-teal-800 shrink-0" />
-                      <span>Suara &amp; Uji Coba Notifikasi</span>
+              {/* TAB 2: PENGATURAN (PRATINJAU, PEMICU, SUARA & UJI COBA) */}
+              {notifTab === 'pengaturan' && (
+                <div className="space-y-3.5">
+                  {/* Bagian Atas — Kartu Pratinjau Notifikasi & Status Izin Perangkat Terpadu */}
+                  <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-7 h-7 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
+                          <Bell className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-teal-800">
+                            Pratinjau Notifikasi
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
+                            {dailyNotifPreview.weekdayLabel}
+                          </span>
+                        </div>
+                      </div>
+
+                      {typeof window !== 'undefined' &&
+                        'Notification' in window && (
+                          <div className="shrink-0">
+                            {browserNotifPermission === 'granted' ||
+                            Notification.permission === 'granted' ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold">
+                                <Check className="w-3 h-3 shrink-0" />
+                                <span>Notifikasi HP Aktif</span>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void Notification.requestPermission().then(
+                                    (res) => {
+                                      setBrowserNotifPermission(res);
+                                      if (res === 'granted') {
+                                        onUpdateNotificationSettings({
+                                          notifyDueReminder: true,
+                                        });
+                                        void registerBackgroundReportSync();
+                                      }
+                                    }
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-teal-800 hover:bg-teal-900 text-white text-[11px] font-bold transition-colors cursor-pointer"
+                              >
+                                <BellRing className="w-3 h-3 shrink-0" />
+                                <span>Izinkan Notifikasi HP</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                     </div>
-                    <div className="text-[11px] text-slate-500">
-                      Pilihan suara otomatis disinkronkan ke semua HP terinstal.
+
+                    <div className="pt-1 border-t border-slate-100 space-y-0.5">
+                      <div className="text-xs sm:text-sm font-extrabold text-slate-900 leading-snug">
+                        {dailyNotifPreview.title}
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        {dailyNotifPreview.body}
+                      </p>
                     </div>
                   </div>
 
-                  <div className="space-y-1.5">
-                    {NOTIFICATION_SOUND_OPTIONS.map((opt) => {
-                      const selected = notificationSettings.sound === opt.id;
-                      return (
-                        <div
-                          key={opt.id}
-                          className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
-                            selected
-                              ? 'bg-teal-50/40 border-teal-800'
-                              : 'bg-white border-slate-200 hover:bg-slate-50/70'
-                          }`}
-                        >
-                          <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
-                            <input
-                              type="radio"
-                              name="notif-sound-option"
-                              checked={selected}
-                              onChange={() => {
-                                onUpdateNotificationSettings({ sound: opt.id });
-                                void playNotificationSound(opt.id);
-                              }}
-                              className="w-3.5 h-3.5 accent-teal-800 cursor-pointer shrink-0"
-                            />
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-slate-900 truncate">
-                                {opt.label}
-                              </div>
-                              <div className="text-[10px] text-slate-500 truncate">
-                                {opt.description}
-                              </div>
-                            </div>
-                          </label>
+                  {/* Bagian Tengah — Grid 2 Kolom (Pemicu Notifikasi & Pilihan Suara + Tombol Tes) */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    {/* Kolom 1 — Pemicu Notifikasi */}
+                    <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-3">
+                      <div className="space-y-0.5 pb-2 border-b border-slate-100">
+                        <div className="text-xs font-extrabold text-slate-900">
+                          Pemicu Notifikasi
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Atur jenis pop-up peringatan dan pengingat otomatis.
+                        </div>
+                      </div>
 
+                      <div className="divide-y divide-slate-100 flex-1 flex flex-col justify-center">
+                        {/* Toggle 1: Penyelesaian Staf */}
+                        <div className="py-2.5 first:pt-0 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900">
+                              Notifikasi Penyelesaian Staf ke Admin &amp; Manajer
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                              Pop-up mengambang, suara &amp; log saat staf
+                              mencentang Selesai di ADM/Monitoring.
+                            </div>
+                          </div>
                           <button
                             type="button"
-                            onClick={() => {
-                              void playNotificationSound(opt.id);
-                            }}
-                            className="px-2 py-1 rounded-md bg-white border border-slate-200 hover:border-teal-800 hover:text-teal-800 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                            role="switch"
+                            aria-checked={
+                              notificationSettings.notifyStaffCompletion
+                            }
+                            aria-label="Notifikasi Penyelesaian Staf ke Admin & Manajer"
+                            onClick={() =>
+                              onUpdateNotificationSettings({
+                                notifyStaffCompletion:
+                                  !notificationSettings.notifyStaffCompletion,
+                              })
+                            }
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                              notificationSettings.notifyStaffCompletion
+                                ? 'bg-teal-800'
+                                : 'bg-slate-200'
+                            }`}
                           >
-                            <Volume2 className="w-3 h-3 text-teal-800" />
-                            <span>Dengar</span>
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                notificationSettings.notifyStaffCompletion
+                                  ? 'translate-x-4.5'
+                                  : 'translate-x-1'
+                              }`}
+                            />
                           </button>
                         </div>
-                      );
-                    })}
-                  </div>
 
-                  <div className="pt-2.5 border-t border-slate-100 grid grid-cols-3 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={onTestNotification}
-                      className="py-2 px-2 rounded-lg bg-teal-800 hover:bg-teal-900 text-white font-bold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer transition-colors text-center"
-                    >
-                      <Volume2 className="w-3 h-3 shrink-0 hidden sm:inline" />
-                      <span className="truncate">Tes Notifikasi &amp; Suara</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onTestReminderNotification}
-                      className="py-2 px-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 font-bold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer transition-colors text-center"
-                    >
-                      <BellRing className="w-3 h-3 text-teal-800 shrink-0 hidden sm:inline" />
-                      <span className="truncate">Tes Pengingat</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onTestUpdateNotification}
-                      className="py-2 px-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 font-bold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer transition-colors text-center"
-                    >
-                      <RefreshCw className="w-3 h-3 text-teal-800 shrink-0 hidden sm:inline" />
-                      <span className="truncate">Tes Update</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Bagian Bawah — Riwayat Laporan Penyelesaian Staf (Kompak & Terukur) */}
-              <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                  <div className="flex items-center gap-2">
-                    <div className="text-xs font-extrabold text-slate-900">
-                      Riwayat Laporan Penyelesaian Staf
-                    </div>
-                    <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10px] font-bold tabular-nums">
-                      {adminNotifications.length}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onClearNotifications}
-                    className="text-[11px] font-bold text-rose-700 hover:text-rose-800 hover:underline cursor-pointer"
-                  >
-                    Bersihkan Log
-                  </button>
-                </div>
-
-                <div className="space-y-2 max-h-[260px] overflow-y-auto pr-0.5">
-                  {adminNotifications.length === 0 ? (
-                    <div className="p-4 rounded-lg bg-slate-50/70 border border-slate-200 text-center text-xs text-slate-500">
-                      Belum ada notifikasi penyelesaian dari staf.
-                    </div>
-                  ) : (
-                    adminNotifications.map((n) => (
-                      <div
-                        key={n.id}
-                        className="p-2.5 sm:p-3 rounded-lg bg-white border border-slate-200 text-xs space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="px-2 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-teal-800 text-[10px] font-bold">
-                            {n.category}
-                          </span>
-                          <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-                            {n.time}
-                          </span>
+                        {/* Toggle 2: Jatuh Tempo PAR & ADM */}
+                        <div className="py-2.5 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900">
+                              Pengingat Jatuh Tempo PAR &amp; Berkas ADM
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                              Tampilkan pop-up &amp; suara pengingat saat ada
+                              berkas ADM atau PAR aktif.
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={notificationSettings.notifyDueReminder}
+                            aria-label="Pengingat Jatuh Tempo PAR & Berkas ADM"
+                            onClick={() =>
+                              onUpdateNotificationSettings({
+                                notifyDueReminder:
+                                  !notificationSettings.notifyDueReminder,
+                              })
+                            }
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                              notificationSettings.notifyDueReminder
+                                ? 'bg-teal-800'
+                                : 'bg-slate-200'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                notificationSettings.notifyDueReminder
+                                  ? 'translate-x-4.5'
+                                  : 'translate-x-1'
+                              }`}
+                            />
+                          </button>
                         </div>
 
-                        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-                          <div className="font-extrabold text-slate-900">
-                            {n.anggota}{' '}
-                            <span className="font-normal text-slate-500">
-                              (Center {n.center || '-'})
-                            </span>
+                        {/* Toggle 3: Update Versi Aplikasi */}
+                        <div className="py-2.5 last:pb-0 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900">
+                              Notifikasi Update Versi Aplikasi
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                              Munculkan pop-up di atas bar HP &amp; suara saat
+                              update aplikasi tersedia.
+                            </div>
                           </div>
-                          <div className="text-[11px] text-teal-800 font-semibold">
-                            Diselesaikan oleh: {n.staffName}{' '}
-                            <span className="text-slate-500 font-normal">
-                              (Dicentang oleh {n.checkedBy})
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="text-xs text-slate-700 bg-slate-50/80 px-2.5 py-1.5 rounded-md border border-slate-200">
-                          <strong>Keterangan:</strong>{' '}
-                          {n.manualNote || n.systemNote || 'Sudah dikerjakan'}
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={notificationSettings.notifyAppUpdate}
+                            aria-label="Notifikasi Update Versi Aplikasi"
+                            onClick={() =>
+                              onUpdateNotificationSettings({
+                                notifyAppUpdate:
+                                  !notificationSettings.notifyAppUpdate,
+                              })
+                            }
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                              notificationSettings.notifyAppUpdate
+                                ? 'bg-teal-800'
+                                : 'bg-slate-200'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                notificationSettings.notifyAppUpdate
+                                  ? 'translate-x-4.5'
+                                  : 'translate-x-1'
+                              }`}
+                            />
+                          </button>
                         </div>
                       </div>
-                    ))
-                  )}
+                    </div>
+
+                    {/* Kolom 2 — Suara & Uji Coba Notifikasi */}
+                    <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-3">
+                      <div className="space-y-0.5 pb-2 border-b border-slate-100">
+                        <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                          <Volume2 className="w-3.5 h-3.5 text-teal-800 shrink-0" />
+                          <span>Suara &amp; Uji Coba Notifikasi</span>
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Pilihan suara otomatis disinkronkan ke semua HP
+                          terinstal.
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {NOTIFICATION_SOUND_OPTIONS.map((opt) => {
+                          const selected =
+                            notificationSettings.sound === opt.id;
+                          return (
+                            <div
+                              key={opt.id}
+                              className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-2 transition-colors ${
+                                selected
+                                  ? 'bg-teal-50/40 border-teal-800'
+                                  : 'bg-white border-slate-200 hover:bg-slate-50/70'
+                              }`}
+                            >
+                              <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+                                <input
+                                  type="radio"
+                                  name="notif-sound-option"
+                                  checked={selected}
+                                  onChange={() => {
+                                    onUpdateNotificationSettings({
+                                      sound: opt.id,
+                                    });
+                                    void playNotificationSound(opt.id);
+                                  }}
+                                  className="w-3.5 h-3.5 accent-teal-800 cursor-pointer shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-slate-900 truncate">
+                                    {opt.label}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 truncate">
+                                    {opt.description}
+                                  </div>
+                                </div>
+                              </label>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void playNotificationSound(opt.id);
+                                }}
+                                className="px-2 py-1 rounded-md bg-white border border-slate-200 hover:border-teal-800 hover:text-teal-800 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+                              >
+                                <Volume2 className="w-3 h-3 text-teal-800" />
+                                <span>Dengar</span>
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="pt-2.5 border-t border-slate-100 grid grid-cols-3 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={onTestNotification}
+                          className="py-2 px-2 rounded-lg bg-teal-800 hover:bg-teal-900 text-white font-bold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer transition-colors text-center"
+                        >
+                          <Volume2 className="w-3 h-3 shrink-0 hidden sm:inline" />
+                          <span className="truncate">
+                            Tes Notifikasi &amp; Suara
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onTestReminderNotification}
+                          className="py-2 px-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 font-bold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer transition-colors text-center"
+                        >
+                          <BellRing className="w-3 h-3 text-teal-800 shrink-0 hidden sm:inline" />
+                          <span className="truncate">Tes Pengingat</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onTestUpdateNotification}
+                          className="py-2 px-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 font-bold text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer transition-colors text-center"
+                        >
+                          <RefreshCw className="w-3 h-3 text-teal-800 shrink-0 hidden sm:inline" />
+                          <span className="truncate">Tes Update</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
 

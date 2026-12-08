@@ -174,6 +174,18 @@ export interface TableCustomizationEntry {
 
 export type TableCustomizationsMap = Record<string, TableCustomizationEntry>;
 
+export interface CustomObrolanScriptOverride {
+  label: string;
+  text: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export type CustomObrolanScriptsMap = Record<
+  string,
+  CustomObrolanScriptOverride
+>;
+
 export interface TableBuiltinColumnDef {
   key: string;
   defaultLabel: string;

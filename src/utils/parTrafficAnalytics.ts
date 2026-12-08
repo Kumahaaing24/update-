@@ -538,10 +538,10 @@ export function buildWeeklyParTraffic(
 
   const summaryText =
     summaryParts.length > 0
-      ? `Traffic PAR periode ${activeMonthLabel} (${formatNumberID(
+      ? `Naik-turun PAR periode ${activeMonthLabel} (${formatNumberID(
           totalDatedCases
-        )} transaksi tercatat): ${summaryParts.join('; ')}.`
-      : `Traffic PAR periode ${activeMonthLabel} mencatat ${formatNumberID(
+        )} transaksi): ${summaryParts.join('; ')}.`
+      : `Naik-turun PAR periode ${activeMonthLabel} mencatat ${formatNumberID(
           totalDatedCases
         )} transaksi mingguan.`;
 
@@ -687,11 +687,11 @@ export function buildParRootCauseAnalysis(
     : '0';
 
   const conclusionText = dominant
-    ? `Penyebab PAR paling dominan adalah ${dominant.label} sebesar ${formatNumberID(
+    ? `Alasan PAR terbanyak saat ini: ${dominant.label} (${formatNumberID(
         dominant.cases
-      )} kasus (${pctFormatted}%) dengan nominal OS ${formatRupiah(
+      )} kasus / ${pctFormatted}% · OS ${formatRupiah(
         dominant.totalOs
-      )} — perlu evaluasi & pencegahan pada faktor tersebut.`
+      )}). Yuk fokus benahi faktor ini langsung di lapangan!`
     : '';
 
   return {
