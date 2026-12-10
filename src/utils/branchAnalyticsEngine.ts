@@ -18,9 +18,11 @@ import {
   sumDetailParRows,
 } from './detailParAnalytics';
 import {
+  buildStableAdmChecklistKey,
   DEFAULT_REKAP_SHEET_CONFIG,
   extractRekapSheetData,
   formatThresholdPctValue,
+  getAdmChecklistEntry,
   getMonitoringRowFields,
   getParRowFields,
   getRekapCellByCol,
@@ -670,11 +672,20 @@ export function computeBranchAnalysis({
   const monItems = monRaw
     .map((r, idx) => {
       const fields = getMonitoringRowFields(r, effectiveMonCols);
-      const rowKey = `MON_${idx}_${fields.namaAnggota}_${fields.center}`.replace(
+      const legacyKey = `MON_${idx}_${fields.namaAnggota}_${fields.center}`.replace(
         /[^a-zA-Z0-9_]/g,
         '_'
       );
-      const checkState = admChecklist[rowKey] || { done: false, note: '' };
+      const stableKey = buildStableAdmChecklistKey(
+        'Monitoring',
+        fields.namaAnggota,
+        fields.center
+      );
+      const checkState = getAdmChecklistEntry(
+        admChecklist,
+        stableKey,
+        legacyKey
+      ) || { done: false, note: '' };
       const completed = isMonitoringItemCompleted(
         fields.statusMonitoring,
         checkState
@@ -710,11 +721,20 @@ export function computeBranchAnalysis({
       const center = String(
         cols[3] !== undefined && cols[3] !== '' ? cols[3] : r['CENTER'] || '-'
       ).trim();
-      const rowKey = `ADM_${idx}_${namaAnggota}_${center}`.replace(
+      const legacyKey = `ADM_${idx}_${namaAnggota}_${center}`.replace(
         /[^a-zA-Z0-9_]/g,
         '_'
       );
-      const checkState = admChecklist[rowKey] || { done: false, note: '' };
+      const stableKey = buildStableAdmChecklistKey(
+        'Kekurangan Adm',
+        namaAnggota,
+        center
+      );
+      const checkState = getAdmChecklistEntry(
+        admChecklist,
+        stableKey,
+        legacyKey
+      ) || { done: false, note: '' };
       return {
         namaStaf,
         namaAnggota,
@@ -1598,7 +1618,7 @@ export function computeBranchAnalysis({
 
   if (isBranchScope) {
     waLines.push(
-      `• Staf Sudah Isi Target: ${formatNumberID(submittedStaffNames.length)}/${formatNumberID(activeExcelStaffList.length)} orang`
+      `• Kepatuhan Input Target: ${formatNumberID(submittedStaffNames.length)}/${formatNumberID(activeExcelStaffList.length)} orang`
     );
   } else if (singleStaffPlan?.rencanaTarget) {
     waLines.push(`• Catatan Target Staf: "${singleStaffPlan.rencanaTarget}"`);

@@ -7,6 +7,8 @@ import './index.css';
 declare global {
   interface Window {
     __PWA_OFFLINE_READY__?: boolean;
+    __PWA_NEED_REFRESH__?: boolean;
+    __PWA_SW_REGISTRATION__?: ServiceWorkerRegistration;
     __PWA_UPDATE_SW__?: (reloadPage?: boolean) => Promise<void>;
     __PWA_APPLY_UPDATE_REQUESTED__?: boolean;
   }
@@ -22,6 +24,11 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   });
 }
 
+const notifyUpdateAvailable = () => {
+  window.__PWA_NEED_REFRESH__ = true;
+  window.dispatchEvent(new Event('pwa-need-refresh'));
+};
+
 const updateSW = registerSW({
   immediate: true,
   onOfflineReady() {
@@ -30,19 +37,68 @@ const updateSW = registerSW({
   },
   onNeedRefresh() {
     window.__PWA_UPDATE_SW__ = updateSW;
-    window.dispatchEvent(new Event('pwa-need-refresh'));
+    notifyUpdateAvailable();
   },
   onRegisteredSW(_swUrl, registration) {
     if (!registration) return;
-    const checkSwUpdate = () => {
-      if (navigator.onLine) {
-        void registration.update().catch(() => {
-          // ignore periodic update check errors
-        });
-      }
+    window.__PWA_SW_REGISTRATION__ = registration;
+
+    const watchInstallingWorker = (worker: ServiceWorker | null) => {
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        if (
+          worker.state === 'installed' &&
+          navigator.serviceWorker.controller
+        ) {
+          window.__PWA_UPDATE_SW__ = updateSW;
+          notifyUpdateAvailable();
+        }
+      });
     };
-    window.setInterval(checkSwUpdate, 10 * 60 * 1000);
+
+    // Jika sudah ada Service Worker baru berstatus waiting saat aplikasi dibuka
+    if (registration.waiting && navigator.serviceWorker.controller) {
+      window.__PWA_UPDATE_SW__ = updateSW;
+      notifyUpdateAvailable();
+    }
+
+    // Pantau proses instalasi SW baru (updatefound -> waiting)
+    if (registration.installing) {
+      watchInstallingWorker(registration.installing);
+    }
+    registration.addEventListener('updatefound', () => {
+      watchInstallingWorker(registration.installing);
+    });
+
+    const checkSwUpdate = () => {
+      if (!navigator.onLine) return;
+      void registration
+        .update()
+        .then(() => {
+          if (registration.waiting && navigator.serviceWorker.controller) {
+            window.__PWA_UPDATE_SW__ = updateSW;
+            notifyUpdateAvailable();
+          }
+        })
+        .catch(() => {
+          // Abaikan kegagalan pengecekan update sementara
+        });
+    };
+
+    // Cek pembaruan saat aplikasi dibuka online
+    checkSwUpdate();
+
+    // Cek berkala setiap 15 menit saat online
+    window.setInterval(checkSwUpdate, 15 * 60 * 1000);
+
+    // Cek ulang saat tab kembali aktif, fokus, atau perangkat kembali online
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        checkSwUpdate();
+      }
+    });
     window.addEventListener('focus', checkSwUpdate);
+    window.addEventListener('online', checkSwUpdate);
   },
 });
 

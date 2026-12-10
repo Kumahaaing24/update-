@@ -1398,8 +1398,15 @@ export function isManagerOrAdminProfile(
   profile: UserProfile,
   cloudAccessStatus?: string
 ): boolean {
+  if (profile.isLocalPreview) return false;
   const scope = resolveUserRoleScope(profile, cloudAccessStatus);
-  return scope === 'MANAJER' || scope === 'ASMEN' || scope === 'MSA_FSA';
+  if (scope === 'TAMU') return false;
+  return (
+    scope === 'MANAJER' ||
+    scope === 'ASMEN' ||
+    scope === 'MSA_FSA' ||
+    profile.accessMode === 'FULL'
+  );
 }
 
 export function normalizeStaffName(val: unknown): string {
@@ -1584,6 +1591,58 @@ export function createGlobalStaffSessionFilter(
   profile: UserProfile,
   cloudAccessStatus?: string
 ): GlobalStaffSessionFilter {
+  // Mode Pratinjau Lokal (Manajer mengunjungi profil staf):
+  // Selalu kunci & saring seluruh data hanya untuk nama staf yang dipratinjau,
+  // meskipun akun induknya Manajer atau Akses Semua Fitur staf tersebut dicentang.
+  if (profile.isLocalPreview) {
+    const rawCandidates = [profile.name, profile.assignedStaff];
+    const seen = new Set<string>();
+    const candidates: string[] = [];
+
+    for (const raw of rawCandidates) {
+      const norm = normalizeStaffName(raw);
+      if (!norm || norm === '-' || norm === 'all' || seen.has(norm)) continue;
+      seen.add(norm);
+      candidates.push(norm);
+    }
+
+    const cleanName = String(profile.name || '')
+      .replace(/\u00A0/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const cleanAssigned = String(profile.assignedStaff || '')
+      .replace(/\u00A0/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const displayRaw =
+      cleanName && cleanName !== '-'
+        ? cleanName
+        : cleanAssigned && cleanAssigned.toUpperCase() !== 'ALL'
+        ? cleanAssigned
+        : '';
+    const displayName = displayRaw ? displayRaw.toUpperCase() : null;
+
+    return {
+      roleScope: 'STAF_LAPANG',
+      isFullBranchAccess: false,
+      canEditBranchConfig: false,
+      isReadOnlyGuest: false,
+      isStaffRestricted: true,
+      displayName,
+      candidates,
+      matches: (rowStaffName: unknown) => {
+        if (candidates.length === 0) return false;
+        const normRow = normalizeStaffName(rowStaffName);
+        if (!normRow || normRow === '-' || isSummaryRow(normRow)) {
+          return false;
+        }
+        return candidates.some((cand) =>
+          matchesSingleStaffCandidate(normRow, cand)
+        );
+      },
+    };
+  }
+
   const roleScope = resolveUserRoleScope(profile, cloudAccessStatus);
 
   if (
@@ -1609,6 +1668,19 @@ export function createGlobalStaffSessionFilter(
       isFullBranchAccess: true,
       canEditBranchConfig: false,
       isReadOnlyGuest: true,
+      isStaffRestricted: false,
+      displayName: null,
+      candidates: [],
+      matches: () => true,
+    };
+  }
+
+  if (profile.accessMode === 'FULL') {
+    return {
+      roleScope: 'STAF_LAPANG',
+      isFullBranchAccess: true,
+      canEditBranchConfig: true,
+      isReadOnlyGuest: false,
       isStaffRestricted: false,
       displayName: null,
       candidates: [],
@@ -1963,4 +2035,79 @@ export function sanitizeTableCustomizations(
     count += 1;
   }
   return out;
+}
+
+/**
+ * Kunci unik stabil untuk item penyelesaian Monitoring / Kekurangan ADM
+ * berbasis Kategori + Nama Anggota + Center (huruf kecil, tanpa spasi berlebih).
+ * Menjamin banyak centang dari berbagai staf tidak saling menimpa (overwrite)
+ * dan tetap stabil meski urutan baris Excel berubah.
+ */
+export function buildStableAdmChecklistKey(
+  category: 'adm' | 'monitoring' | string,
+  namaAnggota: string,
+  center: string
+): string {
+  const normCat = String(category || '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  const catPrefix =
+    normCat.includes('adm') || normCat.includes('kekurangan')
+      ? 'adm'
+      : normCat.includes('mon')
+      ? 'monitoring'
+      : normCat.replace(/[^a-z0-9]+/g, '_') || 'item';
+
+  const normAnggota = String(namaAnggota || '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+
+  const normCenter = String(center || '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+
+  return `${catPrefix}__${normAnggota || 'anggota'}__${normCenter || 'ctr'}`.slice(
+    0,
+    120
+  );
+}
+
+/**
+ * Mengambil status checklist menggunakan kunci stabil baru dengan fallback
+ * ke kunci lama (berbasis indeks baris) agar data lama tetap terbaca utuh.
+ */
+export function getAdmChecklistEntry(
+  admChecklist:
+    | Record<
+        string,
+        {
+          done: boolean;
+          note: string;
+          completedAt?: string;
+          adminNote?: string;
+          returnedByAdmin?: boolean;
+          returnedAtMs?: number;
+          returnedByName?: string;
+        }
+      >
+    | undefined
+    | null,
+  stableKey: string,
+  legacyKey?: string
+) {
+  if (!admChecklist) return undefined;
+  return (
+    admChecklist[stableKey] ||
+    (legacyKey ? admChecklist[legacyKey] : undefined)
+  );
 }

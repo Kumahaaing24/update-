@@ -17,7 +17,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { RefreshCw } from 'lucide-react';
+import { ArrowLeft, Eye, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdmView } from './components/AdmView';
 import { AnalisaView } from './components/AnalisaView';
@@ -29,7 +29,10 @@ import { LainLainView } from './components/LainLainView';
 import { ParView } from './components/ParView';
 import { PencairanView } from './components/PencairanView';
 import { ProgresView } from './components/ProgresView';
-import { OfflineIndicator } from './components/PWAInstallButton';
+import {
+  AppUpdateBanner,
+  OfflineIndicator,
+} from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 import { usePWAOfflineStatus } from './hooks/usePWAInstall';
@@ -77,6 +80,7 @@ import {
   getStaffDirectoryDocId,
   getStaffMissionDocId,
   hasGoogleEmailIndexForStaffInCloud,
+  hasPendingCustomObrolanScriptsSync,
   hideStaffTargetFromStaffInCloud,
   markCompletionLogReadInCloud,
   rebuildLoginIndexesInCloud,
@@ -87,16 +91,18 @@ import {
   type RebuildLoginIndexesResult,
   saveBranchConfigToCloud,
   saveBranchSheetsToCloud,
-  saveCustomObrolanScriptsToCloud,
   saveManagerAssignedTargetInCloud,
   saveStaffMissionBoardToCloud,
   sanitizeCustomObrolanScripts,
+  sanitizeStaffAccessOverrides,
   SHEET_DOC_ID_MAP,
   submitStaffTargetInCloud,
   syncAdmCompletionAndNotifWithRetry,
+  syncCustomObrolanScriptsWithRetry,
   updateApprovedMemberInCloud,
   updateStaffDirectoryEmailByAdmin,
   updateStaffMissionCompletionInCloud,
+  uploadAdmDraftBatchToCloud,
   upsertStaffDirectoryInCloud,
   type CloudAccessRequestDoc,
   type CloudApprovedMemberDoc,
@@ -105,6 +111,7 @@ import {
 } from './services/branchSync';
 import type {
   AdmChecklistMap,
+  AdmLocalDraftMap,
   AdminNotification,
   BulananColumnsConfig,
   CustomObrolanScriptsMap,
@@ -127,6 +134,7 @@ import type {
   RekapRow,
   RekapSheetConfig,
   SettingsSection,
+  StaffAccessOverridesMap,
   StaffMember,
   StaffMissionBoard,
   StaffMissionItem,
@@ -202,6 +210,8 @@ const MANAGER_ASSIGNED_TARGETS_STORAGE_KEY =
 const LAST_SHARE_REV_STORAGE_KEY = 'my_branch_last_share_rev_v1';
 const UNSHARED_EXCEL_DRAFT_STORAGE_KEY = 'my_branch_unshared_excel_draft_v1';
 const SEEN_MON_RETURNS_STORAGE_KEY = 'my_branch_seen_mon_returns_v1';
+const PREVIEW_RETURN_PROFILE_STORAGE_KEY =
+  'my_branch_preview_return_profile_v1';
 
 interface PublishedExcelMetaSnapshot {
   fileName: string;
@@ -366,11 +376,90 @@ interface PersistedState {
   parThresholds: ParThresholdsConfig;
   tableCustomizations: TableCustomizationsMap;
   customObrolanScripts: CustomObrolanScriptsMap;
+  staffAccessOverrides: StaffAccessOverridesMap;
   legacySeedStaffCleaned?: boolean;
 }
 
 const CUSTOM_OBROLAN_SCRIPTS_STORAGE_KEY =
   'mybranch_custom_obrolan_scripts_v1';
+const STAFF_ACCESS_OVERRIDES_STORAGE_KEY =
+  'mybranch_staff_access_overrides_v1';
+
+function buildStaffAccessOverrideKeys(nik?: string, name?: string): string[] {
+  const keys: string[] = [];
+  const normNik = normalizeNikText(String(nik || ''));
+  if (normNik && normNik !== '-') {
+    keys.push(`nik:${normNik}`);
+  }
+  const normName = String(name || '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  if (normName && normName !== '-' && normName !== 'ALL') {
+    keys.push(`name:${normName}`);
+  }
+  return keys;
+}
+
+function resolveStaffAccessOverride(
+  overrides: StaffAccessOverridesMap | undefined | null,
+  nik?: string,
+  name?: string
+): 'FULL' | 'SELECTED' | null {
+  if (!overrides || typeof overrides !== 'object') return null;
+  const normNik = normalizeNikText(String(nik || ''));
+  if (normNik && normNik !== '-') {
+    const byNik = overrides[`nik:${normNik}`];
+    if (byNik === 'FULL' || byNik === 'SELECTED') return byNik;
+  }
+  const normName = String(name || '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  if (normName && normName !== '-' && normName !== 'ALL') {
+    const byName = overrides[`name:${normName}`];
+    if (byName === 'FULL' || byName === 'SELECTED') return byName;
+  }
+  return null;
+}
+
+function mergeStaffAccessOverride(
+  base: StaffAccessOverridesMap,
+  nik: string | undefined,
+  name: string | undefined,
+  mode: 'FULL' | 'SELECTED'
+): StaffAccessOverridesMap {
+  const next: StaffAccessOverridesMap = { ...base };
+  const keys = buildStaffAccessOverrideKeys(nik, name);
+  for (const key of keys) {
+    next[key] = mode;
+  }
+  return sanitizeStaffAccessOverrides(next);
+}
+
+function isAutoFullRoleOrOwnerProfile(
+  prof: Pick<UserProfile, 'nik' | 'position' | 'role'>,
+  ownerNik: string
+): boolean {
+  const normOwner = normalizeNikText(ownerNik);
+  const normProfNik = normalizeNikText(prof.nik);
+  if (normOwner && normProfNik && normProfNik === normOwner) return true;
+  if (
+    isManagerTitlePosition(prof.position) ||
+    isManagerTitlePosition(prof.role) ||
+    isAsmenPosition(prof.position) ||
+    isAsmenPosition(prof.role) ||
+    isMsaOrFsaPosition(prof.position) ||
+    isMsaOrFsaPosition(prof.role) ||
+    isTamuPosition(prof.position) ||
+    isTamuPosition(prof.role)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 interface CloudCompletionLogEntry {
   docId: string;
@@ -404,6 +493,7 @@ function loadInitialState(): PersistedState {
     parThresholds: { ...DEFAULT_PAR_THRESHOLDS },
     tableCustomizations: {},
     customObrolanScripts: {},
+    staffAccessOverrides: {},
     legacySeedStaffCleaned: true,
   };
 
@@ -546,6 +636,14 @@ function loadInitialState(): PersistedState {
           parsed.customObrolanScripts as Record<string, unknown>
         );
       }
+      if (
+        parsed.staffAccessOverrides &&
+        typeof parsed.staffAccessOverrides === 'object'
+      ) {
+        fallback.staffAccessOverrides = sanitizeStaffAccessOverrides(
+          parsed.staffAccessOverrides as Record<string, unknown>
+        );
+      }
     }
 
     try {
@@ -565,6 +663,23 @@ function loadInitialState(): PersistedState {
       }
     } catch {
       // ignore dedicated script backup parse error
+    }
+
+    try {
+      const dedicatedAccessRaw = localStorage.getItem(
+        STAFF_ACCESS_OVERRIDES_STORAGE_KEY
+      );
+      if (dedicatedAccessRaw) {
+        const parsedAccess = JSON.parse(dedicatedAccessRaw);
+        if (parsedAccess && typeof parsedAccess === 'object') {
+          fallback.staffAccessOverrides = sanitizeStaffAccessOverrides({
+            ...fallback.staffAccessOverrides,
+            ...(parsedAccess as Record<string, unknown>),
+          });
+        }
+      }
+    } catch {
+      // ignore staff access overrides backup parse error
     }
 
     if (hasActiveSession) {
@@ -726,7 +841,34 @@ export default function App() {
   const [initial] = useState<PersistedState>(() => loadInitialState());
 
   const [currentView, setCurrentView] = useState<ViewId>('home');
-  const [profile, setProfile] = useState<UserProfile>(initial.profile);
+  const [profile, setProfile] = useState<UserProfile>(() => {
+    if (initial.profile.isLocalPreview) {
+      const cleaned = { ...initial.profile };
+      delete cleaned.isLocalPreview;
+      return cleaned;
+    }
+    return initial.profile;
+  });
+  const [previewReturnProfile, setPreviewReturnProfile] =
+    useState<UserProfile | null>(() => {
+      try {
+        const raw = sessionStorage.getItem(PREVIEW_RETURN_PROFILE_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as UserProfile;
+        if (parsed && typeof parsed === 'object' && parsed.name) {
+          const cleaned = { ...parsed };
+          delete cleaned.isLocalPreview;
+          return cleaned;
+        }
+      } catch {
+        // ignore sessionStorage parse error
+      }
+      return null;
+    });
+  const previewReturnProfileRef = useRef<UserProfile | null>(
+    previewReturnProfile
+  );
+  previewReturnProfileRef.current = previewReturnProfile;
   const [ownerConfig, setOwnerConfig] = useState<OwnerConfig>(
     initial.ownerConfig
   );
@@ -744,11 +886,47 @@ export default function App() {
   const [isLoggedOut, setIsLoggedOut] = useState<boolean>(() => {
     return !hasValidStoredSession();
   });
-  const [isCheckingSession, setIsCheckingSession] = useState<boolean>(true);
+  // Cold-start offline/sesi lokal: langsung boot ke Beranda tanpa menunggu respons internet/Firebase Auth
+  const [isCheckingSession, setIsCheckingSession] = useState<boolean>(() => {
+    if (hasValidStoredSession()) return false;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+    return true;
+  });
   const [branchNotes, setBranchNotes] = useState<string[]>(initial.branchNotes);
   const [admChecklist, setAdmChecklist] = useState<AdmChecklistMap>(
     initial.admChecklist
   );
+  const [admLocalDrafts, setAdmLocalDrafts] = useState<AdmLocalDraftMap>(() => {
+    try {
+      const raw = localStorage.getItem('mybranch_adm_local_drafts_v1');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object'
+        ? (parsed as AdmLocalDraftMap)
+        : {};
+    } catch {
+      return {};
+    }
+  });
+  const [isUploadingAdmDrafts, setIsUploadingAdmDrafts] =
+    useState<boolean>(false);
+  const admLocalDraftsRef = useRef<AdmLocalDraftMap>(admLocalDrafts);
+  admLocalDraftsRef.current = admLocalDrafts;
+
+  useEffect(() => {
+    try {
+      if (Object.keys(admLocalDrafts).length === 0) {
+        localStorage.removeItem('mybranch_adm_local_drafts_v1');
+      } else {
+        localStorage.setItem(
+          'mybranch_adm_local_drafts_v1',
+          JSON.stringify(admLocalDrafts)
+        );
+      }
+    } catch {
+      // ignore localStorage quota errors
+    }
+  }, [admLocalDrafts]);
   const [adminNotifications, setAdminNotifications] = useState<
     AdminNotification[]
   >(initial.adminNotifications);
@@ -795,6 +973,13 @@ export default function App() {
     initial.customObrolanScripts
   );
   customObrolanScriptsRef.current = customObrolanScripts;
+
+  const [staffAccessOverrides, setStaffAccessOverrides] =
+    useState<StaffAccessOverridesMap>(initial.staffAccessOverrides);
+  const staffAccessOverridesRef = useRef<StaffAccessOverridesMap>(
+    initial.staffAccessOverrides
+  );
+  staffAccessOverridesRef.current = staffAccessOverrides;
 
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [settingsSection, setSettingsSection] =
@@ -863,6 +1048,8 @@ export default function App() {
     useState<boolean>(false);
   const [isBranchManagerCloudMember, setIsBranchManagerCloudMember] =
     useState<boolean>(false);
+  const [isFullAccessCloudMember, setIsFullAccessCloudMember] =
+    useState<boolean>(false);
   const [cloudAccessStatus, setCloudAccessStatus] = useState<
     'GUEST' | 'ADMIN' | 'APPROVED' | 'PENDING' | 'REJECTED'
   >('GUEST');
@@ -879,7 +1066,14 @@ export default function App() {
   const [isBroadcastingResults, setIsBroadcastingResults] =
     useState<boolean>(false);
   const [broadcastError, setBroadcastError] = useState<string | null>(null);
-  const { hasPendingUpdate, applyUpdate } = usePWAOfflineStatus();
+  const {
+    isOnline: isAppOnline,
+    hasPendingUpdate,
+    isUpdating: isApplyingAppUpdate,
+    applyUpdate,
+  } = usePWAOfflineStatus();
+  const [updateBannerDismissed, setUpdateBannerDismissed] =
+    useState<boolean>(false);
 
   const admNoteDebounceTimersRef = useRef<Record<string, number>>({});
   const lastAutoReconnectAtRef = useRef<number>(0);
@@ -1173,8 +1367,14 @@ export default function App() {
   // Simpan otomatis ke localStorage
   useEffect(() => {
     try {
+      const persistedProfile: UserProfile = profile.isLocalPreview
+        ? {
+            ...(previewReturnProfileRef.current || profile),
+            isLocalPreview: undefined,
+          }
+        : { ...profile, isLocalPreview: undefined };
       const payload: PersistedState = {
-        profile,
+        profile: persistedProfile,
         ownerConfig,
         branchAccessCode,
         marginTables,
@@ -1194,6 +1394,7 @@ export default function App() {
         parThresholds,
         tableCustomizations,
         customObrolanScripts,
+        staffAccessOverrides,
         legacySeedStaffCleaned: true,
       };
       localStorage.setItem(APP_STORAGE_KEY, JSON.stringify(payload));
@@ -1204,6 +1405,14 @@ export default function App() {
         );
       } catch {
         // ignore dedicated script backup storage error
+      }
+      try {
+        localStorage.setItem(
+          STAFF_ACCESS_OVERRIDES_STORAGE_KEY,
+          JSON.stringify(staffAccessOverrides)
+        );
+      } catch {
+        // ignore dedicated staff access overrides backup storage error
       }
       if (isLoggedOut) {
         localStorage.setItem(LOGGED_OUT_STORAGE_KEY, '1');
@@ -1220,11 +1429,11 @@ export default function App() {
           // ignore sessionStorage error
         }
       }
-      if (!isLoggedOut && profile.saveSession !== false) {
+      if (!isLoggedOut && persistedProfile.saveSession !== false) {
         localStorage.setItem(
           SESSION_STORAGE_KEY,
           JSON.stringify({
-            profile,
+            profile: persistedProfile,
             savedAt: new Date().toISOString(),
           })
         );
@@ -1256,6 +1465,7 @@ export default function App() {
     parThresholds,
     tableCustomizations,
     customObrolanScripts,
+    staffAccessOverrides,
   ]);
 
   useEffect(() => {
@@ -1306,7 +1516,7 @@ export default function App() {
 
     const settleTimer = window.setTimeout(() => {
       finishInitialCheck();
-    }, 2500);
+    }, 1500);
 
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       if (!active) return;
@@ -1369,6 +1579,7 @@ export default function App() {
         return;
       }
 
+      let adminLookupFailedOffline = false;
       try {
         const adminSnap = await getDoc(doc(db, 'admins', user.uid));
         if (!active) return;
@@ -1387,7 +1598,7 @@ export default function App() {
                 memberData = memberSnap.data() as CloudApprovedMemberDoc;
               }
             } catch {
-              // ignore if no member profile
+              // ignore if no member profile or offline cache miss
             }
             if (!active) return;
             const adminName =
@@ -1414,11 +1625,17 @@ export default function App() {
           return;
         }
       } catch (err) {
-        console.warn('Pemeriksaan role admin dilewati:', err);
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          adminLookupFailedOffline = true;
+        } else {
+          console.warn('Pemeriksaan role admin dilewati:', err);
+        }
       }
 
       if (!active) return;
-      setIsCloudAdmin(false);
+      if (!adminLookupFailedOffline) {
+        setIsCloudAdmin(false);
+      }
       finishInitialCheck();
     });
 
@@ -1426,6 +1643,9 @@ export default function App() {
       if (!active) return;
       if (!user) {
         setFirebaseIdToken('');
+        return;
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
         return;
       }
       try {
@@ -1608,8 +1828,14 @@ export default function App() {
               !tamuMember && isManagerTitlePosition(data.position);
             setIsMsaFsaCloudDelegate(msaFsaDelegate);
             setIsBranchManagerCloudMember(managerTitleMember);
+            const isExplicitFullAccess =
+              !tamuMember && data.accessMode === 'FULL';
+            setIsFullAccessCloudMember(isExplicitFullAccess);
             const accessMode: 'FULL' | 'SELECTED' =
-              msaFsaDelegate || tamuMember || managerTitleMember
+              msaFsaDelegate ||
+              tamuMember ||
+              managerTitleMember ||
+              isExplicitFullAccess
                 ? 'FULL'
                 : 'SELECTED';
             const cleanDataAssigned = String(data.assignedStaff || '').trim();
@@ -1625,17 +1851,33 @@ export default function App() {
               ? `${data.position || 'STAF'} (Akses Full)`
               : data.position || 'STAF LAPANG';
 
-            setProfile((prev) => ({
-              ...prev,
-              name: data.name || prev.name,
-              nik: data.nik || '-',
-              position: data.position || 'STAF LAPANG',
-              idTitle: `${data.nik || '-'} · ${data.position || 'STAF LAPANG'}`,
-              role: roleLabel,
-              accessMode,
-              assignedStaff,
-              saveSession: data.savedSession !== false,
-            }));
+            if (profileRef.current.isLocalPreview) {
+              setPreviewReturnProfile((prev) => ({
+                ...(prev || profileRef.current),
+                name: data.name || prev?.name || profileRef.current.name,
+                nik: data.nik || '-',
+                position: data.position || 'STAF LAPANG',
+                idTitle: `${data.nik || '-'} · ${data.position || 'STAF LAPANG'}`,
+                role: roleLabel,
+                accessMode,
+                assignedStaff,
+                saveSession: data.savedSession !== false,
+                isLocalPreview: undefined,
+              }));
+            } else {
+              setProfile((prev) => ({
+                ...prev,
+                name: data.name || prev.name,
+                nik: data.nik || '-',
+                position: data.position || 'STAF LAPANG',
+                idTitle: `${data.nik || '-'} · ${data.position || 'STAF LAPANG'}`,
+                role: roleLabel,
+                accessMode,
+                assignedStaff,
+                saveSession: data.savedSession !== false,
+                isLocalPreview: undefined,
+              }));
+            }
 
             if (touchedLoginUidRef.current !== cloudUser.uid) {
               touchedLoginUidRef.current = cloudUser.uid;
@@ -1655,12 +1897,14 @@ export default function App() {
             hasApproved = false;
             setIsMsaFsaCloudDelegate(false);
             setIsBranchManagerCloudMember(false);
+            setIsFullAccessCloudMember(false);
             void tryAutoBindFromDirectory();
           }
         } else {
           hasApproved = false;
           setIsMsaFsaCloudDelegate(false);
           setIsBranchManagerCloudMember(false);
+          setIsFullAccessCloudMember(false);
           void tryAutoBindFromDirectory();
         }
         recomputeStatus();
@@ -2186,7 +2430,7 @@ export default function App() {
       )
     );
 
-    if (isCloudManagerCapable || isTamuCloudMember) {
+    if (isCloudManagerCapable || isTamuCloudMember || isFullAccessCloudMember) {
       unsubs.push(
         onSnapshot(
           query(
@@ -2252,6 +2496,7 @@ export default function App() {
     cloudAccessStatus,
     isCloudManagerCapable,
     isTamuCloudMember,
+    isFullAccessCloudMember,
     isPrimaryBootstrapAdmin,
     showToast,
   ]);
@@ -2321,7 +2566,8 @@ export default function App() {
       }
       if (
         data.customObrolanScripts &&
-        typeof data.customObrolanScripts === 'object'
+        typeof data.customObrolanScripts === 'object' &&
+        !hasPendingCustomObrolanScriptsSync()
       ) {
         const syncedScripts = sanitizeCustomObrolanScripts(
           data.customObrolanScripts as Record<string, unknown>
@@ -2335,6 +2581,78 @@ export default function App() {
           );
         } catch {
           // ignore localStorage write error
+        }
+      }
+      if (
+        data.staffAccessOverrides &&
+        typeof data.staffAccessOverrides === 'object'
+      ) {
+        const syncedOverrides = sanitizeStaffAccessOverrides(
+          data.staffAccessOverrides as Record<string, unknown>
+        );
+        staffAccessOverridesRef.current = syncedOverrides;
+        setStaffAccessOverrides(syncedOverrides);
+        try {
+          localStorage.setItem(
+            STAFF_ACCESS_OVERRIDES_STORAGE_KEY,
+            JSON.stringify(syncedOverrides)
+          );
+        } catch {
+          // ignore localStorage write error
+        }
+        const ownerNorm = normalizeNikText(ownerConfigRef.current.nik);
+        setStaffList((prev) =>
+          prev.map((st) => {
+            const isAutoFull =
+              Boolean(st.isOwner) ||
+              (st.nik && normalizeNikText(st.nik) === ownerNorm) ||
+              isManagerTitlePosition(st.position) ||
+              isAsmenPosition(st.position) ||
+              isMsaOrFsaPosition(st.position) ||
+              isTamuPosition(st.position);
+            if (isAutoFull) return st;
+            const overrideMode = resolveStaffAccessOverride(
+              syncedOverrides,
+              st.nik,
+              st.name
+            );
+            if (!overrideMode || overrideMode === st.accessMode) return st;
+            return {
+              ...st,
+              accessMode: overrideMode,
+              assignedStaff: overrideMode === 'FULL' ? 'ALL' : st.name,
+            };
+          })
+        );
+        const curProf = profileRef.current;
+        if (
+          !isLoggedOutRef.current &&
+          !curProf.isLocalPreview &&
+          !isAutoFullRoleOrOwnerProfile(curProf, ownerConfigRef.current.nik)
+        ) {
+          const overrideMode = resolveStaffAccessOverride(
+            syncedOverrides,
+            curProf.nik,
+            curProf.name
+          );
+          if (overrideMode) {
+            const nextAssigned =
+              overrideMode === 'FULL' ? 'ALL' : curProf.name;
+            const basePos = curProf.position || 'STAF LAPANG';
+            const nextRole =
+              overrideMode === 'FULL' ? `${basePos} (Akses Full)` : basePos;
+            if (
+              curProf.accessMode !== overrideMode ||
+              curProf.assignedStaff !== nextAssigned
+            ) {
+              setProfile((prev) => ({
+                ...prev,
+                accessMode: overrideMode,
+                assignedStaff: nextAssigned,
+                role: nextRole,
+              }));
+            }
+          }
         }
       }
       const incomingShareRev =
@@ -2549,18 +2867,28 @@ export default function App() {
       doc(db, 'admState', 'checklist'),
       (snap) => {
         const pendingLocal = getPendingAdmEntriesMap();
-        if (!snap.exists()) {
-          setAdmChecklist(pendingLocal);
-          return;
-        }
-        const data = snap.data();
         const serverItems =
-          data.items && typeof data.items === 'object'
-            ? (data.items as AdmChecklistMap)
+          snap.exists() &&
+          snap.data().items &&
+          typeof snap.data().items === 'object'
+            ? (snap.data().items as AdmChecklistMap)
             : {};
-        setAdmChecklist({
-          ...serverItems,
-          ...pendingLocal,
+        setAdmChecklist((prev) => {
+          const merged: AdmChecklistMap = {
+            ...serverItems,
+            ...pendingLocal,
+          };
+          // Pertahankan catatan ketikan lokal yang belum di-upload agar tidak terhapus saat sinkron
+          for (const [k, prevEntry] of Object.entries(prev)) {
+            const hasLocalDraft = Boolean(admLocalDraftsRef.current[k]);
+            if (
+              !merged[k] &&
+              (hasLocalDraft || (!prevEntry.done && prevEntry.note.trim() !== ''))
+            ) {
+              merged[k] = prevEntry;
+            }
+          }
+          return merged;
         });
       },
       (error) => {
@@ -2632,8 +2960,13 @@ export default function App() {
       if (reason === 'visibility' && document.visibilityState !== 'visible') {
         return;
       }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return;
+      }
       const now = Date.now();
-      if (now - lastAutoReconnectAtRef.current < 3000) return;
+      if (reason !== 'online' && now - lastAutoReconnectAtRef.current < 3000) {
+        return;
+      }
       lastAutoReconnectAtRef.current = now;
 
       try {
@@ -2709,14 +3042,27 @@ export default function App() {
       setPendingAdmSyncCount(flushRes.remainingCount);
 
       // Langkah 3 — Tarik Paksa Data Terbaru dari Server (Force Pull: ADM, Monitoring, Konfigurasi Cabang, Notifikasi)
+      // Draf lokal di admLocalDrafts TIDAK dihapus atau ditimpa saat Segarkan ditekan
       const latest = await fetchLatestAdmAndLogsFromCloud({
         isManagerOrAdmin: isManagerOrAdminForAdmSync,
       });
       const pendingLocal = getPendingAdmEntriesMap();
       if (latest.admItems) {
-        setAdmChecklist({
-          ...latest.admItems,
-          ...pendingLocal,
+        setAdmChecklist((prev) => {
+          const merged: AdmChecklistMap = {
+            ...latest.admItems!,
+            ...pendingLocal,
+          };
+          for (const [k, prevEntry] of Object.entries(prev)) {
+            const hasLocalDraft = Boolean(admLocalDraftsRef.current[k]);
+            if (
+              !merged[k] &&
+              (hasLocalDraft || (!prevEntry.done && prevEntry.note.trim() !== ''))
+            ) {
+              merged[k] = prevEntry;
+            }
+          }
+          return merged;
         });
       }
       if (latest.branchConfigData) {
@@ -2762,7 +3108,7 @@ export default function App() {
     showToast,
   ]);
 
-  // 3b. Real-Time Sync: managerAssignedTargets (Manajer/Asmen lihat semua; Staf lihat milik NIK sendiri)
+  // 3b. Real-Time Sync: managerAssignedTargets (Manajer/Asmen/Akses Full lihat semua; Staf lihat milik NIK sendiri)
   useEffect(() => {
     const canReadBranch =
       cloudUser &&
@@ -2770,10 +3116,12 @@ export default function App() {
     if (!canReadBranch) return;
     if (!isCloudManagerCapable && isTamuCloudMember) return;
 
+    const canReadAllAssignedTargets =
+      isCloudManagerCapable || isFullAccessCloudMember;
     const myNormNik = normalizeNikText(profile.nik);
-    if (!isCloudManagerCapable && (!myNormNik || myNormNik === '-')) return;
+    if (!canReadAllAssignedTargets && (!myNormNik || myNormNik === '-')) return;
 
-    const targetsQuery = isCloudManagerCapable
+    const targetsQuery = canReadAllAssignedTargets
       ? query(
           collection(db, 'managerAssignedTargets'),
           where('adminEmail', '==', BOOTSTRAP_ADMIN_EMAIL)
@@ -2824,8 +3172,62 @@ export default function App() {
     cloudAccessStatus,
     isCloudManagerCapable,
     isTamuCloudMember,
+    isFullAccessCloudMember,
     profile.nik,
   ]);
+
+  // 3c. Reconcile active non-manager staff session with latest staffAccessOverrides / staffList (real-time & reload without logout)
+  useEffect(() => {
+    if (isLoggedOut) return;
+    const curProf = profileRef.current;
+    if (curProf.isLocalPreview) return;
+    if (isAutoFullRoleOrOwnerProfile(curProf, ownerConfig.nik)) return;
+
+    const overrideMode = resolveStaffAccessOverride(
+      staffAccessOverrides,
+      curProf.nik,
+      curProf.name
+    );
+
+    const normProfNik = normalizeNikText(curProf.nik);
+    const normProfName = curProf.name.trim().toUpperCase();
+    const matchedStaff = staffList.find((st) => {
+      if (st.isOwner) return false;
+      const sameNik =
+        Boolean(normProfNik && normProfNik !== '-') &&
+        normalizeNikText(st.nik) === normProfNik;
+      const sameName =
+        Boolean(normProfName && normProfName !== '-') &&
+        st.name.trim().toUpperCase() === normProfName;
+      return sameNik || sameName;
+    });
+
+    const desiredAccess: 'FULL' | 'SELECTED' | null =
+      overrideMode ??
+      (matchedStaff
+        ? matchedStaff.accessMode === 'FULL'
+          ? 'FULL'
+          : 'SELECTED'
+        : null);
+
+    if (!desiredAccess) return;
+    const desiredAssigned = desiredAccess === 'FULL' ? 'ALL' : curProf.name;
+    const basePos = curProf.position || 'STAF LAPANG';
+    const desiredRole =
+      desiredAccess === 'FULL' ? `${basePos} (Akses Full)` : basePos;
+
+    if (
+      curProf.accessMode !== desiredAccess ||
+      curProf.assignedStaff !== desiredAssigned
+    ) {
+      setProfile((prev) => ({
+        ...prev,
+        accessMode: desiredAccess,
+        assignedStaff: desiredAssigned,
+        role: desiredRole,
+      }));
+    }
+  }, [staffList, staffAccessOverrides, isLoggedOut, ownerConfig.nik]);
 
   const handleConnectGoogleForLogin = async () => {
     try {
@@ -2886,8 +3288,11 @@ export default function App() {
     setIsCloudAdmin(false);
     setIsMsaFsaCloudDelegate(false);
     setIsBranchManagerCloudMember(false);
+    setIsFullAccessCloudMember(false);
+    setPreviewReturnProfile(null);
+    previewReturnProfileRef.current = null;
     setCloudAccessStatus('GUEST');
-    setProfile({ ...DEFAULT_PROFILE, saveSession: false });
+    setProfile({ ...DEFAULT_PROFILE, saveSession: false, isLocalPreview: undefined });
     const freshRoot: AppHistoryState = { ...ROOT_NAV_STATE };
     navStackRef.current = [freshRoot];
     window.history.replaceState(freshRoot, '');
@@ -2982,6 +3387,7 @@ export default function App() {
       tahunanConfig?: RekapSheetConfig;
       parThresholds?: ParThresholdsConfig;
       tableCustomizations?: TableCustomizationsMap;
+      staffAccessOverrides?: StaffAccessOverridesMap;
     }): Promise<{ ok: boolean; localOnly?: boolean; errorSummary?: string }> => {
       if (!cloudUser || !isCloudManagerCapable) {
         return { ok: true, localOnly: true };
@@ -3041,6 +3447,8 @@ export default function App() {
           tableCustomizations:
             overrides?.tableCustomizations ?? tableCustomizationsRef.current,
           customObrolanScripts: customObrolanScriptsRef.current,
+          staffAccessOverrides:
+            overrides?.staffAccessOverrides ?? staffAccessOverridesRef.current,
         });
         return { ok: true };
       } catch (err) {
@@ -3104,35 +3512,39 @@ export default function App() {
         // ignore localStorage write error
       }
 
-      try {
-        await saveCustomObrolanScriptsToCloud(sanitized);
+      const syncRes = await syncCustomObrolanScriptsWithRetry(sanitized);
+      setPendingAdmSyncCount(syncRes.queuedCount);
+
+      if (syncRes.ok) {
+        recordLastSyncTime();
         showToast(
           'Berhasil Disimpan',
           'Contoh obrolan berhasil diperbarui',
           'success'
         );
         return { ok: true };
-      } catch (err) {
-        const details = extractFirebaseErrorDetails(err);
-        console.error('[CustomObrolanScripts Sync Error]', {
-          code: details.code || 'unknown',
-          message: details.message,
-          path: details.path || 'branchConfig/main',
-          error: err,
-        });
-        const shortDetail =
-          details.summary.length > 140
-            ? `${details.summary.slice(0, 137)}...`
-            : details.summary;
-        showToast(
-          'Tersimpan Lokal',
-          `Contoh obrolan tersimpan di perangkat ini, namun sinkron cloud tertunda. ${shortDetail}`,
-          'warning'
-        );
-        return { ok: false };
       }
+
+      if (syncRes.offlineQueued) {
+        showToast(
+          'Tersimpan Lokal (Offline)',
+          'Contoh obrolan tersimpan di perangkat dan akan tersinkron otomatis saat koneksi internet kembali.',
+          'info'
+        );
+        return { ok: true };
+      }
+
+      const detail = syncRes.errorSummary || 'Menunggu koneksi stabil.';
+      const shortDetail =
+        detail.length > 140 ? `${detail.slice(0, 137)}...` : detail;
+      showToast(
+        'Masuk Antrean Sinkron',
+        `Contoh obrolan tersimpan lokal & akan otomatis dikirim saat online. ${shortDetail}`,
+        'warning'
+      );
+      return { ok: true };
     },
-    [showToast]
+    [showToast, recordLastSyncTime]
   );
 
   // Automatic daily Monitoring & ADM reminder popup & sound
@@ -3715,6 +4127,7 @@ export default function App() {
     setExcelData(nextExcel);
     setProfile(nextProfile);
     setAdmChecklist({});
+    setAdmLocalDrafts({});
     setAdminNotifications([]);
 
     seenMonReturnsRef.current.clear();
@@ -3722,6 +4135,7 @@ export default function App() {
       localStorage.removeItem(LAST_SHARE_REV_STORAGE_KEY);
       localStorage.removeItem(UNSHARED_EXCEL_DRAFT_STORAGE_KEY);
       localStorage.removeItem(SEEN_MON_RETURNS_STORAGE_KEY);
+      localStorage.removeItem('mybranch_adm_local_drafts_v1');
     } catch {
       // ignore storage errors
     }
@@ -3790,7 +4204,7 @@ export default function App() {
 
     showToast(
       'Data Laporan Dihapus',
-      'File Excel/CSV, sheet cabang, status checklist ADM/Monitoring, dan log penyelesaian telah dibersihkan. Data inputan menu Lain-Lain, Daftar Staf, email, kode akses, dan sesi login tetap aman.',
+      'File Excel/CSV, sheet cabang, status checklist ADM/Monitoring, dan log penyelesaian telah dibersihkan. Data inputan menu Target, Daftar Staf, email, kode akses, dan sesi login tetap aman.',
       'info'
     );
   };
@@ -3803,7 +4217,8 @@ export default function App() {
     center: string,
     staffName: string,
     systemNote: string,
-    manualNoteOverride?: string
+    manualNoteOverride?: string,
+    legacyKey?: string
   ) => {
     if (isTamuProfile(profile)) return;
     if (admNoteDebounceTimersRef.current[rowKey]) {
@@ -3811,137 +4226,206 @@ export default function App() {
       delete admNoteDebounceTimersRef.current[rowKey];
     }
 
-    const current = admChecklist[rowKey] || { done: false, note: '' };
-    const resolvedNote =
+    const existingUploaded =
+      admChecklist[rowKey] || (legacyKey ? admChecklist[legacyKey] : undefined);
+    const resolvedNote = String(
       manualNoteOverride !== undefined
-        ? String(manualNoteOverride)
-        : String(current.note || '');
+        ? manualNoteOverride
+        : admLocalDraftsRef.current[rowKey]?.manualNote ??
+            existingUploaded?.note ??
+            ''
+    );
+
+    if (isChecked) {
+      // Simpan dulu sebagai Draf Lokal (localStorage) — JANGAN langsung menulis ke Firestore per klik
+      const normalizedCategory: 'Kekurangan Adm' | 'Monitoring' =
+        category.toLowerCase().includes('adm') ? 'Kekurangan Adm' : 'Monitoring';
+      setAdmLocalDrafts((prev) => ({
+        ...prev,
+        [rowKey]: {
+          rowKey,
+          ...(legacyKey ? { legacyKey } : {}),
+          category: normalizedCategory,
+          anggota: anggota || '-',
+          center: center || '-',
+          staffName: staffName || profile.name,
+          systemNote: systemNote || '',
+          manualNote: resolvedNote,
+          completedAt: new Date().toISOString(),
+          checkedBy: profile.name || 'STAF',
+          createdAtMs: Date.now(),
+        },
+      }));
+      // Cerminkan catatan lokal agar tetap tersimpan bila centang dilepas
+      setAdmChecklist((prev) => ({
+        ...prev,
+        [rowKey]: {
+          ...(prev[rowKey] || { done: false, note: '' }),
+          note: resolvedNote,
+        },
+      }));
+      return;
+    }
+
+    // Jika baris sedang berada di draf lokal, cukup lepas dari draf tanpa menulis ke Firestore
+    if (admLocalDraftsRef.current[rowKey]) {
+      setAdmLocalDrafts((prev) => {
+        const next = { ...prev };
+        delete next[rowKey];
+        return next;
+      });
+      return;
+    }
+
+    // Jika baris sudah pernah terupload (contoh: ADM terupload yang dibatalkan statusnya)
+    const activeTargetKey =
+      admChecklist[rowKey]?.done || !legacyKey ? rowKey : legacyKey;
+    const current = admChecklist[activeTargetKey] || { done: false, note: '' };
     const updatedEntry: AdmChecklistMap[string] = {
       ...current,
       note: resolvedNote,
-      done: isChecked,
-      completedAt: isChecked ? new Date().toISOString() : '',
-      returnedByAdmin: isChecked ? false : Boolean(current.returnedByAdmin),
+      done: false,
+      completedAt: '',
+      returnedByAdmin: Boolean(current.returnedByAdmin),
     };
-    const nextChecklist: AdmChecklistMap = {
-      ...admChecklist,
-      [rowKey]: updatedEntry,
-    };
-    setAdmChecklist(nextChecklist);
-
-    let notifItem: AdminNotification | undefined;
-    if (isChecked) {
-      const now = new Date();
-      const timeStr = `${String(now.getDate()).padStart(2, '0')}/${String(
-        now.getMonth() + 1
-      ).padStart(2, '0')}/${now.getFullYear()} ${String(
-        now.getHours()
-      ).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-      const manualNote = resolvedNote.trim();
-      const ketDisplay = manualNote || systemNote || 'Sudah dikerjakan';
-
-      notifItem = {
-        id: Date.now(),
-        rowKey,
-        category,
-        anggota: anggota || '-',
-        center: center || '-',
-        staffName: staffName || profile.name,
-        checkedBy: profile.name,
-        systemNote: systemNote || '',
-        manualNote,
-        time: timeStr,
-        readByAdmin: false,
-      };
-
-      setAdminNotifications((prev) => [notifItem!, ...prev]);
-
-      const isMgrOrAdm = isManagerOrAdminProfile(profile, cloudAccessStatus);
-      if (notificationSettings.notifyStaffCompletion) {
-        emitRichNotification({
-          kind: 'staff',
-          badge: isMgrOrAdm ? 'LAPORAN STAF' : 'TERKIRIM',
-          title: isMgrOrAdm
-            ? `${category} Selesai — ${anggota}`
-            : 'Terkirim ke Admin & Manajer',
-          message: `${anggota} (Ctr ${center || '-'}) oleh ${
-            staffName || profile.name
-          }. Ket: ${ketDisplay}`,
-          tag: `mybranch-adm-${rowKey}`,
-          actionLabel: isMgrOrAdm ? 'Lihat Log' : undefined,
-          targetSection: isMgrOrAdm ? 'notif' : undefined,
-        });
-      } else {
-        showToast(
-          isMgrOrAdm
-            ? `Notifikasi Admin/Manajer: ${category} Selesai`
-            : 'Terkirim ke Admin & Manajer',
-          `${anggota} (Ctr ${center || '-'}) · Staf: ${
-            staffName || profile.name
-          } · Ket: ${ketDisplay}`,
-          isMgrOrAdm ? 'success' : 'info'
-        );
-      }
-    }
-
+    setAdmChecklist((prev) => ({
+      ...prev,
+      [activeTargetKey]: updatedEntry,
+    }));
     void syncAdmCompletionAndNotifWithRetry({
-      rowKey,
+      rowKey: activeTargetKey,
       entry: updatedEntry,
-      notification: notifItem,
     }).then((res) => {
       setPendingAdmSyncCount(res.queuedCount);
-      if (!res.ok) {
-        console.error('[ADM/Monitoring Sync Failed]', {
-          rowKey,
-          errorSummary: res.errorSummary,
-          queuedCount: res.queuedCount,
-        });
-        const detail = res.errorSummary
-          ? res.errorSummary.length > 130
-            ? `${res.errorSummary.slice(0, 127)}...`
-            : res.errorSummary
-          : 'Koneksi bermasalah.';
-        showToast(
-          'Sinkronisasi Tertunda',
-          `Tersimpan lokal & masuk antrean kirim otomatis. ${detail}`,
-          'warning'
-        );
-      }
     });
   };
 
   const handleUpdateAdmManualNote = (rowKey: string, noteVal: string) => {
     if (isTamuProfile(profile)) return;
     const safeNote = String(noteVal ?? '');
-    const current = admChecklist[rowKey] || { done: false, note: '' };
-    const updatedEntry: AdmChecklistMap[string] = {
-      ...current,
-      note: safeNote,
-    };
-    const nextChecklist: AdmChecklistMap = {
-      ...admChecklist,
-      [rowKey]: updatedEntry,
-    };
-    setAdmChecklist(nextChecklist);
-    setAdminNotifications((prev) =>
-      prev.map((n) =>
-        n.rowKey === rowKey ? { ...n, manualNote: safeNote.trim() } : n
-      )
-    );
-
     if (admNoteDebounceTimersRef.current[rowKey]) {
       window.clearTimeout(admNoteDebounceTimersRef.current[rowKey]);
-    }
-    admNoteDebounceTimersRef.current[rowKey] = window.setTimeout(() => {
       delete admNoteDebounceTimersRef.current[rowKey];
-      void syncAdmCompletionAndNotifWithRetry({
-        rowKey,
-        entry: updatedEntry,
-      }).then((res) => {
-        setPendingAdmSyncCount(res.queuedCount);
+    }
+
+    // Simpan perubahan catatan secara lokal & perbarui draf jika baris berada di draf
+    setAdmChecklist((prev) => ({
+      ...prev,
+      [rowKey]: {
+        ...(prev[rowKey] || { done: false, note: '' }),
+        note: safeNote,
+      },
+    }));
+
+    if (admLocalDraftsRef.current[rowKey]) {
+      setAdmLocalDrafts((prev) => {
+        const existingDraft = prev[rowKey];
+        if (!existingDraft) return prev;
+        return {
+          ...prev,
+          [rowKey]: {
+            ...existingDraft,
+            manualNote: safeNote,
+          },
+        };
       });
-    }, 700);
+    }
   };
+
+  const handleUploadAdmDrafts = useCallback(async () => {
+    if (isTamuProfile(profile) || isUploadingAdmDrafts) return;
+    const draftList = Object.values(admLocalDraftsRef.current);
+    if (draftList.length === 0) return;
+
+    // Cek jaringan offline terlebih dahulu — jangan hapus draf lokal
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast(
+        'Jaringan Offline',
+        'Jaringan offline. Draf aman tersimpan di HP, tekan Upload lagi saat ada sinyal.',
+        'warning'
+      );
+      return;
+    }
+
+    // Pastikan setiap item draf masih memiliki catatan keterangan sebelum di-upload
+    const missingNoteItem = draftList.find((d) => !String(d.manualNote || '').trim());
+    if (missingNoteItem) {
+      showToast(
+        'Keterangan Wajib Diisi',
+        `Lengkapi keterangan untuk ${missingNoteItem.anggota} (Ctr ${missingNoteItem.center}) sebelum meng-upload.`,
+        'warning'
+      );
+      return;
+    }
+
+    setIsUploadingAdmDrafts(true);
+    try {
+      const result = await uploadAdmDraftBatchToCloud({
+        drafts: draftList,
+        fallbackCheckedBy: profile.name || 'STAF',
+      });
+
+      if (result.count > 0) {
+        setAdmChecklist((prev) => ({
+          ...prev,
+          ...result.uploadedEntries,
+        }));
+        setAdminNotifications((prev) => [
+          ...result.createdNotifications,
+          ...prev,
+        ]);
+        setAdmLocalDrafts({});
+        recordLastSyncTime();
+
+        const isMgrOrAdm = isManagerOrAdminProfile(profile, cloudAccessStatus);
+        if (notificationSettings.notifyStaffCompletion) {
+          emitRichNotification({
+            kind: 'staff',
+            badge: isMgrOrAdm ? 'UPLOAD BATCH' : 'TERUPLOAD',
+            title: `Berhasil meng-upload ${result.count} data penyelesaian`,
+            message: `${result.count} data penyelesaian Monitoring/ADM telah tersinkron ke server & tercatat di riwayat laporan.`,
+            tag: `mybranch-batch-upload-${Date.now()}`,
+            actionLabel: isMgrOrAdm ? 'Lihat Log' : undefined,
+            targetSection: isMgrOrAdm ? 'notif' : undefined,
+          });
+        } else {
+          showToast(
+            'Upload Berhasil',
+            `Berhasil meng-upload ${result.count} data penyelesaian.`,
+            'success'
+          );
+        }
+      }
+    } catch (err) {
+      const details = extractFirebaseErrorDetails(err);
+      console.error('[Batch Upload ADM/Monitoring Failed]', details, err);
+      const isOfflineErr =
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        details.code === 'unavailable' ||
+        /offline|network/i.test(details.message);
+      showToast(
+        isOfflineErr ? 'Jaringan Offline' : 'Upload Gagal',
+        isOfflineErr
+          ? 'Jaringan offline. Draf aman tersimpan di HP, tekan Upload lagi saat ada sinyal.'
+          : `Draf tetap aman tersimpan di perangkat. Gagal mengirim ke server: ${
+              details.summary.length > 130
+                ? `${details.summary.slice(0, 127)}...`
+                : details.summary
+            }`,
+        'warning'
+      );
+    } finally {
+      setIsUploadingAdmDrafts(false);
+    }
+  }, [
+    profile,
+    isUploadingAdmDrafts,
+    cloudAccessStatus,
+    notificationSettings.notifyStaffCompletion,
+    emitRichNotification,
+    recordLastSyncTime,
+    showToast,
+  ]);
 
   const handleVerifyReturnMonitoring = (
     rowKey: string,
@@ -4056,7 +4540,8 @@ export default function App() {
     accessMode: 'FULL' | 'SELECTED',
     assignedStaff: string,
     saveSession: boolean,
-    position?: string
+    position?: string,
+    localPreviewMode = false
   ) => {
     const nowStr = formatNowShort();
     const resolvedPosition =
@@ -4075,16 +4560,29 @@ export default function App() {
       isAsmenPosition(resolvedPosition) ||
       isMsaOrFsaPosition(resolvedPosition) ||
       isTamuPosition(resolvedPosition);
-    const effectiveAccessMode: 'FULL' | 'SELECTED' = isFullRolePos
+    const effectiveAccessMode: 'FULL' | 'SELECTED' = localPreviewMode
+      ? 'SELECTED'
+      : isFullRolePos || accessMode === 'FULL'
       ? 'FULL'
       : 'SELECTED';
     const cleanAssigned = String(assignedStaff || '').trim();
-    const effectiveAssigned =
-      effectiveAccessMode === 'FULL'
-        ? 'ALL'
-        : cleanAssigned && cleanAssigned.toUpperCase() !== 'ALL'
-        ? cleanAssigned
-        : name;
+    const effectiveAssigned = localPreviewMode
+      ? name
+      : effectiveAccessMode === 'FULL'
+      ? 'ALL'
+      : cleanAssigned && cleanAssigned.toUpperCase() !== 'ALL'
+      ? cleanAssigned
+      : name;
+
+    if (!localPreviewMode) {
+      setPreviewReturnProfile(null);
+      previewReturnProfileRef.current = null;
+      try {
+        sessionStorage.removeItem(PREVIEW_RETURN_PROFILE_STORAGE_KEY);
+      } catch {
+        // ignore sessionStorage error
+      }
+    }
 
     setProfile((prev) => ({
       ...prev,
@@ -4096,6 +4594,7 @@ export default function App() {
       accessMode: effectiveAccessMode,
       assignedStaff: effectiveAssigned,
       saveSession,
+      isLocalPreview: localPreviewMode ? true : undefined,
     }));
 
     setStaffList((prev) =>
@@ -4121,11 +4620,18 @@ export default function App() {
         role,
         accessMode: effectiveAccessMode,
         assignedStaff: effectiveAssigned,
+        isLocalPreview: localPreviewMode ? true : undefined,
       },
       cloudAccessStatus
     );
     const unread = adminNotifications.filter((n) => !n.readByAdmin);
-    if (switchedIsManager && unread.length > 0) {
+    if (localPreviewMode) {
+      showToast(
+        `Mode Pratinjau Staf: ${name}`,
+        `Seluruh data kini disaring khusus untuk capaian milik ${name}.`,
+        'info'
+      );
+    } else if (switchedIsManager && unread.length > 0) {
       const latest = unread[0];
       const ket = latest.manualNote || latest.systemNote || 'Sudah dikerjakan';
       showToast(
@@ -4394,6 +4900,37 @@ export default function App() {
     }
   };
 
+  const handleExitLocalPreview = useCallback(() => {
+    const savedReturn = previewReturnProfileRef.current;
+    const restoredProfile: UserProfile = savedReturn
+      ? { ...savedReturn, isLocalPreview: undefined }
+      : {
+          ...profileRef.current,
+          name: ownerConfigRef.current.name.toUpperCase(),
+          nik: ownerConfigRef.current.nik,
+          position: 'MANAGER CABANG',
+          idTitle: `${ownerConfigRef.current.nik} · Manager Cabang`,
+          role: 'Manager Cabang',
+          accessMode: 'FULL',
+          assignedStaff: 'ALL',
+          saveSession: true,
+          isLocalPreview: undefined,
+        };
+    setPreviewReturnProfile(null);
+    previewReturnProfileRef.current = null;
+    try {
+      sessionStorage.removeItem(PREVIEW_RETURN_PROFILE_STORAGE_KEY);
+    } catch {
+      // ignore sessionStorage error
+    }
+    setProfile(restoredProfile);
+    showToast(
+      'Kembali ke Akun Manajer',
+      `Anda kembali masuk sebagai ${restoredProfile.name} dengan tampilan penuh cabang.`,
+      'success'
+    );
+  }, [showToast]);
+
   const handleLoginAsStaff = (idx: number) => {
     const st = staffList[idx];
     if (!st) return;
@@ -4415,48 +4952,57 @@ export default function App() {
           : item
       )
     );
-    const isTamuStaff = !isOwnerStaff && isTamuPosition(st.position);
-    const resolvedPos = isOwnerStaff
-      ? 'MANAGER CABANG'
-      : isTamuStaff
-      ? 'TAMU'
-      : st.position || 'STAF LAPANG';
-    const isFullBranchRole =
-      isOwnerStaff ||
-      isManagerTitlePosition(resolvedPos) ||
-      isMsaOrFsaPosition(resolvedPos) ||
-      isAsmenPosition(resolvedPos) ||
-      isTamuStaff;
-    const accessMode: 'FULL' | 'SELECTED' = isFullBranchRole
-      ? 'FULL'
-      : 'SELECTED';
-    const cleanStAssigned = String(st.assignedStaff || '').trim();
-    const assignedStaff =
-      accessMode === 'FULL'
-        ? 'ALL'
-        : cleanStAssigned && cleanStAssigned.toUpperCase() !== 'ALL'
-        ? cleanStAssigned
-        : st.name;
-    const roleLabel = isOwnerStaff
-      ? 'Manager Cabang'
-      : isTamuStaff
-      ? 'TAMU (Hanya Lihat)'
-      : accessMode === 'FULL'
-      ? `${resolvedPos} (Akses Full)`
-      : resolvedPos;
-    const idTitleLabel = isOwnerStaff
-      ? `${st.nik || ownerConfig.nik} · Manager Cabang`
-      : `${st.nik || '-'} · ${resolvedPos}`;
 
+    if (isOwnerStaff) {
+      const idTitleLabel = `${st.nik || ownerConfig.nik} · Manager Cabang`;
+      handleSwitchAccountRole(
+        st.name,
+        idTitleLabel,
+        'Manager Cabang',
+        st.nik || ownerConfig.nik,
+        'FULL',
+        'ALL',
+        st.savedSession !== false,
+        'MANAGER CABANG',
+        false
+      );
+      return;
+    }
+
+    // Simpan profil Manajer aktif sebelum masuk ke Mode Pratinjau Lokal
+    if (!profileRef.current.isLocalPreview) {
+      const snapshot: UserProfile = {
+        ...profileRef.current,
+        isLocalPreview: undefined,
+      };
+      setPreviewReturnProfile(snapshot);
+      previewReturnProfileRef.current = snapshot;
+      try {
+        sessionStorage.setItem(
+          PREVIEW_RETURN_PROFILE_STORAGE_KEY,
+          JSON.stringify(snapshot)
+        );
+      } catch {
+        // ignore sessionStorage error
+      }
+    }
+
+    const isTamuStaff = isTamuPosition(st.position);
+    const resolvedPos = isTamuStaff ? 'TAMU' : st.position || 'STAF LAPANG';
+    const roleLabel = `${resolvedPos} (Pratinjau)`;
+    const idTitleLabel = `${st.nik || '-'} · ${resolvedPos}`;
+
+    // Mode Pratinjau Lokal selalu mengunci & menyaring data khusus milik staf ini
     handleSwitchAccountRole(
       st.name,
       idTitleLabel,
       roleLabel,
       st.nik || '-',
-      accessMode,
-      assignedStaff,
+      'SELECTED',
+      st.name,
       st.savedSession !== false,
-      resolvedPos
+      resolvedPos,
+      true
     );
   };
 
@@ -4873,21 +5419,14 @@ export default function App() {
   if (isLoggedOut) {
     return (
       <>
-        {hasPendingUpdate && (
-          <div className="sticky top-0 z-50 bg-[#0f5c63] text-white px-4 py-2.5 shadow-md border-b border-teal-800">
-            <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs sm:text-sm font-bold">
-                <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />
-                <span>Pembaruan aplikasi tersedia, muat ulang sekarang</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => void applyUpdate()}
-                className="px-3.5 py-1.5 rounded-lg bg-white text-[#0f5c63] hover:bg-teal-50 text-xs font-extrabold shrink-0 cursor-pointer transition-colors"
-              >
-                Muat Ulang
-              </button>
-            </div>
+        {hasPendingUpdate && isAppOnline && !updateBannerDismissed && (
+          <div className="max-w-7xl mx-auto px-4 pt-3">
+            <AppUpdateBanner
+              visible={true}
+              isUpdating={isApplyingAppUpdate}
+              onUpdate={() => void applyUpdate()}
+              onDismiss={() => setUpdateBannerDismissed(true)}
+            />
           </div>
         )}
         <OfflineIndicator />
@@ -4944,12 +5483,19 @@ export default function App() {
               ? 'MANAGER CABANG'
               : payload.position || 'STAF LAPANG';
             const isTamuLogin = !isOwnerAccount && isTamuPosition(resolvedPos);
+            const overrideOnLogin = resolveStaffAccessOverride(
+              staffAccessOverridesRef.current,
+              payload.nik,
+              resolvedName
+            );
             const resolvedAccess: 'FULL' | 'SELECTED' =
               isOwnerAccount ||
               isManagerTitlePosition(resolvedPos) ||
               isMsaOrFsaPosition(resolvedPos) ||
               isAsmenPosition(resolvedPos) ||
-              isTamuLogin
+              isTamuLogin ||
+              overrideOnLogin === 'FULL' ||
+              (overrideOnLogin !== 'SELECTED' && payload.accessMode === 'FULL')
                 ? 'FULL'
                 : 'SELECTED';
             const cleanPayloadAssigned = String(
@@ -5059,6 +5605,14 @@ export default function App() {
               setOwnerConfig(nextOwnerConfig);
             }
 
+            setPreviewReturnProfile(null);
+            previewReturnProfileRef.current = null;
+            try {
+              sessionStorage.removeItem(PREVIEW_RETURN_PROFILE_STORAGE_KEY);
+            } catch {
+              // ignore sessionStorage error
+            }
+
             const nextLoggedInProfile: UserProfile = {
               ...profile,
               name: resolvedName,
@@ -5069,6 +5623,7 @@ export default function App() {
               accessMode: resolvedAccess,
               assignedStaff: resolvedAssigned,
               saveSession: payload.savedSession !== false,
+              isLocalPreview: undefined,
             };
             setProfile(nextLoggedInProfile);
 
@@ -5153,7 +5708,6 @@ export default function App() {
   return (
     <TableCustomizationContext.Provider value={tableCustomizationContextValue}>
     <div className="min-h-screen flex flex-col bg-[#F4F6F7] text-slate-900">
-      <OfflineIndicator />
       <FloatingNotificationBar
         notification={floatingNotif}
         onDismiss={() => setFloatingNotif(null)}
@@ -5193,19 +5747,31 @@ export default function App() {
         onLogout={handleLogout}
       />
 
-      {hasPendingUpdate && (
-        <div className="sticky top-0 z-40 bg-[#0f5c63] text-white px-4 py-2.5 shadow-md border-b border-teal-800">
-          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs sm:text-sm font-bold">
-              <RefreshCw className="w-4 h-4 shrink-0 animate-spin" />
-              <span>Pembaruan aplikasi tersedia, muat ulang sekarang</span>
+      {/* Banner Mode Pratinjau Staf (Pratinjau Lokal oleh Manajer) */}
+      {profile.isLocalPreview && (
+        <div className="sticky top-0 z-40 bg-amber-50 border-b border-amber-300/90 text-amber-950 px-3 sm:px-4 py-2.5 shadow-sm">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-amber-200/80 text-amber-900 shrink-0">
+                <Eye className="w-3.5 h-3.5" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-extrabold tracking-tight text-amber-950 truncate">
+                  Mode Pratinjau Staf: {profile.name}
+                </div>
+                <div className="text-[11px] text-amber-800 hidden sm:block">
+                  Data di semua menu sedang dikunci khusus untuk capaian milik{' '}
+                  {profile.name}.
+                </div>
+              </div>
             </div>
             <button
               type="button"
-              onClick={() => void applyUpdate()}
-              className="px-3.5 py-1.5 rounded-lg bg-white text-[#0f5c63] hover:bg-teal-50 text-xs font-extrabold shrink-0 cursor-pointer transition-colors"
+              onClick={handleExitLocalPreview}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0f5c63] hover:bg-[#0b464b] text-white text-xs font-extrabold shrink-0 cursor-pointer transition-colors shadow-xs"
             >
-              Muat Ulang
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span>Kembali ke Akun Manajer</span>
             </button>
           </div>
         </div>
@@ -5214,19 +5780,29 @@ export default function App() {
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
         {currentView === 'home' && (
-          <HomeView
-            profile={profile}
-            excelData={excelData}
-            admChecklist={admChecklist}
-            adminNotifications={adminNotifications}
-            cloudAccessStatus={cloudAccessStatus}
-            managerAssignedTargets={managerAssignedTargets}
-            monitoringColumns={monitoringColumns}
-            parColumns={parColumns}
-            pencairanColumns={pencairanColumns}
-            onNavigate={handleNavigate}
-            onOpenSettingsSection={handleOpenSettingsSection}
-          />
+          <>
+            <AppUpdateBanner
+              visible={
+                hasPendingUpdate && isAppOnline && !updateBannerDismissed
+              }
+              isUpdating={isApplyingAppUpdate}
+              onUpdate={() => void applyUpdate()}
+              onDismiss={() => setUpdateBannerDismissed(true)}
+            />
+            <HomeView
+              profile={profile}
+              excelData={excelData}
+              admChecklist={admChecklist}
+              adminNotifications={adminNotifications}
+              cloudAccessStatus={cloudAccessStatus}
+              managerAssignedTargets={managerAssignedTargets}
+              monitoringColumns={monitoringColumns}
+              parColumns={parColumns}
+              pencairanColumns={pencairanColumns}
+              onNavigate={handleNavigate}
+              onOpenSettingsSection={handleOpenSettingsSection}
+            />
+          </>
         )}
 
         {currentView === 'kalkulator' && (
@@ -5460,6 +6036,7 @@ export default function App() {
             sheets={excelData.sheets}
             profile={profile}
             admChecklist={admChecklist}
+            admLocalDrafts={admLocalDrafts}
             readOnly={isTamuGuest}
             canVerifyMonitoring={isManagerOrAdmin && !isTamuGuest}
             loggedInFieldStaff={loggedInFieldStaffForAdm}
@@ -5485,6 +6062,8 @@ export default function App() {
             }}
             onToggleDone={handleToggleAdmDone}
             onUpdateManualNote={handleUpdateAdmManualNote}
+            onUploadDrafts={handleUploadAdmDrafts}
+            isUploadingDrafts={isUploadingAdmDrafts}
             onVerifyReturnMonitoring={handleVerifyReturnMonitoring}
             onSyncNow={handleManualAdmSync}
             isSyncing={isManualAdmSyncing}
@@ -5970,9 +6549,20 @@ export default function App() {
             )
           );
 
+          const nextOverridesPos = mergeStaffAccessOverride(
+            staffAccessOverridesRef.current,
+            targetSt.nik,
+            targetSt.name,
+            nextAccessMode
+          );
+          staffAccessOverridesRef.current = nextOverridesPos;
+          setStaffAccessOverrides(nextOverridesPos);
+
           if (
-            targetSt.nik &&
-            normalizeNikText(profile.nik) === normalizeNikText(targetSt.nik)
+            (targetSt.nik &&
+              normalizeNikText(profile.nik) === normalizeNikText(targetSt.nik)) ||
+            profile.name.trim().toUpperCase() ===
+              targetSt.name.trim().toUpperCase()
           ) {
             setProfile((prev) => ({
               ...prev,
@@ -5986,6 +6576,10 @@ export default function App() {
               assignedStaff: nextAssigned,
             }));
           }
+
+          void syncBranchConfigIfAdmin({
+            staffAccessOverrides: nextOverridesPos,
+          });
 
           if (cloudUser && isCloudManagerCapable && targetSt.nik) {
             void upsertStaffDirectoryInCloud({
@@ -6088,25 +6682,74 @@ export default function App() {
               nextPatch.assignedStaff = 'ALL';
             }
             await updateApprovedMemberInCloud(member, nextPatch);
+            const resolvedMemberAccess: 'FULL' | 'SELECTED' =
+              nextPatch.accessMode || member.accessMode || 'SELECTED';
+            const resolvedMemberAssigned =
+              resolvedMemberAccess === 'FULL'
+                ? 'ALL'
+                : nextPatch.assignedStaff || member.assignedStaff || member.name;
+            const nextOverridesCloud = mergeStaffAccessOverride(
+              staffAccessOverridesRef.current,
+              member.nik,
+              member.name,
+              resolvedMemberAccess
+            );
+            staffAccessOverridesRef.current = nextOverridesCloud;
+            setStaffAccessOverrides(nextOverridesCloud);
+            void syncBranchConfigIfAdmin({
+              staffAccessOverrides: nextOverridesCloud,
+            });
+
             if (member.nik) {
+              const normMemberNik = normalizeNikText(member.nik);
+              setStaffList((prev) =>
+                prev.map((st) =>
+                  !st.isOwner && normalizeNikText(st.nik) === normMemberNik
+                    ? {
+                        ...st,
+                        position: nextPatch.position || st.position,
+                        team: nextPatch.position || st.team,
+                        accessMode: resolvedMemberAccess,
+                        assignedStaff: resolvedMemberAssigned,
+                      }
+                    : st
+                )
+              );
               const matchedLocal = staffList.find(
-                (st) => normalizeNikText(st.nik) === normalizeNikText(member.nik)
+                (st) => normalizeNikText(st.nik) === normMemberNik
               );
               if (matchedLocal && !matchedLocal.isOwner) {
                 void upsertStaffDirectoryInCloud({
                   nik: matchedLocal.nik,
                   name: matchedLocal.name,
                   position: nextPatch.position || matchedLocal.position,
-                  accessMode:
-                    nextPatch.accessMode || matchedLocal.accessMode || 'SELECTED',
-                  assignedStaff:
-                    nextPatch.assignedStaff ||
-                    matchedLocal.assignedStaff ||
-                    matchedLocal.name,
+                  accessMode: resolvedMemberAccess,
+                  assignedStaff: resolvedMemberAssigned,
                   savedSession: matchedLocal.savedSession !== false,
                   isOwner: false,
                 }).catch((err) => console.error(err));
               }
+            }
+
+            if (
+              !profile.isLocalPreview &&
+              ((member.nik &&
+                normalizeNikText(profile.nik) ===
+                  normalizeNikText(member.nik)) ||
+                profile.name.trim().toUpperCase() ===
+                  member.name.trim().toUpperCase())
+            ) {
+              const nextPosLabel = nextPatch.position || profile.position || 'STAF LAPANG';
+              setProfile((prev) => ({
+                ...prev,
+                position: nextPosLabel,
+                role:
+                  resolvedMemberAccess === 'FULL'
+                    ? `${nextPosLabel} (Akses Full)`
+                    : nextPosLabel,
+                accessMode: resolvedMemberAccess,
+                assignedStaff: resolvedMemberAssigned,
+              }));
             }
             showToast(
               'Akses Staf Diperbarui',
@@ -6303,6 +6946,18 @@ export default function App() {
             },
           ]);
 
+          const nextOverridesAdd = mergeStaffAccessOverride(
+            staffAccessOverridesRef.current,
+            cleanNik,
+            cleanName,
+            resolvedAccess
+          );
+          staffAccessOverridesRef.current = nextOverridesAdd;
+          setStaffAccessOverrides(nextOverridesAdd);
+          void syncBranchConfigIfAdmin({
+            staffAccessOverrides: nextOverridesAdd,
+          });
+
           if (cloudUser && isCloudManagerCapable) {
             void upsertStaffDirectoryInCloud({
               nik: cleanNik,
@@ -6354,13 +7009,34 @@ export default function App() {
                 : st
             )
           );
-          if (
-            profile.name.toUpperCase() === targetSt.name.toUpperCase()
-          ) {
+          const nextOverridesAccess = mergeStaffAccessOverride(
+            staffAccessOverridesRef.current,
+            targetSt.nik,
+            targetSt.name,
+            effectiveAccess
+          );
+          staffAccessOverridesRef.current = nextOverridesAccess;
+          setStaffAccessOverrides(nextOverridesAccess);
+          void syncBranchConfigIfAdmin({
+            staffAccessOverrides: nextOverridesAccess,
+          });
+
+          const isSameActiveProfile =
+            (targetSt.nik &&
+              normalizeNikText(profile.nik) ===
+                normalizeNikText(targetSt.nik)) ||
+            profile.name.trim().toUpperCase() ===
+              targetSt.name.trim().toUpperCase();
+          if (!profile.isLocalPreview && isSameActiveProfile) {
+            const basePos = targetSt.position || profile.position || 'STAF LAPANG';
             setProfile((prev) => ({
               ...prev,
               accessMode: effectiveAccess,
               assignedStaff: effectiveAssigned,
+              role:
+                effectiveAccess === 'FULL'
+                  ? `${basePos} (Akses Full)`
+                  : basePos,
             }));
           }
           if (

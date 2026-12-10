@@ -582,7 +582,10 @@ export function AuthView({
         const resolvedAccessMode: 'FULL' | 'SELECTED' =
           isMsaOrFsaPosition(resolvedPosition) ||
           isAsmenPosition(resolvedPosition) ||
-          isRegisteredTamu
+          isRegisteredTamu ||
+          entry.accessMode === 'FULL' ||
+          localMatch?.accessMode === 'FULL' ||
+          cloudMatch?.accessMode === 'FULL'
             ? 'FULL'
             : 'SELECTED';
         const candidateAssigned = String(
@@ -653,7 +656,8 @@ export function AuthView({
             const resolvedAccess: 'FULL' | 'SELECTED' =
               isMsaOrFsaPosition(resolvedPos) ||
               isAsmenPosition(resolvedPos) ||
-              isRegisteredTamu
+              isRegisteredTamu ||
+              dirEntry.accessMode === 'FULL'
                 ? 'FULL'
                 : 'SELECTED';
             const dirAssigned = String(dirEntry.assignedStaff || '').trim();
@@ -769,7 +773,8 @@ export function AuthView({
           const resolvedAccess: 'FULL' | 'SELECTED' =
             isMsaOrFsaPosition(resolvedPos) ||
             isAsmenPosition(resolvedPos) ||
-            isRegisteredTamu
+            isRegisteredTamu ||
+            found.accessMode === 'FULL'
               ? 'FULL'
               : 'SELECTED';
           const foundAssigned = String(found.assignedStaff || '').trim();

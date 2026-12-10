@@ -8,9 +8,12 @@ import {
 import {
   doc,
   getDocFromServer,
+  getFirestore,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  persistentSingleTabManager,
+  type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -18,15 +21,35 @@ export const BOOTSTRAP_ADMIN_EMAIL = 'aing.kumah4@gmail.com';
 
 const app = initializeApp(firebaseConfig);
 
-export const db = initializeFirestore(
-  app,
-  {
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager(),
-    }),
-  },
-  firebaseConfig.firestoreDatabaseId
-);
+function createResilientFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentSingleTabManager(undefined),
+          }),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
+  }
+}
+
+export const db = createResilientFirestore();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -39,6 +62,11 @@ export async function ensureFirebaseAuth(options?: {
 }): Promise<User | null> {
   const allowAnonymous = options?.allowAnonymous ?? true;
   const forceRefreshToken = options?.forceRefreshToken ?? false;
+
+  // Saat perangkat sedang offline (mode pesawat), jangan blokir / paksa panggilan jaringan Auth
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return auth.currentUser;
+  }
 
   if (pendingAuthEnsurePromise && !forceRefreshToken) {
     return pendingAuthEnsurePromise;
@@ -53,12 +81,19 @@ export async function ensureFirebaseAuth(options?: {
       // Ignore authStateReady errors and inspect currentUser directly
     }
 
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return auth.currentUser;
+    }
+
     let current = auth.currentUser;
     if (current) {
       try {
         await current.getIdToken(forceRefreshToken);
         return current;
       } catch {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          return auth.currentUser;
+        }
         try {
           await current.getIdToken(true);
           return current;
@@ -70,6 +105,9 @@ export async function ensureFirebaseAuth(options?: {
     }
 
     if (!current && allowAnonymous) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return auth.currentUser;
+      }
       try {
         const cred = await signInAnonymously(auth);
         current = cred.user;

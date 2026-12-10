@@ -6,7 +6,9 @@ import type {
   UserProfile,
 } from '../types/branch';
 import {
+  buildStableAdmChecklistKey,
   createGlobalStaffSessionFilter,
+  getAdmChecklistEntry,
   getMonitoringRowFields,
   getParRowFields,
   getSheetRowsCaseInsensitive,
@@ -258,11 +260,20 @@ export function getStaffReminderSummary(
       return;
     }
 
-    const rowKey = `ADM_${idx}_${namaAnggota}_${center}`.replace(
+    const legacyKey = `ADM_${idx}_${namaAnggota}_${center}`.replace(
       /[^a-zA-Z0-9_]/g,
       '_'
     );
-    const checkState = admChecklist[rowKey] || { done: false, note: '' };
+    const stableKey = buildStableAdmChecklistKey(
+      'Kekurangan Adm',
+      namaAnggota,
+      center
+    );
+    const checkState = getAdmChecklistEntry(
+      admChecklist,
+      stableKey,
+      legacyKey
+    ) || { done: false, note: '' };
     if (checkState.done) return;
 
     pendingAdmTotal += 1;
@@ -296,11 +307,20 @@ export function getStaffReminderSummary(
       return;
     }
 
-    const rowKey = `MON_${idx}_${namaAnggota}_${center}`.replace(
+    const legacyKey = `MON_${idx}_${namaAnggota}_${center}`.replace(
       /[^a-zA-Z0-9_]/g,
       '_'
     );
-    const checkState = admChecklist[rowKey] || { done: false, note: '' };
+    const stableKey = buildStableAdmChecklistKey(
+      'Monitoring',
+      namaAnggota,
+      center
+    );
+    const checkState = getAdmChecklistEntry(
+      admChecklist,
+      stableKey,
+      legacyKey
+    ) || { done: false, note: '' };
     if (isMonitoringItemCompleted(statusMonitoring, checkState)) return;
 
     if (

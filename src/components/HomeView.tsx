@@ -24,8 +24,10 @@ import type {
 } from '../types/branch';
 import { normalizeNikText } from '../utils/authCrypto';
 import {
+  buildStableAdmChecklistKey,
   createGlobalStaffSessionFilter,
   getAccessibleRekapRows,
+  getAdmChecklistEntry,
   getMonitoringRowFields,
   getParRowFields,
   getPencairanRowFields,
@@ -103,13 +105,14 @@ export function HomeView({
         namaStaf: staf,
         statusMonitoring,
       } = getMonitoringRowFields(r, monitoringColumns);
-      const rowKey = `MON_${idx}_${anggota}_${center}`.replace(
+      const legacyKey = `MON_${idx}_${anggota}_${center}`.replace(
         /[^a-zA-Z0-9_]/g,
         '_'
       );
+      const stableKey = buildStableAdmChecklistKey('Monitoring', anggota, center);
       const isDone = isMonitoringItemCompleted(
         statusMonitoring,
-        admChecklist[rowKey]
+        getAdmChecklistEntry(admChecklist, stableKey, legacyKey)
       );
       return {
         anggota,
@@ -335,8 +338,8 @@ export function HomeView({
     },
     {
       id: 'lainlain',
-      title: 'Lain - Lain',
-      subtitle: 'Catatan cabang & data tambahan',
+      title: 'Target',
+      subtitle: 'Input rencana target & laporan capaian',
       icon: LayoutGrid,
       iconBoxClass: 'bg-indigo-50 text-indigo-600',
       subtitleClass: 'text-slate-500',

@@ -261,14 +261,11 @@ export function LainLainView({
   isManagerOrAdmin,
   readOnly = false,
   cloudUserUid,
-  branchNotes,
   staffTargets,
   onValidationError,
   onSubmitTarget,
   onDeleteTarget,
   onClearAllTargets,
-  onAddNote,
-  onDeleteNote,
   eligibleTargetStaff = [],
   managerAssignedTargets = [],
   onSaveAssignedTarget,
@@ -279,7 +276,6 @@ export function LainLainView({
   onResetParThresholds,
 }: LainLainViewProps) {
   const { getCustomHeader } = useTableCustomization();
-  const [noteInput, setNoteInput] = useState('');
   const sessionFilter = useMemo(
     () => createGlobalStaffSessionFilter(profile),
     [profile]
@@ -295,6 +291,16 @@ export function LainLainView({
         (sessionFilter.roleScope === 'MANAJER' ||
           sessionFilter.roleScope === 'ASMEN')
     ) && !effectiveReadOnly;
+
+  const [targetPageTab, setTargetPageTab] = useState<'input' | 'laporan'>(() =>
+    effectiveIsManager || effectiveReadOnly ? 'laporan' : 'input'
+  );
+
+  useEffect(() => {
+    setTargetPageTab(
+      effectiveIsManager || effectiveReadOnly ? 'laporan' : 'input'
+    );
+  }, [effectiveIsManager, effectiveReadOnly]);
 
   // Standar Ambang Batas Kesehatan PAR (khusus MANAJER & ASMEN)
   const resolvedParThresholds = useMemo(
@@ -620,6 +626,9 @@ export function LainLainView({
           ? sessionFilter.matches(item.staffName)
           : item.staffName.trim().toUpperCase() === activeName;
         const isOwn = sameByNik || sameStaffName;
+        if (profile.isLocalPreview) {
+          return isOwn;
+        }
         if (cloudUserUid && !effectiveIsManager) {
           return (
             isOwn &&
@@ -644,9 +653,29 @@ export function LainLainView({
     cloudUserUid,
     profile.name,
     profile.nik,
+    profile.isLocalPreview,
     effectiveIsManager,
     sessionFilter,
   ]);
+
+  // Jumlah unik staf yang sudah mengirim target (untuk badge Tab Laporan)
+  const totalSentStaffCount = useMemo(() => {
+    const seen = new Set<string>();
+    return staffTargets
+      .filter((item) => item.status === 'SENT')
+      .filter((item) => {
+        const key = (item.staffName || '').trim().toUpperCase();
+        if (!key) return true;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).length;
+  }, [staffTargets]);
+
+  const laporanBadgeCount =
+    effectiveIsManager || effectiveReadOnly
+      ? totalSentStaffCount
+      : myTargets.length;
 
   // Manajer: tabel laporan yang otomatis masuk dari staf (hanya data terbaru per staf)
   const managerSentTargets = useMemo(() => {
@@ -925,27 +954,68 @@ export function LainLainView({
     }
   };
 
-  const handleNoteSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = noteInput.trim();
-    if (!trimmed) return;
-    onAddNote(trimmed);
-    setNoteInput('');
-  };
-
   return (
     <section className="animate-view space-y-6">
-      <div>
-        <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-          Lain - Lain &amp; Target Operasional
-        </h1>
-        <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-          Capaian lainnya dan input target
-        </p>
+      <div className="space-y-3.5">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+            Target &amp; Rencana Operasional
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            Penetapan target, input rencana staf &amp; laporan capaian
+          </p>
+        </div>
+
+        {/* 2 Tab Navigasi (Segmented Control: Penuh di HP, Ringkas di Desktop) */}
+        <div
+          role="tablist"
+          aria-label="Navigasi Halaman Target"
+          className="grid grid-cols-2 sm:inline-grid sm:grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200 w-full sm:w-auto"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={targetPageTab === 'input'}
+            onClick={() => setTargetPageTab('input')}
+            className={`flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 sm:py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              targetPageTab === 'input'
+                ? 'bg-white text-[#0f5c63] shadow-xs border border-slate-200'
+                : 'text-slate-600 hover:text-slate-900 border border-transparent'
+            }`}
+          >
+            <Target className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Input Target</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={targetPageTab === 'laporan'}
+            onClick={() => setTargetPageTab('laporan')}
+            className={`flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2.5 sm:py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+              targetPageTab === 'laporan'
+                ? 'bg-white text-[#0f5c63] shadow-xs border border-slate-200'
+                : 'text-slate-600 hover:text-slate-900 border border-transparent'
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Laporan</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold tabular-nums shrink-0 ${
+                targetPageTab === 'laporan'
+                  ? 'bg-teal-50 text-[#0f5c63] border border-teal-200'
+                  : 'bg-slate-200/80 text-slate-700'
+              }`}
+            >
+              {laporanBadgeCount}
+            </span>
+          </button>
+        </div>
       </div>
 
+      {/* ================= TAB 1: INPUT TARGET ================= */}
       {/* PENETAPAN TARGET STAF (KHUSUS MANAJER & ASMEN) */}
-      {effectiveIsManager && !effectiveReadOnly && (
+      {targetPageTab === 'input' && effectiveIsManager && !effectiveReadOnly && (
         <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-100">
             <div className="flex items-start gap-2.5">
@@ -1652,7 +1722,7 @@ export function LainLainView({
       )}
 
       {/* TARGET DARI MANAJER / ASMEN (KHUSUS AKUN STAF TERISOLASI PER NIK) */}
-      {!effectiveIsManager && !effectiveReadOnly && (
+      {targetPageTab === 'input' && !effectiveIsManager && !effectiveReadOnly && (
         <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 space-y-3.5">
           <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-100">
             <div className="flex items-start gap-2.5">
@@ -1767,9 +1837,9 @@ export function LainLainView({
       )}
 
       {/* FORM INPUT TARGET OPERASIONAL STAF (RINGKAS DI HP & WAJIB ISI SEMUA) */}
-      {!readOnly && (
+      {targetPageTab === 'input' && !readOnly && (
         <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
               Form Input Target Staf
@@ -1778,10 +1848,26 @@ export function LainLainView({
               Semua kolom wajib diisi (ketik 0 atau - jika nihil)
             </p>
           </div>
-          <span className="text-xs font-semibold text-[#0f5c63]">
-            {profile.name}
-            {profile.nik && profile.nik !== '-' ? ` · ${profile.nik}` : ''}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-[#0f5c63]">
+              {profile.name}
+              {profile.nik && profile.nik !== '-' ? ` · ${profile.nik}` : ''}
+            </span>
+            {myTargets.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setTargetPageTab('laporan')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-bold transition-colors cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Terkirim · Lihat Laporan</span>
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
+                <span>Belum Dikirim</span>
+              </span>
+            )}
+          </div>
         </div>
 
         <form onSubmit={handleTargetSubmit} noValidate className="space-y-3">
@@ -2282,19 +2368,61 @@ export function LainLainView({
             </button>
           </div>
         </form>
+      </div>
+      )}
 
-        {/* Rekapitulasi Inputan Staf (tampil setelah tombol Simpan & Kirim) */}
-        <div className="pt-3 border-t border-slate-100 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs sm:text-sm font-extrabold text-slate-800">
-              Rekapitulasi Inputan Staf ({myTargets.length})
-            </h3>
+      {targetPageTab === 'input' && readOnly && (
+        <div className="bg-white rounded-2xl p-6 border border-slate-200/80 text-center space-y-2">
+          <div className="text-sm font-extrabold text-slate-800">
+            Mode Hanya Lihat
+          </div>
+          <p className="text-xs text-slate-500">
+            Akun Anda hanya dapat melihat rekap laporan target pada tab{' '}
+            <strong>Laporan</strong>.
+          </p>
+          <button
+            type="button"
+            onClick={() => setTargetPageTab('laporan')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white text-xs font-bold cursor-pointer transition-colors"
+          >
+            <ClipboardList className="w-3.5 h-3.5" />
+            <span>Buka Tab Laporan</span>
+          </button>
+        </div>
+      )}
+
+      {/* ================= TAB 2: LAPORAN ================= */}
+      {/* REKAPITULASI INPUTAN STAF (STAF MELIHAT LAPORANNYA SENDIRI; MANAJER MELIHAT JIKA PERNAH INPUT) */}
+      {targetPageTab === 'laporan' &&
+        !readOnly &&
+        (!effectiveIsManager || myTargets.length > 0) && (
+        <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+                Rekapitulasi Inputan Staf ({myTargets.length})
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                Laporan target operasional terbaru yang telah Anda kirim
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTargetPageTab('input')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0f5c63] text-xs font-bold transition-colors cursor-pointer"
+            >
+              <Target className="w-3.5 h-3.5" />
+              <span>{myTargets.length > 0 ? 'Perbarui Target' : 'Isi Target'}</span>
+            </button>
           </div>
 
           {myTargets.length === 0 ? (
-            <div className="py-6 text-center text-xs text-slate-400 bg-slate-50 rounded-xl border border-slate-200/60">
-              Belum ada target yang dikirim. Isi form di atas lalu tekan{' '}
-              <strong>Simpan &amp; Kirim</strong>.
+            <div className="py-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-200/60 space-y-2.5">
+              <div>
+                Belum ada target yang dikirim. Silakan isi form di tab{' '}
+                <strong>Input Target</strong> lalu tekan{' '}
+                <strong>Simpan &amp; Kirim</strong>.
+              </div>
             </div>
           ) : (
             <div className="space-y-3">
@@ -2622,11 +2750,10 @@ export function LainLainView({
             </div>
           )}
         </div>
-      </div>
       )}
 
       {/* TABEL LAPORAN TARGET KESELURUHAN (MANAJER / MSA / FSA & READ-ONLY TAMU) */}
-      {(effectiveIsManager || effectiveReadOnly) && (
+      {targetPageTab === 'laporan' && (effectiveIsManager || effectiveReadOnly) && (
         <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
@@ -3476,59 +3603,6 @@ export function LainLainView({
           </div>
         </div>
       )}
-
-      {/* Pengumuman & Catatan */}
-      <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 space-y-4">
-        <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-          Catatan &amp; Pengumuman Cabang
-        </h2>
-
-        {!readOnly && (
-          <form onSubmit={handleNoteSubmit} className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={noteInput}
-              onChange={(e) => setNoteInput(e.target.value)}
-              placeholder="Tulis pengumuman atau catatan cabang baru..."
-              className="flex-1 text-xs sm:text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-[#0f5c63] outline-none min-h-[42px]"
-            />
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Tambah Catatan</span>
-            </button>
-          </form>
-        )}
-
-        <div className="divide-y divide-slate-100 border-t border-slate-100">
-          {branchNotes.length === 0 ? (
-            <div className="py-6 text-center text-xs text-slate-400">
-              Belum ada catatan cabang.
-            </div>
-          ) : (
-            branchNotes.map((note, idx) => (
-              <div
-                key={`${idx}_${note.slice(0, 10)}`}
-                className="py-3 flex items-center justify-between gap-4 text-xs sm:text-sm"
-              >
-                <span className="text-slate-700 leading-relaxed">{note}</span>
-                {!readOnly && (
-                  <button
-                    type="button"
-                    onClick={() => onDeleteNote(idx)}
-                    className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-800 font-semibold text-xs px-2 py-1 rounded-lg hover:bg-rose-50 transition-colors shrink-0 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Hapus</span>
-                  </button>
-                )}
-              </div>
-            ))
-          )}
-        </div>
-      </div>
     </section>
   );
 }

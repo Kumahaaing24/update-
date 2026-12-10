@@ -676,7 +676,7 @@ export function AnalisaView({
             >
               <UserCheck className="w-4 h-4 shrink-0" />
               <span>
-                Staf Sudah Isi Target:{' '}
+                Kepatuhan Input Target:{' '}
                 {formatNumberID(report.planComparison.submittedCount)}/
                 {formatNumberID(report.planComparison.totalExpectedStaff)} Orang
               </span>
@@ -924,7 +924,7 @@ export function AnalisaView({
             <div className="rounded-xl bg-amber-50/70 border border-amber-200 px-4 py-3 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <span className="font-extrabold">
-                  Staf belum isi target bulan ini (
+                  Staf belum isi rencana pada menu Target (
                   {formatNumberID(
                     report.planComparison.unsubmittedStaffNames.length
                   )}
@@ -940,7 +940,7 @@ export function AnalisaView({
                   onClick={() => onNavigate('lainlain')}
                   className="text-xs font-bold text-[#0f5c63] hover:underline whitespace-nowrap self-start sm:self-auto cursor-pointer"
                 >
-                  Buka Input Target →
+                  Buka Menu Target →
                 </button>
               )}
             </div>
@@ -949,7 +949,7 @@ export function AnalisaView({
               <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-4 py-2.5 text-xs font-semibold text-emerald-800 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>
-                  Mantap! Semua staf aktif cabang sudah mengisi target bulan ini.
+                  Mantap! Semua staf aktif cabang sudah mengisi rencana pada menu Target.
                 </span>
               </div>
             )
@@ -973,8 +973,8 @@ export function AnalisaView({
               </div>
               <p className="text-xs text-amber-800/90 leading-relaxed">
                 {isLockedFieldStaff
-                  ? 'Yuk isi dulu target AM, AK, PAR, dan Monitoring kamu biar perbandingan Target vs Hasil Nyata langsung kelihatan lengkap!'
-                  : `Staf ${report.scopeLabel} belum mengisi target bulan ini.`}
+                  ? 'Yuk isi dulu target AM, AK, PAR, dan Monitoring kamu pada menu Target biar perbandingan Target vs Hasil Nyata langsung kelihatan lengkap!'
+                  : `Staf ${report.scopeLabel} belum mengisi rencana target bulan ini pada menu Target.`}
               </p>
             </div>
             {!effectiveReadOnly && onNavigate && (

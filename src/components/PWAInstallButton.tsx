@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   Download,
   RefreshCw,
   Smartphone,
+  Sparkles,
   Wifi,
   WifiOff,
   X,
@@ -154,7 +155,7 @@ export function PWAInstallButton({ variant = 'hero' }: PWAInstallButtonProps) {
 }
 
 export function OfflineReadinessBadge() {
-  const { isOnline, isOfflineReady, hasPendingUpdate, applyUpdate } =
+  const { isOnline, isOfflineReady, hasPendingUpdate, isUpdating, applyUpdate } =
     usePWAOfflineStatus();
 
   return (
@@ -174,14 +175,19 @@ export function OfflineReadinessBadge() {
         </span>
       </div>
 
-      {hasPendingUpdate ? (
+      {isOnline && hasPendingUpdate ? (
         <button
           type="button"
+          disabled={isUpdating}
           onClick={() => void applyUpdate()}
-          className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-[#0891b2] text-white hover:bg-[#0e7490] cursor-pointer"
+          className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-[#0f5c63] text-white hover:bg-[#0b474d] disabled:opacity-75 cursor-pointer"
         >
-          <RefreshCw className="w-3 h-3" />
-          <span>Muat Ulang Versi Baru</span>
+          <RefreshCw
+            className={`w-3 h-3 ${isUpdating ? 'animate-spin' : ''}`}
+          />
+          <span>
+            {isUpdating ? 'Memperbarui aplikasi...' : 'Update Sekarang'}
+          </span>
         </button>
       ) : (
         <span className="text-[11px] font-semibold text-slate-500 inline-flex items-center gap-1">
@@ -202,44 +208,118 @@ export function OfflineReadinessBadge() {
   );
 }
 
+interface AppUpdateBannerProps {
+  visible: boolean;
+  isUpdating: boolean;
+  onUpdate: () => void;
+  onDismiss: () => void;
+}
+
+export function AppUpdateBanner({
+  visible,
+  isUpdating,
+  onUpdate,
+  onDismiss,
+}: AppUpdateBannerProps) {
+  if (!visible) return null;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-2xl border border-teal-300/80 bg-gradient-to-r from-[#e6f6f7] via-[#f2fbfb] to-amber-50/90 px-3.5 py-3 sm:px-4 sm:py-3 shadow-sm animate-view"
+    >
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-4">
+        <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+          <span className="w-8 h-8 rounded-xl bg-amber-100 border border-amber-200/90 text-amber-700 flex items-center justify-center shrink-0 mt-0.5 sm:mt-0">
+            {isUpdating ? (
+              <RefreshCw className="w-4 h-4 animate-spin text-[#0f5c63]" />
+            ) : (
+              <Sparkles className="w-4 h-4" />
+            )}
+          </span>
+          <p className="text-xs sm:text-sm leading-snug text-slate-700">
+            <strong className="font-extrabold text-[#0f5c63]">
+              Update Tersedia
+            </strong>{' '}
+            <span className="text-slate-400 font-bold" aria-hidden="true">
+              ·
+            </span>{' '}
+            <span className="font-medium text-slate-700">
+              Versi terbaru mY Branch. siap digunakan.
+            </span>
+          </p>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={isUpdating}
+            onClick={onUpdate}
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] active:scale-[0.98] disabled:opacity-80 disabled:cursor-wait text-white text-xs sm:text-sm font-extrabold shadow-xs transition-all cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 shrink-0 ${
+                isUpdating ? 'animate-spin' : ''
+              }`}
+            />
+            <span>
+              {isUpdating ? 'Memperbarui aplikasi...' : 'Update Sekarang'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isUpdating}
+            onClick={onDismiss}
+            aria-label="Tutup pemberitahuan pembaruan nanti"
+            className="inline-flex items-center justify-center gap-1 min-h-[38px] px-2.5 sm:px-3 py-2 rounded-xl border border-slate-300/80 bg-white/85 hover:bg-white text-slate-600 hover:text-slate-900 disabled:opacity-50 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <X className="w-3.5 h-3.5 shrink-0" />
+            <span>Nanti</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function OfflineStatusBadge() {
+  const isOnline = useOnlineStatus();
+
+  if (isOnline) {
+    return null;
+  }
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      title="Aplikasi berjalan dari cache lokal perangkat. Perubahan akan tersinkron otomatis saat kembali online."
+      className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-300/45 text-amber-100 text-[10px] sm:text-[11px] font-bold whitespace-nowrap shrink-0"
+    >
+      <WifiOff className="w-3 h-3 shrink-0 text-amber-200" />
+      <span>Offline · Data Lokal</span>
+    </div>
+  );
+}
+
 export function OfflineIndicator() {
   const isOnline = useOnlineStatus();
-  const wasOfflineRef = useRef(false);
-  const [justReconnected, setJustReconnected] = useState(false);
 
-  useEffect(() => {
-    if (!isOnline) {
-      wasOfflineRef.current = true;
-      setJustReconnected(false);
-      return;
-    }
-    if (wasOfflineRef.current) {
-      wasOfflineRef.current = false;
-      setJustReconnected(true);
-      const timer = setTimeout(() => setJustReconnected(false), 3500);
-      return () => clearTimeout(timer);
-    }
-  }, [isOnline]);
-
-  if (!isOnline) {
-    return (
-      <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg">
-        <WifiOff className="w-4 h-4 shrink-0" />
-        <span>
-          Mode Offline · Data cabang &amp; kalkulator aktif dari perangkat
-        </span>
-      </div>
-    );
+  if (isOnline) {
+    return null;
   }
 
-  if (justReconnected) {
-    return (
-      <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-xl bg-[#0f5c63] px-3.5 py-2 text-xs font-semibold text-white shadow-lg">
-        <Wifi className="w-4 h-4 shrink-0" />
-        <span>Kembali Online · Sinkronisasi otomatis aktif</span>
-      </div>
-    );
-  }
-
-  return null;
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      title="Aplikasi berjalan dari cache lokal perangkat."
+      className="fixed top-3 right-3 z-50 inline-flex items-center gap-1.5 rounded-lg bg-amber-50/95 border border-amber-300/90 px-2.5 py-1 text-[11px] font-bold text-amber-900 shadow-sm backdrop-blur-xs"
+    >
+      <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+      <span>Offline · Data Lokal</span>
+    </div>
+  );
 }

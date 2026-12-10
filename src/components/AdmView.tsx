@@ -7,16 +7,21 @@ import {
   FileWarning,
   RefreshCw,
   Search,
+  Upload,
+  X,
 } from 'lucide-react';
 import type {
   AdmChecklistMap,
+  AdmLocalDraftMap,
   ExcelSheetsMap,
   MonitoringColumnsConfig,
   UserProfile,
 } from '../types/branch';
 import {
+  buildStableAdmChecklistKey,
   createGlobalStaffSessionFilter,
   DEFAULT_MONITORING_COLUMNS,
+  getAdmChecklistEntry,
   getMonitoringAdminNoteExcel,
   getMonitoringCompletedAtExcel,
   getMonitoringKeteranganExcel,
@@ -52,6 +57,7 @@ interface AdmViewProps {
   sheets: ExcelSheetsMap;
   profile: UserProfile;
   admChecklist: AdmChecklistMap;
+  admLocalDrafts?: AdmLocalDraftMap;
   readOnly?: boolean;
   canVerifyMonitoring?: boolean;
   loggedInFieldStaff?: LoggedInFieldStaffInfo[];
@@ -66,9 +72,12 @@ interface AdmViewProps {
     center: string,
     staffName: string,
     systemNote: string,
-    manualNote?: string
+    manualNote?: string,
+    legacyKey?: string
   ) => void;
   onUpdateManualNote: (rowKey: string, note: string) => void;
+  onUploadDrafts?: () => Promise<void> | void;
+  isUploadingDrafts?: boolean;
   onVerifyReturnMonitoring?: (
     rowKey: string,
     adminNote: string,
@@ -100,6 +109,7 @@ export function AdmView({
   sheets,
   profile,
   admChecklist,
+  admLocalDrafts = {},
   readOnly = false,
   canVerifyMonitoring = false,
   loggedInFieldStaff = [],
@@ -108,6 +118,8 @@ export function AdmView({
   onResetMonitoringColumns,
   onToggleDone,
   onUpdateManualNote,
+  onUploadDrafts,
+  isUploadingDrafts = false,
   onVerifyReturnMonitoring,
   onSyncNow,
   isSyncing = false,
@@ -118,6 +130,14 @@ export function AdmView({
   const [searchCompletedMon, setSearchCompletedMon] = useState<string>('');
   const [filterTodayOnly, setFilterTodayOnly] = useState<boolean>(false);
   const todayWeekday = useMemo(() => getTodayIndonesianWeekday(), []);
+  const normTodayWeekday = useMemo(
+    () => normalizeIndonesianWeekday(todayWeekday).trim().toLowerCase(),
+    [todayWeekday]
+  );
+  const draftCount = useMemo(
+    () => Object.keys(admLocalDrafts || {}).length,
+    [admLocalDrafts]
+  );
   const { getCustomHeader, tableCustomizations } = useTableCustomization();
   const completedKeteranganColLetter = useMemo(
     () =>
@@ -212,31 +232,55 @@ export function AdmView({
             ? cols[5]
             : r['KETERANAN'] || r['KETERANGAN'] || '-'
         ).trim();
-        const rowKey = `ADM_${idx}_${namaAnggota}_${center}`.replace(
+        const legacyKey = `ADM_${idx}_${namaAnggota}_${center}`.replace(
           /[^a-zA-Z0-9_]/g,
           '_'
         );
-        const checkState = admChecklist[rowKey] || { done: false, note: '' };
+        const stableKey = buildStableAdmChecklistKey(
+          'Kekurangan Adm',
+          namaAnggota,
+          center
+        );
+        const checkState = getAdmChecklistEntry(
+          admChecklist,
+          stableKey,
+          legacyKey
+        ) || { done: false, note: '' };
+        const draftEntry = admLocalDrafts[stableKey];
+        const isDraft = Boolean(draftEntry);
         const isDone = Boolean(checkState.done);
-        const completedAt = isDone ? String(checkState.completedAt || '') : '';
+        const completedAt = isDraft
+          ? String(draftEntry?.completedAt || '')
+          : isDone
+          ? String(checkState.completedAt || '')
+          : '';
         const completedAtSearch = formatTwoLineDateSearchText(completedAt);
         const scheduleDay =
           parseAndFormatDateParts(rawTgl)?.dayName ||
           normalizeIndonesianWeekday(rawTgl);
+        const manualNote = draftEntry
+          ? String(draftEntry.manualNote || '')
+          : String(admChecklist[stableKey]?.note ?? checkState.note ?? '');
 
         return {
-          rowKey,
+          rowKey: stableKey,
+          legacyKey,
           namaAnggota,
           center,
           rawTgl,
           scheduleDay,
+          isTodaySchedule:
+            Boolean(normTodayWeekday) &&
+            normalizeIndonesianWeekday(scheduleDay).trim().toLowerCase() ===
+              normTodayWeekday,
           hariTglSearch: formatTwoLineDateSearchText(rawTgl),
           keterangan,
           namaStaf,
           done: isDone,
+          isDraft,
           completedAt,
           completedAtSearch,
-          manualNote: checkState.note || '',
+          manualNote,
         };
       })
       .filter(
@@ -246,11 +290,11 @@ export function AdmView({
           !isSummaryRow(item.namaAnggota) &&
           sessionFilter.matches(item.namaStaf)
       );
-  }, [sheets, admChecklist, sessionFilter]);
+  }, [sheets, admChecklist, admLocalDrafts, sessionFilter, normTodayWeekday]);
 
   const filteredAdm = useMemo(() => {
     const base = filterTodayOnly
-      ? validAdm.filter((item) => item.scheduleDay === todayWeekday)
+      ? validAdm.filter((item) => item.isTodaySchedule)
       : validAdm;
     const q = admSearchQuery.trim().toLowerCase();
     if (!q) return base;
@@ -264,7 +308,7 @@ export function AdmView({
         item.completedAtSearch.toLowerCase().includes(q) ||
         item.manualNote.toLowerCase().includes(q)
     );
-  }, [validAdm, admSearchQuery, filterTodayOnly, todayWeekday]);
+  }, [validAdm, admSearchQuery, filterTodayOnly]);
 
   const {
     scopedMonTotal,
@@ -286,11 +330,27 @@ export function AdmView({
           colRNote,
           statusMonitoring,
         } = getMonitoringRowFields(r, effectiveMonCols);
-        const rowKey = `MON_${idx}_${namaAnggota}_${center}`.replace(
+        const legacyKey = `MON_${idx}_${namaAnggota}_${center}`.replace(
           /[^a-zA-Z0-9_]/g,
           '_'
         );
-        const checkState = admChecklist[rowKey] || { done: false, note: '' };
+        const stableKey = buildStableAdmChecklistKey(
+          'Monitoring',
+          namaAnggota,
+          center
+        );
+        const checkState = getAdmChecklistEntry(
+          admChecklist,
+          stableKey,
+          legacyKey
+        ) || { done: false, note: '' };
+        const activeChecklistKey = admChecklist[stableKey]?.done
+          ? stableKey
+          : admChecklist[legacyKey]?.done
+          ? legacyKey
+          : stableKey;
+        const draftEntry = admLocalDrafts[stableKey];
+        const isDraft = Boolean(draftEntry);
         const isCompleted = isMonitoringItemCompleted(
           statusMonitoring,
           checkState
@@ -312,7 +372,9 @@ export function AdmView({
           liveCompletedAt || (isCompleted ? excelCompletedAt : '');
         const completedAtSearch =
           formatTwoLineDateSearchText(effectiveCompletedAt);
-        const manualNote = String(checkState.note || '');
+        const manualNote = draftEntry
+          ? String(draftEntry.manualNote || '')
+          : String(admChecklist[stableKey]?.note ?? checkState.note ?? '');
         const excelKeteranganNote = getMonitoringKeteranganExcel(
           r,
           completedKeteranganColLetter
@@ -326,13 +388,19 @@ export function AdmView({
 
         return {
           rawRow: r,
-          rowKey,
+          rowKey: stableKey,
+          legacyKey,
+          activeChecklistKey,
           center,
           namaAnggota,
           jenisPinjaman,
           rawTglCair,
           hari,
           scheduleDay,
+          isTodaySchedule:
+            Boolean(normTodayWeekday) &&
+            normalizeIndonesianWeekday(scheduleDay).trim().toLowerCase() ===
+              normTodayWeekday,
           tglCairSearch,
           namaStaf,
           poin,
@@ -343,6 +411,7 @@ export function AdmView({
           displayAdminNote,
           returnedByAdmin,
           isCompleted,
+          isDraft,
           completedAt: effectiveCompletedAt,
           completedAtSearch,
           done: Boolean(checkState.done),
@@ -369,16 +438,18 @@ export function AdmView({
   }, [
     sheets,
     admChecklist,
+    admLocalDrafts,
     sessionFilter,
     effectiveMonCols,
     completedKeteranganColLetter,
     completedAtColLetter,
     resolvedAdminNoteCol,
+    normTodayWeekday,
   ]);
 
   const filteredMon = useMemo(() => {
     const base = filterTodayOnly
-      ? activeMonItems.filter((item) => item.scheduleDay === todayWeekday)
+      ? activeMonItems.filter((item) => item.isTodaySchedule)
       : activeMonItems;
     const q = searchMon.trim().toLowerCase();
     if (!q) return base;
@@ -393,7 +464,7 @@ export function AdmView({
         item.manualNote.toLowerCase().includes(q) ||
         item.displayAdminNote.toLowerCase().includes(q)
     );
-  }, [activeMonItems, searchMon, filterTodayOnly, todayWeekday]);
+  }, [activeMonItems, searchMon, filterTodayOnly]);
 
   const filteredCompletedMon = useMemo(() => {
     const q = searchCompletedMon.trim().toLowerCase();
@@ -413,7 +484,7 @@ export function AdmView({
   }, [completedMonItems, searchCompletedMon]);
 
   const staffProgressSummary = useMemo(() => {
-    let scopedStaff = sessionFilter.isStaffRestricted
+    let scopedStaff: LoggedInFieldStaffInfo[] = sessionFilter.isStaffRestricted
       ? loggedInFieldStaff.filter(
           (staff) =>
             sessionFilter.matches(staff.name) ||
@@ -421,7 +492,7 @@ export function AdmView({
               staff.assignedStaff.toUpperCase() !== 'ALL' &&
               sessionFilter.matches(staff.assignedStaff))
         )
-      : loggedInFieldStaff;
+      : [...loggedInFieldStaff];
 
     if (sessionFilter.isStaffRestricted && scopedStaff.length === 0) {
       const displayName = String(profile.name || staffFilterName || '')
@@ -440,25 +511,90 @@ export function AdmView({
       }
     }
 
-    const rows = scopedStaff.map((staff) => {
-      const matchedItems = sessionFilter.isStaffRestricted
-        ? allMonItems.filter(
-            (item) =>
-              matchesFieldStaffAccount(item.namaStaf, staff) ||
-              sessionFilter.matches(item.namaStaf)
-          )
-        : allMonItems.filter((item) =>
-            matchesFieldStaffAccount(item.namaStaf, staff)
-          );
-      const capaian = matchedItems.filter((item) => item.isCompleted).length;
-      const sisa = matchedItems.filter((item) => !item.isCompleted).length;
-      return {
-        nik: staff.nik,
-        namaStaf: staff.name,
-        jumlahMonitoring: capaian + sisa,
-        capaianBulanIni: capaian,
-        sisaBelumTermonitoring: sisa,
+    const monPool = filterTodayOnly
+      ? allMonItems.filter((item) => item.isTodaySchedule)
+      : allMonItems;
+    const pendingAdmPool = validAdm.filter(
+      (item) => !item.done && (!filterTodayOnly || item.isTodaySchedule)
+    );
+
+    const findStaffBucketIndex = (
+      roster: LoggedInFieldStaffInfo[],
+      rawStaffName: string
+    ): number => {
+      if (sessionFilter.isStaffRestricted && roster.length === 1) return 0;
+      const lowerRow = String(rawStaffName || '').trim().toLowerCase();
+      if (!lowerRow || lowerRow === '-') return -1;
+
+      const exactIdx = roster.findIndex((st) => {
+        const lowerName = String(st.name || '').trim().toLowerCase();
+        const lowerAssigned = String(st.assignedStaff || '')
+          .trim()
+          .toLowerCase();
+        return (
+          lowerName === lowerRow ||
+          (Boolean(lowerAssigned) &&
+            lowerAssigned !== 'all' &&
+            lowerAssigned === lowerRow)
+        );
+      });
+      if (exactIdx >= 0) return exactIdx;
+
+      return roster.findIndex((st) => matchesFieldStaffAccount(rawStaffName, st));
+    };
+
+    // Jika tampilan cabang penuh (bukan restricted) dan ada nama staf pada Excel yang belum masuk daftar akun,
+    // tambahkan otomatis agar TOTAL CABANG selalu 100% sinkron dengan seluruh kartu & tabel detail.
+    const roster: LoggedInFieldStaffInfo[] = [...scopedStaff];
+    if (!sessionFilter.isStaffRestricted) {
+      const extraStaffNames: string[] = [];
+      const addIfUnmatched = (rawStaff: string) => {
+        const clean = String(rawStaff || '').trim();
+        if (!clean || clean === '-' || isSummaryRow(clean)) return;
+        if (findStaffBucketIndex(roster, clean) >= 0) return;
+        const lower = clean.toLowerCase();
+        if (!extraStaffNames.some((n) => n.toLowerCase() === lower)) {
+          extraStaffNames.push(clean);
+        }
       };
+      monPool.forEach((item) => addIfUnmatched(item.namaStaf));
+      pendingAdmPool.forEach((item) => addIfUnmatched(item.namaStaf));
+      extraStaffNames
+        .sort((a, b) => a.localeCompare(b, 'id'))
+        .forEach((name) => {
+          roster.push({
+            nik: '-',
+            name: name.toUpperCase(),
+            assignedStaff: name,
+            position: 'STAF LAPANG',
+          });
+        });
+    }
+
+    const rows = roster.map((staff) => ({
+      nik: staff.nik,
+      namaStaf: staff.name,
+      jumlahMonitoring: 0,
+      capaianBulanIni: 0,
+      sisaBelumTermonitoring: 0,
+      sisaKekuranganAdm: 0,
+    }));
+
+    monPool.forEach((item) => {
+      const idx = findStaffBucketIndex(roster, item.namaStaf);
+      if (idx < 0) return;
+      rows[idx].jumlahMonitoring += 1;
+      if (item.isCompleted) {
+        rows[idx].capaianBulanIni += 1;
+      } else {
+        rows[idx].sisaBelumTermonitoring += 1;
+      }
+    });
+
+    pendingAdmPool.forEach((item) => {
+      const idx = findStaffBucketIndex(roster, item.namaStaf);
+      if (idx < 0) return;
+      rows[idx].sisaKekuranganAdm += 1;
     });
 
     const totals = rows.reduce(
@@ -467,16 +603,26 @@ export function AdmView({
         capaianBulanIni: acc.capaianBulanIni + r.capaianBulanIni,
         sisaBelumTermonitoring:
           acc.sisaBelumTermonitoring + r.sisaBelumTermonitoring,
+        sisaKekuranganAdm: acc.sisaKekuranganAdm + r.sisaKekuranganAdm,
       }),
       {
         jumlahMonitoring: 0,
         capaianBulanIni: 0,
         sisaBelumTermonitoring: 0,
+        sisaKekuranganAdm: 0,
       }
     );
 
     return { rows, totals };
-  }, [loggedInFieldStaff, allMonItems, sessionFilter, staffFilterName, profile]);
+  }, [
+    loggedInFieldStaff,
+    allMonItems,
+    validAdm,
+    filterTodayOnly,
+    sessionFilter,
+    staffFilterName,
+    profile,
+  ]);
 
   const handleVerifyCheck = (item: (typeof completedMonItems)[number]) => {
     if (!effectiveCanVerify || !onVerifyReturnMonitoring) return;
@@ -495,7 +641,7 @@ export function AdmView({
       return next;
     });
     onVerifyReturnMonitoring(
-      item.rowKey,
+      item.activeChecklistKey,
       draftNote,
       item.namaAnggota,
       item.center,
@@ -534,6 +680,7 @@ export function AdmView({
   };
 
   const doneAdmCount = filteredAdm.filter((i) => i.done).length;
+  const pendingFilteredAdmCount = filteredAdm.filter((i) => !i.done).length;
   const pendingAdmTotalCount = useMemo(
     () => validAdm.filter((item) => !item.done).length,
     [validAdm]
@@ -541,60 +688,94 @@ export function AdmView({
   const pendingMonTotalCount = activeMonItems.length;
   const completedMonTotalCount = completedMonItems.length;
   const todayPendingMonCount = useMemo(
-    () =>
-      activeMonItems.filter((item) => item.scheduleDay === todayWeekday).length,
-    [activeMonItems, todayWeekday]
+    () => activeMonItems.filter((item) => item.isTodaySchedule).length,
+    [activeMonItems]
   );
   const todayPendingAdmCount = useMemo(
-    () =>
-      validAdm.filter(
-        (item) => !item.done && item.scheduleDay === todayWeekday
-      ).length,
-    [validAdm, todayWeekday]
+    () => validAdm.filter((item) => !item.done && item.isTodaySchedule).length,
+    [validAdm]
   );
   const todayAllAdmCount = useMemo(
-    () => validAdm.filter((item) => item.scheduleDay === todayWeekday).length,
-    [validAdm, todayWeekday]
+    () => validAdm.filter((item) => item.isTodaySchedule).length,
+    [validAdm]
   );
 
   return (
-    <section className="animate-view space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-2.5">
-        <div className="min-w-0">
-          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-            Detail Administrasi &amp; Monitoring
-          </h1>
-          {staffFilterName && (
-            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-              Detail kekurangan yang harus dilengkapi oleh staf atas nama{' '}
-              {staffFilterName}
-            </p>
+    <section className="animate-view space-y-4 sm:space-y-5">
+      {/* Header 1 Baris Ringkas: Status Draf Lokal + Tombol Upload Batch & Segarkan */}
+      <div className="flex items-center justify-between gap-2 flex-nowrap">
+        <div className="min-w-0 flex items-center">
+          {draftCount > 0 ? (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-100 border border-orange-300 text-orange-800 text-xs font-bold whitespace-nowrap truncate">
+              <span className="w-1.5 h-1.5 rounded-full bg-orange-500 shrink-0" />
+              <span className="truncate">{draftCount} draf siap upload</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 whitespace-nowrap truncate">
+              <span>Draf: 0</span>
+              <span className="hidden sm:inline text-slate-400">
+                · Semua tersinkron
+              </span>
+            </span>
           )}
         </div>
-        {onSyncNow && (
-          <button
-            type="button"
-            onClick={() => void onSyncNow()}
-            disabled={isSyncing}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-teal-50 border border-slate-200 hover:border-teal-300 text-xs font-bold text-[#0f5c63] shadow-xs transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait shrink-0 min-h-[34px]"
-            title="Tarik ulang data terbaru Kekurangan ADM, Monitoring, dan Notifikasi dari server"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 shrink-0 ${
-                isSyncing ? 'animate-spin' : ''
+
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-nowrap">
+          {!effectiveReadOnly && onUploadDrafts && (
+            <button
+              type="button"
+              onClick={() => void onUploadDrafts()}
+              disabled={draftCount === 0 || isUploadingDrafts}
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
+                draftCount > 0
+                  ? 'bg-orange-500 hover:bg-orange-600 text-white shadow-sm cursor-pointer disabled:opacity-70 disabled:cursor-wait'
+                  : 'bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed'
               }`}
-            />
-            <span>{isSyncing ? 'Menyinkronkan...' : 'Segarkan'}</span>
-            {pendingSyncCount > 0 && !isSyncing && (
-              <span
-                className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-amber-100 text-amber-800 text-[10px] font-mono font-bold tabular-nums"
-                title={`${pendingSyncCount} perubahan menunggu sinkronisasi`}
-              >
-                {pendingSyncCount}
+              title={
+                draftCount > 0
+                  ? `Upload ${draftCount} data draf penyelesaian ke server`
+                  : 'Belum ada draf penyelesaian untuk di-upload'
+              }
+            >
+              <Upload
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  isUploadingDrafts ? 'animate-bounce' : ''
+                }`}
+              />
+              <span>
+                {isUploadingDrafts ? 'Mengupload...' : `Upload (${draftCount})`}
               </span>
-            )}
-          </button>
-        )}
+            </button>
+          )}
+
+          {onSyncNow && (
+            <button
+              type="button"
+              onClick={() => void onSyncNow()}
+              disabled={isSyncing}
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white hover:bg-teal-50 border border-slate-200 hover:border-teal-300 text-xs font-bold text-[#0f5c63] shadow-xs transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait whitespace-nowrap shrink-0 min-h-[34px] min-w-[34px]"
+              title="Tarik data terbaru dari server tanpa menghapus draf lokal"
+              aria-label="Segarkan data dari server"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  isSyncing ? 'animate-spin' : ''
+                }`}
+              />
+              <span className="hidden sm:inline">
+                {isSyncing ? 'Menyegarkan...' : 'Segarkan'}
+              </span>
+              {pendingSyncCount > 0 && !isSyncing && (
+                <span
+                  className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-amber-100 text-amber-800 text-[10px] font-mono font-bold tabular-nums"
+                  title={`${pendingSyncCount} sinkronisasi latar belakang menunggu`}
+                >
+                  {pendingSyncCount}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* 4 Kartu Ringkasan Administrasi & Monitoring (Sinkron Real-Time, Role-Based & Responsive 2x2 Mobile / 4-Kolom Desktop) */}
@@ -729,7 +910,7 @@ export function AdmView({
               }`}
             >
               {filterTodayOnly
-                ? 'Filter hari ini aktif · Klik untuk tampilkan semua'
+                ? 'Filter Hari Ini Aktif · Klik untuk lihat semua'
                 : 'Klik untuk filter jadwal hari ini'}
             </div>
           </div>
@@ -744,16 +925,22 @@ export function AdmView({
               Detail Kekurangan ADM
             </h2>
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-xs font-mono font-bold tabular-nums text-amber-800">
-              {filteredAdm.length} berkas perlu dilengkapi
+              {pendingFilteredAdmCount} berkas perlu dilengkapi
             </span>
             <span className="text-xs font-mono font-semibold tabular-nums text-slate-500">
               ({doneAdmCount} selesai)
             </span>
             {filterTodayOnly && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-100 border border-sky-300 text-[11px] font-bold text-[#0f5c63]">
+              <button
+                type="button"
+                onClick={() => setFilterTodayOnly(false)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-100 hover:bg-sky-200 border border-sky-300 text-[11px] font-bold text-[#0f5c63] cursor-pointer transition-colors"
+                title="Klik untuk reset filter hari ini"
+              >
                 <CalendarDays className="w-3 h-3 shrink-0" />
-                <span>Jadwal {todayWeekday}</span>
-              </span>
+                <span>Jadwal Hari Ini: {todayWeekday}</span>
+                <X className="w-3 h-3 shrink-0" />
+              </button>
             )}
           </div>
           <div className="relative w-full sm:w-64 shrink-0">
@@ -771,7 +958,7 @@ export function AdmView({
 
         <TableFullscreenWrapper
           title="Detail Kekurangan ADM"
-          subtitle={`${filteredAdm.length} berkas perlu dilengkapi · Kolom pertama & judul terkunci`}
+          subtitle={`${pendingFilteredAdmCount} berkas perlu dilengkapi · Kolom pertama & judul terkunci`}
           maxHeightClass="max-h-[420px]"
           tableId="adm_kekurangan"
           defaultSheet="ADM"
@@ -831,23 +1018,35 @@ export function AdmView({
               ) : (
                 filteredAdm.map((item) => {
                   const hasNoteWarning = admNoteWarningKey === item.rowKey;
+                  const isCheckedVisual = item.isDraft || item.done;
                   return (
                     <tr
-                      key={item.rowKey}
+                      key={item.legacyKey}
                       className={
-                        item.done
+                        item.isDraft
+                          ? 'group bg-orange-50/70 hover:bg-orange-50 transition-colors'
+                          : item.done
                           ? 'group bg-teal-50/60 transition-colors'
                           : 'group hover:bg-amber-50/40 transition-colors'
                       }
                     >
                       <td
                         className={`py-2 px-2.5 font-bold whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top sticky left-0 z-10 border-r border-slate-200/80 sticky-col-shadow ${
-                          item.done
+                          item.isDraft
+                            ? 'text-slate-900 bg-orange-50'
+                            : item.done
                             ? 'line-through text-slate-400 bg-teal-50'
                             : 'text-slate-900 bg-white group-hover:bg-amber-50'
                         }`}
                       >
-                        {item.namaAnggota}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>{item.namaAnggota}</span>
+                          {item.isDraft && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-[10px] font-extrabold text-orange-800 leading-none">
+                              Draf
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2 px-2.5 text-center font-mono tabular-nums whitespace-nowrap align-top">
                         {item.center}
@@ -860,6 +1059,8 @@ export function AdmView({
                           className={`inline-block px-2 py-0.5 rounded font-semibold whitespace-normal break-words ${
                             item.done
                               ? 'bg-teal-100 text-teal-800'
+                              : item.isDraft
+                              ? 'bg-orange-100 text-orange-800'
                               : 'bg-amber-100 text-amber-800'
                           }`}
                         >
@@ -893,6 +1094,8 @@ export function AdmView({
                               className={`w-full text-xs px-2 py-1.5 rounded-lg border bg-white outline-none transition-colors ${
                                 hasNoteWarning
                                   ? 'border-rose-500 ring-1 ring-rose-300'
+                                  : item.isDraft
+                                  ? 'border-orange-300 focus:border-orange-500'
                                   : 'border-slate-200 focus:border-teal-700'
                               }`}
                             />
@@ -909,20 +1112,24 @@ export function AdmView({
                           <span
                             className={`inline-block px-2 py-0.5 rounded text-xs font-bold ${
                               item.done
-                                ? 'bg-teal-100 text-teal-800'
+                                ? 'bg-emerald-100 text-emerald-800'
                                 : 'bg-slate-100 text-slate-600'
                             }`}
                           >
-                            {item.done ? 'Selesai' : 'Belum'}
+                            {item.done ? 'Selesai / Terupload ✓' : 'Belum'}
                           </span>
                         ) : (
                           <label
-                            title="Isi Keterangan lalu centang untuk mengubah Status"
+                            title={
+                              item.isDraft
+                                ? 'Tersimpan di draf lokal · Lepas centang untuk membatalkan atau klik Upload di atas'
+                                : 'Isi Keterangan lalu centang untuk masuk ke Draf Upload'
+                            }
                             className="inline-flex items-center justify-center gap-1.5 cursor-pointer select-none min-h-[28px]"
                           >
                             <input
                               type="checkbox"
-                              checked={item.done}
+                              checked={isCheckedVisual}
                               onChange={(e) => {
                                 if (e.target.checked && !item.manualNote.trim()) {
                                   triggerAdmNoteRequired(item.rowKey);
@@ -939,25 +1146,38 @@ export function AdmView({
                                   item.center,
                                   item.namaStaf,
                                   item.keterangan,
-                                  item.manualNote
+                                  item.manualNote,
+                                  item.legacyKey
                                 );
                               }}
-                              className="w-4 h-4 accent-teal-700 rounded cursor-pointer"
-                            />
-                            <span
-                              className={`text-xs font-bold ${
-                                item.done ? 'text-teal-700' : 'text-slate-500'
+                              className={`w-4 h-4 rounded cursor-pointer ${
+                                item.isDraft
+                                  ? 'accent-orange-500'
+                                  : 'accent-teal-700'
                               }`}
-                            >
-                              {item.done ? 'Selesai' : 'Belum'}
-                            </span>
+                            />
+                            {item.isDraft ? (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-[11px] font-bold text-orange-800">
+                                Draf
+                              </span>
+                            ) : item.done ? (
+                              <span className="text-xs font-bold text-emerald-700">
+                                Selesai / Terupload ✓
+                              </span>
+                            ) : (
+                              <span className="text-xs font-bold text-slate-500">
+                                Belum
+                              </span>
+                            )}
                           </label>
                         )}
                       </td>
                       <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
                         <TwoLineDateCell
-                          value={item.done ? item.completedAt : ''}
-                          dayClassName="text-teal-700"
+                          value={item.done || item.isDraft ? item.completedAt : ''}
+                          dayClassName={
+                            item.isDraft ? 'text-orange-700' : 'text-teal-700'
+                          }
                         />
                       </td>
                     </tr>
@@ -980,10 +1200,16 @@ export function AdmView({
               {filteredMon.length} perlu dilengkapi
             </span>
             {filterTodayOnly && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-100 border border-sky-300 text-[11px] font-bold text-[#0f5c63]">
+              <button
+                type="button"
+                onClick={() => setFilterTodayOnly(false)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-100 hover:bg-sky-200 border border-sky-300 text-[11px] font-bold text-[#0f5c63] cursor-pointer transition-colors"
+                title="Klik untuk reset filter hari ini"
+              >
                 <CalendarDays className="w-3 h-3 shrink-0" />
-                <span>Jadwal {todayWeekday}</span>
-              </span>
+                <span>Jadwal Hari Ini: {todayWeekday}</span>
+                <X className="w-3 h-3 shrink-0" />
+              </button>
             )}
           </div>
           <div className="flex flex-wrap sm:flex-nowrap items-stretch sm:items-center gap-2 w-full sm:w-auto min-w-0">
@@ -1113,18 +1339,24 @@ export function AdmView({
               ) : (
                 filteredMon.map((item) => {
                   const hasNoteWarning = monNoteWarningKey === item.rowKey;
+                  const isReturned =
+                    item.returnedByAdmin || Boolean(item.displayAdminNote.trim());
                   return (
                     <tr
-                      key={item.rowKey}
+                      key={item.legacyKey}
                       className={
-                        item.returnedByAdmin || Boolean(item.displayAdminNote.trim())
+                        item.isDraft
+                          ? 'group bg-orange-50/70 hover:bg-orange-50 transition-colors'
+                          : isReturned
                           ? 'group bg-rose-50/40 hover:bg-rose-50/70 transition-colors'
                           : 'group hover:bg-teal-50/40 transition-colors'
                       }
                     >
                       <td
                         className={`py-2 px-2 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap align-top w-[54px] min-w-[54px] max-w-[54px] sticky left-0 z-10 border-r border-slate-100 ${
-                          item.returnedByAdmin || Boolean(item.displayAdminNote.trim())
+                          item.isDraft
+                            ? 'bg-orange-50'
+                            : isReturned
                             ? 'bg-rose-50'
                             : 'bg-white group-hover:bg-teal-50'
                         }`}
@@ -1133,12 +1365,21 @@ export function AdmView({
                       </td>
                       <td
                         className={`py-2 px-2.5 font-bold text-slate-900 whitespace-normal break-words min-w-[130px] max-w-[210px] leading-snug align-top sticky left-[54px] z-10 border-r border-slate-200/80 sticky-col-shadow ${
-                          item.returnedByAdmin || Boolean(item.displayAdminNote.trim())
+                          item.isDraft
+                            ? 'bg-orange-50'
+                            : isReturned
                             ? 'bg-rose-50'
                             : 'bg-white group-hover:bg-teal-50'
                         }`}
                       >
-                        {item.namaAnggota}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>{item.namaAnggota}</span>
+                          {item.isDraft && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-[10px] font-extrabold text-orange-800 leading-none">
+                              Draf
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap align-top">
                         {item.jenisPinjaman}
@@ -1179,6 +1420,8 @@ export function AdmView({
                               className={`w-full text-xs px-2 py-1.5 rounded-lg border bg-white outline-none transition-colors ${
                                 hasNoteWarning
                                   ? 'border-rose-500 ring-1 ring-rose-300'
+                                  : item.isDraft
+                                  ? 'border-orange-300 focus:border-orange-500'
                                   : 'border-slate-200 focus:border-teal-700'
                               }`}
                             />
@@ -1197,12 +1440,16 @@ export function AdmView({
                           </span>
                         ) : (
                           <label
-                            title="Isi Keterangan lalu centang untuk menandai monitoring selesai"
+                            title={
+                              item.isDraft
+                                ? 'Tersimpan di draf lokal · Lepas centang untuk membatalkan atau klik Upload di atas'
+                                : 'Isi Keterangan lalu centang untuk masuk ke Draf Upload'
+                            }
                             className="inline-flex items-center justify-center gap-1.5 cursor-pointer select-none min-h-[28px]"
                           >
                             <input
                               type="checkbox"
-                              checked={item.done}
+                              checked={item.isDraft}
                               onChange={(e) => {
                                 if (e.target.checked && !item.manualNote.trim()) {
                                   triggerMonNoteRequired(item.rowKey);
@@ -1219,14 +1466,25 @@ export function AdmView({
                                   item.center,
                                   item.namaStaf,
                                   `Tgl Cair ${item.tglCairSearch || '-'}`,
-                                  item.manualNote
+                                  item.manualNote,
+                                  item.legacyKey
                                 );
                               }}
-                              className="w-4 h-4 accent-teal-700 rounded cursor-pointer"
+                              className={`w-4 h-4 rounded cursor-pointer ${
+                                item.isDraft
+                                  ? 'accent-orange-500'
+                                  : 'accent-teal-700'
+                              }`}
                             />
-                            <span className="text-xs font-bold text-slate-500">
-                              Belum
-                            </span>
+                            {item.isDraft ? (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-[11px] font-bold text-orange-800">
+                                Draf
+                              </span>
+                            ) : (
+                              <span className="text-xs font-bold text-slate-500">
+                                Belum
+                              </span>
+                            )}
                           </label>
                         )}
                       </td>
@@ -1375,7 +1633,7 @@ export function AdmView({
                   const cleanCompletedKeterangan = item.displayCompletedKeterangan;
                   return (
                     <tr
-                      key={item.rowKey}
+                      key={item.legacyKey}
                       className="group hover:bg-emerald-50/40 transition-colors"
                     >
                       <td className="py-2 px-2 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap align-top w-[54px] min-w-[54px] max-w-[54px] sticky left-0 z-10 bg-white group-hover:bg-emerald-50 border-r border-slate-100">
@@ -1406,10 +1664,15 @@ export function AdmView({
                         )}
                       </td>
                       <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
-                        <TwoLineDateCell
-                          value={item.completedAt}
-                          dayClassName="text-emerald-700"
-                        />
+                        <div className="flex flex-col items-center gap-0.5">
+                          <TwoLineDateCell
+                            value={item.completedAt}
+                            dayClassName="text-emerald-700"
+                          />
+                          <span className="text-[10px] font-bold text-emerald-700 leading-none">
+                            Selesai / Terupload ✓
+                          </span>
+                        </div>
                       </td>
                       {effectiveCanVerify && (
                         <>
@@ -1473,19 +1736,33 @@ export function AdmView({
       {/* Tabel 4: Rekap Progres Monitoring Staf */}
       <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
               Rekap Progres Monitoring Staf
             </h2>
             <span className="text-xs font-mono font-semibold tabular-nums text-slate-500">
               {staffProgressSummary.rows.length} Staf Lapang aktif
             </span>
+            {filterTodayOnly && (
+              <button
+                type="button"
+                onClick={() => setFilterTodayOnly(false)}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-100 hover:bg-sky-200 border border-sky-300 text-[11px] font-bold text-[#0f5c63] cursor-pointer transition-colors"
+                title="Klik untuk reset filter dan tampilkan semua hari"
+              >
+                <CalendarDays className="w-3 h-3 shrink-0" />
+                <span>Jadwal Hari Ini: {todayWeekday}</span>
+                <X className="w-3 h-3 shrink-0" />
+              </button>
+            )}
           </div>
         </div>
 
         <TableFullscreenWrapper
           title="Rekap Progres Monitoring Staf"
-          subtitle={`${staffProgressSummary.rows.length} Staf Lapang aktif · Kolom pertama & judul terkunci`}
+          subtitle={`${staffProgressSummary.rows.length} Staf Lapang aktif${
+            filterTodayOnly ? ` · Jadwal Hari Ini: ${todayWeekday}` : ''
+          } · Kolom pertama & judul terkunci`}
           maxHeightClass="max-h-[420px]"
           tableId="adm_rekap_monitoring"
           defaultSheet="DETAIL MONITORING"
@@ -1496,6 +1773,7 @@ export function AdmView({
             { key: 'jumlahMonitoring', defaultLabel: 'Jumlah Monitoring', lockMapping: true },
             { key: 'capaianBulanIni', defaultLabel: 'Capaian Bulan Ini', lockMapping: true },
             { key: 'sisaBelum', defaultLabel: 'Sisa / Belum Termonitoring', lockMapping: true },
+            { key: 'sisaKekuranganAdm', defaultLabel: 'Sisa Kekurangan ADM', lockMapping: true },
           ]}
         >
           <table className="w-full text-left border-collapse text-xs">
@@ -1513,12 +1791,15 @@ export function AdmView({
                 <th className="py-2.5 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_rekap_monitoring', 'sisaBelum', 'Sisa / Belum Termonitoring')}
                 </th>
+                <th className="py-2.5 px-3 font-bold text-center whitespace-nowrap">
+                  {getCustomHeader('adm_rekap_monitoring', 'sisaKekuranganAdm', 'Sisa Kekurangan ADM')}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {staffProgressSummary.rows.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-8 text-center text-slate-400">
+                  <td colSpan={5} className="py-8 text-center text-slate-400">
                     Belum ada akun Staf Lapang yang terdaftar dan login di aplikasi.
                   </td>
                 </tr>
@@ -1546,6 +1827,15 @@ export function AdmView({
                     >
                       {row.sisaBelumTermonitoring}
                     </td>
+                    <td
+                      className={`py-2.5 px-3 text-center font-mono tabular-nums ${
+                        row.sisaKekuranganAdm > 0
+                          ? 'text-rose-600 font-semibold'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {row.sisaKekuranganAdm}
+                    </td>
                   </tr>
                 ))
               )}
@@ -1564,6 +1854,15 @@ export function AdmView({
                   </td>
                   <td className="py-2.5 px-3 text-center font-mono font-extrabold tabular-nums text-amber-800">
                     {staffProgressSummary.totals.sisaBelumTermonitoring}
+                  </td>
+                  <td
+                    className={`py-2.5 px-3 text-center font-mono font-extrabold tabular-nums ${
+                      staffProgressSummary.totals.sisaKekuranganAdm > 0
+                        ? 'text-rose-600'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {staffProgressSummary.totals.sisaKekuranganAdm}
                   </td>
                 </tr>
               </tfoot>

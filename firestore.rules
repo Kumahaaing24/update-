@@ -73,6 +73,14 @@ service cloud.firestore {
         get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() == 'TAMU';
     }
 
+    function isFullAccessMember() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.active == true &&
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() != 'TAMU' &&
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.accessMode == 'FULL';
+    }
+
     function isAsmenMember() {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
@@ -142,6 +150,7 @@ service cloud.firestore {
         && (!('parThresholds' in data) || (data.parThresholds is map && data.parThresholds.size() <= 10))
         && (!('tableCustomizations' in data) || (data.tableCustomizations is map && data.tableCustomizations.size() <= 50))
         && (!('customObrolanScripts' in data) || (data.customObrolanScripts is map && data.customObrolanScripts.size() <= 40))
+        && (!('staffAccessOverrides' in data) || (data.staffAccessOverrides is map && data.staffAccessOverrides.size() <= 200))
         && data.updatedByUid is string && data.updatedByUid == request.auth.uid
         && data.updatedAt == request.time;
     }
@@ -601,12 +610,12 @@ service cloud.firestore {
     match /staffTargets/{targetId} {
       allow get: if isValidId(targetId) && (
         (isSignedIn() && existing().createdByUid == request.auth.uid) ||
-        ((isManagerOrDelegate() || isTamuMember()) && existing().status == 'SENT')
+        ((isManagerOrDelegate() || isTamuMember() || isFullAccessMember()) && existing().status == 'SENT')
       );
       allow list: if isSignedIn() && (
         existing().createdByUid == request.auth.uid ||
         existing().sentToAdminEmail == request.auth.token.email ||
-        ((isMsaFsaDelegate() || isTamuMember()) && existing().sentToAdminEmail == 'aing.kumah4@gmail.com')
+        ((isMsaFsaDelegate() || isTamuMember() || isFullAccessMember()) && existing().sentToAdminEmail == 'aing.kumah4@gmail.com')
       );
       allow create: if isValidId(targetId)
         && isWriteCapableMember()
@@ -665,12 +674,14 @@ service cloud.firestore {
     match /managerAssignedTargets/{targetId} {
       allow get: if isValidId(targetId) && (
         isManagerOrDelegate() ||
+        isFullAccessMember() ||
         isAssignedTargetOwner(existing())
       );
       allow list: if isSignedIn() && (
         existing().adminEmail == request.auth.token.email ||
         (isAdmin() && existing().adminEmail == 'aing.kumah4@gmail.com') ||
         (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com') ||
+        (isFullAccessMember() && existing().adminEmail == 'aing.kumah4@gmail.com') ||
         isAssignedTargetOwner(existing())
       );
       allow create, update: if isValidId(targetId)

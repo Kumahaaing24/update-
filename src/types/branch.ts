@@ -51,6 +51,7 @@ export interface UserProfile {
   saveSession: boolean;
   motivation: string;
   lastUpdate: string;
+  isLocalPreview?: boolean;
 }
 
 export interface OwnerConfig {
@@ -258,6 +259,22 @@ export interface AdmChecklistItem {
 
 export type AdmChecklistMap = Record<string, AdmChecklistItem>;
 
+export interface AdmLocalDraftItem {
+  rowKey: string;
+  legacyKey?: string;
+  category: 'Kekurangan Adm' | 'Monitoring';
+  anggota: string;
+  center: string;
+  staffName: string;
+  systemNote: string;
+  manualNote: string;
+  completedAt: string;
+  checkedBy: string;
+  createdAtMs: number;
+}
+
+export type AdmLocalDraftMap = Record<string, AdmLocalDraftItem>;
+
 export interface AdminNotification {
   id: number;
   rowKey: string;
@@ -390,3 +407,6 @@ export interface StaffMissionBoard {
   missions: StaffMissionItem[];
   updatedAtMs?: number;
 }
+
+export type StaffAccessOverridesMap = Record<string, 'FULL' | 'SELECTED'>;
+

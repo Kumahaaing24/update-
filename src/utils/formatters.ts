@@ -148,7 +148,7 @@ export interface ParsedDateDisplayParts {
 }
 
 const KNOWN_WEEKDAY_PREFIX_REGEX =
-  /^(?:minggu|senin|selasa|rabu|kamis|jumat|jum'at|sabtu|sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|wed|thu|fri|sat)\s*[,/-]\s*/i;
+  /^(?:minggu|senin|selasa|rabu|kamis|jumat|jum['’`]at|sabtu|sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|wed|thu|fri|sat)\s*[,/-]\s*/i;
 
 const DATE_HEADER_HINT_REGEX =
   /\b(TANGGAL|TGL|DATE|JATUH\s*TEMPO|TGL\s*CAIR|TGL\s*TRANSAKSI|TGL\s*SELESAI|HARI\s*\/?\s*TGL|WAKTU)\b/i;
@@ -209,44 +209,64 @@ function buildLocalDateParts(dt: Date): ParsedDateDisplayParts | null {
 export function normalizeIndonesianWeekday(val: unknown): string {
   const s = String(val ?? '')
     .replace(/\u00A0/g, ' ')
+    .replace(/[’`']/g, "'")
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
   if (!s || s === '-' || s === '—' || s.startsWith('=')) return '';
+  const compact = s.replace(/'/g, '');
   if (
-    s.startsWith('minggu') ||
-    s.startsWith('ahad') ||
-    s === 'sun' ||
-    s.startsWith('sunday')
+    compact.startsWith('minggu') ||
+    compact.startsWith('ahad') ||
+    compact === 'sun' ||
+    compact.startsWith('sunday') ||
+    /\b(minggu|ahad|sunday)\b/.test(compact)
   )
     return 'Minggu';
-  if (s.startsWith('senin') || s === 'mon' || s.startsWith('monday'))
+  if (
+    compact.startsWith('senin') ||
+    compact === 'mon' ||
+    compact.startsWith('monday') ||
+    /\b(senin|monday)\b/.test(compact)
+  )
     return 'Senin';
   if (
-    s.startsWith('selasa') ||
-    s === 'tue' ||
-    s === 'tues' ||
-    s.startsWith('tuesday')
+    compact.startsWith('selasa') ||
+    compact === 'tue' ||
+    compact === 'tues' ||
+    compact.startsWith('tuesday') ||
+    /\b(selasa|tuesday)\b/.test(compact)
   )
     return 'Selasa';
-  if (s.startsWith('rabu') || s === 'wed' || s.startsWith('wednesday'))
+  if (
+    compact.startsWith('rabu') ||
+    compact === 'wed' ||
+    compact.startsWith('wednesday') ||
+    /\b(rabu|wednesday)\b/.test(compact)
+  )
     return 'Rabu';
   if (
-    s.startsWith('kamis') ||
-    s === 'thu' ||
-    s === 'thur' ||
-    s === 'thurs' ||
-    s.startsWith('thursday')
+    compact.startsWith('kamis') ||
+    compact === 'thu' ||
+    compact === 'thur' ||
+    compact === 'thurs' ||
+    compact.startsWith('thursday') ||
+    /\b(kamis|thursday)\b/.test(compact)
   )
     return 'Kamis';
   if (
-    s.startsWith('jumat') ||
-    s.startsWith("jum'at") ||
-    s === 'fri' ||
-    s.startsWith('friday')
+    compact.startsWith('jumat') ||
+    compact === 'fri' ||
+    compact.startsWith('friday') ||
+    /\b(jumat|friday)\b/.test(compact)
   )
     return 'Jumat';
-  if (s.startsWith('sabtu') || s === 'sat' || s.startsWith('saturday'))
+  if (
+    compact.startsWith('sabtu') ||
+    compact === 'sat' ||
+    compact.startsWith('saturday') ||
+    /\b(sabtu|saturday)\b/.test(compact)
+  )
     return 'Sabtu';
   return '';
 }

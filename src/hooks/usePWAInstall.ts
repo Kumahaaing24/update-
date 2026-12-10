@@ -85,6 +85,67 @@ export function useOnlineStatus(): boolean {
   return isOnline;
 }
 
+async function clearOutdatedAppAssetCachesOnly(): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  try {
+    const currentBuildId =
+      typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : '';
+    const keepShell = currentBuildId
+      ? `mybranch-app-shell-${currentBuildId}`
+      : '';
+    const keepStatic = currentBuildId
+      ? `mybranch-static-assets-${currentBuildId}`
+      : '';
+    const cacheNames = await window.caches.keys();
+    await Promise.all(
+      cacheNames.map((cacheName) => {
+        const isAppAssetCache =
+          cacheName.startsWith('mybranch-app-shell-') ||
+          cacheName.startsWith('mybranch-static-assets-');
+        if (
+          isAppAssetCache &&
+          cacheName !== keepShell &&
+          cacheName !== keepStatic
+        ) {
+          return window.caches.delete(cacheName);
+        }
+        return Promise.resolve(false);
+      })
+    );
+  } catch {
+    // Abaikan jika Cache Storage tidak tersedia
+  }
+}
+
+async function waitForInstallingWorkerToWait(
+  worker: ServiceWorker,
+  timeoutMs = 3000
+): Promise<boolean> {
+  if (worker.state === 'installed') return true;
+  if (worker.state === 'activated' || worker.state === 'redundant') {
+    return false;
+  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (result: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      worker.removeEventListener('statechange', onStateChange);
+      resolve(result);
+    };
+    const onStateChange = () => {
+      if (worker.state === 'installed') {
+        finish(true);
+      } else if (worker.state === 'activated' || worker.state === 'redundant') {
+        finish(false);
+      }
+    };
+    const timer = window.setTimeout(() => finish(false), timeoutMs);
+    worker.addEventListener('statechange', onStateChange);
+  });
+}
+
 export function usePWAOfflineStatus() {
   const isOnline = useOnlineStatus();
   const [isOfflineReady, setIsOfflineReady] = useState<boolean>(() => {
@@ -94,7 +155,11 @@ export function usePWAOfflineStatus() {
         ('serviceWorker' in navigator && navigator.serviceWorker.controller)
     );
   });
-  const [hasPendingUpdate, setHasPendingUpdate] = useState<boolean>(false);
+  const [hasPendingUpdate, setHasPendingUpdate] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(window.__PWA_NEED_REFRESH__);
+  });
+  const [isUpdating, setIsUpdating] = useState<boolean>(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -117,6 +182,7 @@ export function usePWAOfflineStatus() {
           currentBuildId &&
           data.buildId !== currentBuildId
         ) {
+          window.__PWA_NEED_REFRESH__ = true;
           setHasPendingUpdate(true);
           window.dispatchEvent(new Event('pwa-need-refresh'));
         }
@@ -125,78 +191,158 @@ export function usePWAOfflineStatus() {
       }
     };
 
-    if ('serviceWorker' in navigator) {
-      void navigator.serviceWorker.ready
-        .then((reg) => {
-          if (!disposed) {
-            setIsOfflineReady(true);
-            if (reg.waiting) {
-              setHasPendingUpdate(true);
-            }
-          }
-        })
-        .catch(() => {
-          // ignore SW ready check errors
-        });
-    }
+    const checkServiceWorkerWaiting = async () => {
+      if (!('serviceWorker' in navigator)) return;
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        if (disposed) return;
+        setIsOfflineReady(true);
+        if (reg.waiting && navigator.serviceWorker.controller) {
+          window.__PWA_NEED_REFRESH__ = true;
+          setHasPendingUpdate(true);
+        }
+      } catch {
+        // ignore SW ready check errors
+      }
+    };
+
+    void checkServiceWorkerWaiting();
 
     const handleReady = () => setIsOfflineReady(true);
     const handleNeedRefresh = () => setHasPendingUpdate(true);
     const handleRevalidate = () => {
+      if (!navigator.onLine) return;
       void checkRemoteBuildVersion();
-      if ('serviceWorker' in navigator && navigator.onLine) {
+      if ('serviceWorker' in navigator) {
         void navigator.serviceWorker
           .getRegistrations()
-          .then((regs) => Promise.all(regs.map((r) => r.update())))
+          .then(async (regs) => {
+            await Promise.all(regs.map((r) => r.update()));
+            if (
+              !disposed &&
+              navigator.serviceWorker.controller &&
+              regs.some((r) => Boolean(r.waiting))
+            ) {
+              window.__PWA_NEED_REFRESH__ = true;
+              setHasPendingUpdate(true);
+            }
+          })
           .catch(() => {
             // ignore SW update check errors
           });
       }
     };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        handleRevalidate();
+      }
+    };
 
     window.addEventListener('pwa-offline-ready', handleReady);
     window.addEventListener('pwa-need-refresh', handleNeedRefresh);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focus', handleRevalidate);
     window.addEventListener('online', handleRevalidate);
 
     void checkRemoteBuildVersion();
-    const intervalId = window.setInterval(
-      () => void checkRemoteBuildVersion(),
-      5 * 60 * 1000
-    );
+    const intervalId = window.setInterval(handleRevalidate, 15 * 60 * 1000);
 
     return () => {
       disposed = true;
       window.clearInterval(intervalId);
       window.removeEventListener('pwa-offline-ready', handleReady);
       window.removeEventListener('pwa-need-refresh', handleNeedRefresh);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', handleRevalidate);
       window.removeEventListener('online', handleRevalidate);
     };
   }, []);
 
   const applyUpdate = async () => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isUpdating) return;
+    if (!navigator.onLine) return;
+
+    setIsUpdating(true);
     window.__PWA_APPLY_UPDATE_REQUESTED__ = true;
+
+    // WAJIB AMAN: Jangan pernah menghapus localStorage, sessionStorage, maupun IndexedDB
+    // agar sesi login dan draf lokal Monitoring/ADM tetap utuh 100%.
     try {
       if ('serviceWorker' in navigator) {
         const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map((r) => r.update()));
-        const hasWaiting = regs.some((r) => Boolean(r.waiting));
-        if (hasWaiting && window.__PWA_UPDATE_SW__) {
+        await Promise.all(
+          regs.map((r) =>
+            r.update().catch(() => {
+              // ignore individual registration update failure
+            })
+          )
+        );
+
+        let waitingWorker =
+          regs.find((r) => Boolean(r.waiting))?.waiting ||
+          window.__PWA_SW_REGISTRATION__?.waiting ||
+          null;
+
+        if (!waitingWorker) {
+          const installingWorker =
+            regs.find((r) => Boolean(r.installing))?.installing ||
+            window.__PWA_SW_REGISTRATION__?.installing ||
+            null;
+          if (installingWorker) {
+            const becameWaiting = await waitForInstallingWorkerToWait(
+              installingWorker,
+              3000
+            );
+            if (becameWaiting) {
+              waitingWorker =
+                regs.find((r) => Boolean(r.waiting))?.waiting ||
+                window.__PWA_SW_REGISTRATION__?.waiting ||
+                installingWorker;
+            }
+          }
+        }
+
+        // Bersihkan hanya cache aset HTML/JS/CSS yang sudah usang
+        await clearOutdatedAppAssetCachesOnly();
+
+        if (waitingWorker) {
+          // Kirim pesan SKIP_WAITING ke SW baru -> controllerchange di main.tsx akan reload otomatis
+          waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+          window.setTimeout(() => {
+            window.location.reload();
+          }, 2200);
+          return;
+        }
+
+        if (window.__PWA_UPDATE_SW__) {
           await window.__PWA_UPDATE_SW__(true);
           window.setTimeout(() => {
             window.location.reload();
-          }, 1200);
+          }, 1800);
           return;
         }
       }
-      if (window.__PWA_UPDATE_SW__) {
-        await window.__PWA_UPDATE_SW__(true);
+
+      // Fallback bila update terdeteksi dari version.json tanpa SW waiting:
+      // bersihkan hanya cache shell/static lama (bukan localStorage/IndexedDB) lalu muat ulang
+      if ('caches' in window) {
+        const cacheNames = await window.caches.keys();
+        await Promise.all(
+          cacheNames.map((cacheName) => {
+            if (
+              cacheName.startsWith('mybranch-app-shell-') ||
+              cacheName.startsWith('mybranch-static-assets-')
+            ) {
+              return window.caches.delete(cacheName);
+            }
+            return Promise.resolve(false);
+          })
+        );
       }
     } catch {
-      // fall through to reload
+      // Tetap lanjut muat ulang agar versi terbaru langsung aktif
     }
+
     window.location.reload();
   };
 
@@ -204,6 +350,7 @@ export function usePWAOfflineStatus() {
     isOnline,
     isOfflineReady,
     hasPendingUpdate,
+    isUpdating,
     applyUpdate,
   };
 }

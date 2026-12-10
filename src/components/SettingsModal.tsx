@@ -2802,7 +2802,7 @@ export function SettingsModal({
                     <div className="text-xs font-semibold text-rose-900 leading-relaxed">
                       Hapus data file Excel/CSV dan laporan turunan file
                       tersebut (sheet cabang, status checklist ADM/Monitoring,
-                      dan log penyelesaian)? Data inputan menu Lain-Lain, Daftar
+                      dan log penyelesaian)? Data inputan menu Target, Daftar
                       Staf, email Google, kode akses cabang, dan sesi login
                       aktif tetap aman dan tidak terhapus.
                     </div>

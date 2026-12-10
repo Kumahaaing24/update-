@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, LogOut, Settings } from 'lucide-react';
 import type { ViewId } from '../types/branch';
+import { OfflineStatusBadge } from './PWAInstallButton';
 
 interface TopBarProps {
   currentView: ViewId;
@@ -18,7 +19,7 @@ const NAV_ITEMS: { id: ViewId; label: string }[] = [
   { id: 'par', label: 'PAR' },
   { id: 'pencairan', label: 'Pencairan' },
   { id: 'adm', label: 'Administrasi' },
-  { id: 'lainlain', label: 'Lain-Lain' },
+  { id: 'lainlain', label: 'Target' },
   { id: 'kalkulator', label: 'Kalkulator' },
   { id: 'analisa', label: 'Analisa' },
 ];
@@ -92,8 +93,9 @@ export function TopBar({
             })}
           </nav>
 
-          {/* Zone 3: Settings or Read-Only Guest Keluar action */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Offline badge + Settings or Read-Only Guest Keluar action */}
+          <div className="flex items-center gap-2 shrink-0">
+            <OfflineStatusBadge />
             {isReadOnlyGuest ? (
               <button
                 type="button"

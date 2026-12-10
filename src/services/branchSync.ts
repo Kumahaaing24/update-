@@ -32,6 +32,7 @@ import {
   sha256Hex,
 } from '../utils/authCrypto';
 import {
+  buildStableAdmChecklistKey,
   isAsmenPosition,
   isMsaOrFsaPosition,
   isTamuPosition,
@@ -47,6 +48,7 @@ import { normalizeNotificationSound } from '../utils/notificationSound';
 import type {
   AdmChecklistItem,
   AdmChecklistMap,
+  AdmLocalDraftItem,
   AdminNotification,
   CustomObrolanScriptsMap,
   ExcelDataState,
@@ -61,6 +63,7 @@ import type {
   ParThresholdsConfig,
   PencairanColumnsConfig,
   RekapSheetConfig,
+  StaffAccessOverridesMap,
   StaffMissionItem,
   StaffTargetReport,
   TableCustomizationsMap,
@@ -267,6 +270,7 @@ export async function saveBranchConfigToCloud(params: {
   parThresholds?: ParThresholdsConfig;
   tableCustomizations?: TableCustomizationsMap;
   customObrolanScripts?: CustomObrolanScriptsMap;
+  staffAccessOverrides?: StaffAccessOverridesMap;
   shareRevision?: number;
   sharedAtLabel?: string;
   sharedByName?: string;
@@ -350,6 +354,13 @@ export async function saveBranchConfigToCloud(params: {
           ),
         }
       : {}),
+    ...(params.staffAccessOverrides !== undefined
+      ? {
+          staffAccessOverrides: sanitizeStaffAccessOverrides(
+            params.staffAccessOverrides
+          ),
+        }
+      : {}),
     ...(resolvedShareRevision !== undefined
       ? { shareRevision: resolvedShareRevision }
       : {}),
@@ -374,6 +385,26 @@ export async function saveBranchConfigToCloud(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
+}
+
+export function sanitizeStaffAccessOverrides(
+  raw?: Record<string, unknown> | null
+): StaffAccessOverridesMap {
+  const result: StaffAccessOverridesMap = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return result;
+  }
+  const entries = Object.entries(raw);
+  let count = 0;
+  for (const [key, val] of entries) {
+    if (count >= 200) break;
+    const cleanKey = String(key ?? '').trim().slice(0, 120);
+    if (!cleanKey || /^__.*__$/.test(cleanKey)) continue;
+    if (val !== 'FULL' && val !== 'SELECTED') continue;
+    result[cleanKey] = val;
+    count += 1;
+  }
+  return result;
 }
 
 export function sanitizeCustomObrolanScripts(
@@ -693,6 +724,168 @@ export async function createCompletionLogInCloud(params: {
   }
 }
 
+export async function uploadAdmDraftBatchToCloud(params: {
+  drafts: AdmLocalDraftItem[];
+  fallbackCheckedBy?: string;
+}): Promise<{
+  uploadedEntries: AdmChecklistMap;
+  createdNotifications: AdminNotification[];
+  count: number;
+}> {
+  const validDrafts = (params.drafts || []).filter(
+    (d) => d && typeof d === 'object' && String(d.anggota || '').trim() !== ''
+  );
+  if (validDrafts.length === 0) {
+    return { uploadedEntries: {}, createdNotifications: [], count: 0 };
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw Object.assign(
+      new Error(
+        'Jaringan offline. Draf aman tersimpan di HP, tekan Upload lagi saat ada sinyal.'
+      ),
+      { code: 'unavailable' }
+    );
+  }
+
+  const authUser = await ensureFirebaseAuth({
+    forceRefreshToken: true,
+    allowAnonymous: true,
+  });
+  if (!authUser || !authUser.uid) {
+    const authErr = Object.assign(
+      new Error('Sesi autentikasi Firebase belum aktif untuk meng-upload draf.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, 'admState/checklist');
+  }
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const timeStr = `${String(now.getDate()).padStart(2, '0')}/${String(
+    now.getMonth() + 1
+  ).padStart(2, '0')}/${now.getFullYear()} ${String(now.getHours()).padStart(
+    2,
+    '0'
+  )}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+  const uploadedEntries: AdmChecklistMap = {};
+  const sanitizedItemsMap: Record<string, Record<string, unknown>> = {};
+  const createdNotifications: AdminNotification[] = [];
+  const logDocs: { logId: string; payload: Record<string, unknown> }[] = [];
+
+  validDrafts.forEach((draft, idx) => {
+    const stableKey = sanitizeFirestoreKey(
+      buildStableAdmChecklistKey(draft.category, draft.anggota, draft.center),
+      120
+    );
+    if (!stableKey) return;
+
+    const cleanManualNote = String(draft.manualNote || '').trim();
+    const entry: AdmChecklistItem = {
+      done: true,
+      note: cleanManualNote,
+      completedAt: draft.completedAt || nowIso,
+      returnedByAdmin: false,
+    };
+
+    uploadedEntries[stableKey] = entry;
+    sanitizedItemsMap[stableKey] = sanitizeAdmChecklistItemForCloud(entry);
+
+    const logId = buildCompletionLogId(`${stableKey}_${idx}`);
+    const checkedBy =
+      String(draft.checkedBy || params.fallbackCheckedBy || '').trim() ||
+      'STAF';
+    const notif: AdminNotification = {
+      id: Date.now() + idx,
+      rowKey: stableKey,
+      category: draft.category || 'Monitoring',
+      anggota: String(draft.anggota || '-').slice(0, 120) || '-',
+      center: String(draft.center || '-').slice(0, 40) || '-',
+      staffName: String(draft.staffName || checkedBy).slice(0, 120),
+      checkedBy: checkedBy.slice(0, 120),
+      systemNote: String(draft.systemNote || '').slice(0, 300),
+      manualNote: cleanManualNote.slice(0, 300),
+      time: timeStr,
+      readByAdmin: false,
+    };
+    createdNotifications.push(notif);
+
+    const cleanLogPayload = sanitizeFirestorePayload({
+      rowKey: notif.rowKey.slice(0, 180) || 'ROW',
+      category: notif.category.slice(0, 64) || 'Monitoring',
+      anggota: notif.anggota,
+      center: notif.center,
+      staffName: notif.staffName,
+      checkedBy: notif.checkedBy,
+      systemNote: notif.systemNote,
+      manualNote: notif.manualNote,
+      time: notif.time.slice(0, 64),
+      readByAdmin: false,
+      createdByUid: authUser.uid,
+      adminEmail: BOOTSTRAP_ADMIN_EMAIL,
+    });
+
+    logDocs.push({ logId, payload: cleanLogPayload });
+  });
+
+  const uploadedCount = Object.keys(sanitizedItemsMap).length;
+  if (uploadedCount === 0) {
+    return { uploadedEntries: {}, createdNotifications: [], count: 0 };
+  }
+
+  // Kirim seluruh item draf secara atomik (merge: true pada admState/checklist + seluruh log penyelesaian)
+  const MAX_LOGS_PER_BATCH = 400;
+  try {
+    const firstChunk = logDocs.slice(0, MAX_LOGS_PER_BATCH);
+    const primaryBatch = writeBatch(db);
+    const cleanChecklistPayload = sanitizeFirestorePayload({
+      items: sanitizedItemsMap,
+      updatedByUid: authUser.uid,
+    });
+    primaryBatch.set(
+      doc(db, 'admState', 'checklist'),
+      {
+        ...cleanChecklistPayload,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    for (const logItem of firstChunk) {
+      primaryBatch.set(doc(db, 'completionLogs', logItem.logId), {
+        ...logItem.payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await primaryBatch.commit();
+
+    // Jika jumlah draf sangat besar (>400), kirim sisa log dalam batch berikutnya
+    for (
+      let offset = MAX_LOGS_PER_BATCH;
+      offset < logDocs.length;
+      offset += MAX_LOGS_PER_BATCH
+    ) {
+      const extraBatch = writeBatch(db);
+      const chunk = logDocs.slice(offset, offset + MAX_LOGS_PER_BATCH);
+      for (const logItem of chunk) {
+        extraBatch.set(doc(db, 'completionLogs', logItem.logId), {
+          ...logItem.payload,
+          createdAt: serverTimestamp(),
+        });
+      }
+      await extraBatch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'admState/checklist');
+  }
+
+  return {
+    uploadedEntries,
+    createdNotifications,
+    count: uploadedCount,
+  };
+}
+
 export type AdmSyncQueueTask =
   | {
       id: string;
@@ -706,6 +899,12 @@ export type AdmSyncQueueTask =
       kind: 'completion_log';
       logId: string;
       notification: AdminNotification;
+      createdAtMs: number;
+    }
+  | {
+      id: string;
+      kind: 'custom_obrolan_scripts';
+      scripts: CustomObrolanScriptsMap;
       createdAtMs: number;
     };
 
@@ -723,7 +922,9 @@ function readAdmSyncQueue(): AdmSyncQueueTask[] {
       (item): item is AdmSyncQueueTask =>
         Boolean(item) &&
         typeof item === 'object' &&
-        (item.kind === 'adm_entry' || item.kind === 'completion_log')
+        (item.kind === 'adm_entry' ||
+          item.kind === 'completion_log' ||
+          item.kind === 'custom_obrolan_scripts')
     );
   } catch {
     return [];
@@ -751,6 +952,10 @@ export function getPendingAdmSyncCount(): number {
   return readAdmSyncQueue().length;
 }
 
+export function hasPendingCustomObrolanScriptsSync(): boolean {
+  return readAdmSyncQueue().some((t) => t.kind === 'custom_obrolan_scripts');
+}
+
 export function getPendingAdmEntriesMap(): AdmChecklistMap {
   const map: AdmChecklistMap = {};
   for (const task of readAdmSyncQueue()) {
@@ -769,6 +974,13 @@ export function enqueueAdmSyncTasks(newTasks: AdmSyncQueueTask[]): number {
       const idx = next.findIndex(
         (t) => t.kind === 'adm_entry' && t.rowKey === task.rowKey
       );
+      if (idx >= 0) {
+        next[idx] = task;
+      } else {
+        next.push(task);
+      }
+    } else if (task.kind === 'custom_obrolan_scripts') {
+      const idx = next.findIndex((t) => t.kind === 'custom_obrolan_scripts');
       if (idx >= 0) {
         next[idx] = task;
       } else {
@@ -832,6 +1044,8 @@ export async function flushAdmSyncQueue(): Promise<{
             rowKey: task.rowKey,
             entry: task.entry,
           });
+        } else if (task.kind === 'custom_obrolan_scripts') {
+          await saveCustomObrolanScriptsToCloud(task.scripts);
         } else {
           await createCompletionLogInCloud({
             uid: authUser.uid,
@@ -867,6 +1081,60 @@ export async function flushAdmSyncQueue(): Promise<{
   });
   activeAdmQueueFlushPromise = promise;
   return promise;
+}
+
+export async function syncCustomObrolanScriptsWithRetry(
+  scripts: CustomObrolanScriptsMap
+): Promise<{
+  ok: boolean;
+  queuedCount: number;
+  offlineQueued: boolean;
+  errorSummary?: string;
+}> {
+  const cleanScripts = sanitizeCustomObrolanScripts(scripts);
+  const nowMs = Date.now();
+  const task: AdmSyncQueueTask = {
+    id: `obrolan_${nowMs}`,
+    kind: 'custom_obrolan_scripts',
+    scripts: cleanScripts,
+    createdAtMs: nowMs,
+  };
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const queuedCount = enqueueAdmSyncTasks([task]);
+    return {
+      ok: false,
+      queuedCount,
+      offlineQueued: true,
+      errorSummary: 'Perangkat sedang offline. Masuk antrean sinkron otomatis.',
+    };
+  }
+
+  try {
+    await saveCustomObrolanScriptsToCloud(cleanScripts);
+    // Bersihkan antrean custom_obrolan_scripts jika sudah sukses tersimpan langsung
+    const currentQueue = readAdmSyncQueue();
+    const cleanedQueue = currentQueue.filter(
+      (t) => t.kind !== 'custom_obrolan_scripts'
+    );
+    if (cleanedQueue.length !== currentQueue.length) {
+      writeAdmSyncQueue(cleanedQueue);
+    }
+    return {
+      ok: true,
+      queuedCount: cleanedQueue.length,
+      offlineQueued: false,
+    };
+  } catch (err) {
+    const summary = extractFirebaseErrorDetails(err).summary;
+    const queuedCount = enqueueAdmSyncTasks([task]);
+    return {
+      ok: false,
+      queuedCount,
+      offlineQueued: false,
+      errorSummary: summary,
+    };
+  }
 }
 
 export async function syncAdmCompletionAndNotifWithRetry(params: {

@@ -27,6 +27,7 @@
         "parThresholds": { "type": "object", "description": "Manager/Asmen configured PAR portfolio health thresholds (sehatMax, waspadaMax) in percent." },
         "tableCustomizations": { "type": "object", "description": "Branch Manager configured per-table Excel range, sheet reference, custom column mapping, and custom display headers (up to 30 tables)." },
         "customObrolanScripts": { "type": "object", "description": "User-customized negotiation & field conversation scripts for the Analisa action cards (up to 40 script overrides)." },
+        "staffAccessOverrides": { "type": "object", "description": "Manager-controlled full-access override map keyed by normalized NIK/name ('FULL' | 'SELECTED') synced in real time to active staff sessions." },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

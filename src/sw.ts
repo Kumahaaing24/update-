@@ -3,11 +3,11 @@ import { clientsClaim } from 'workbox-core';
 import { ExpirationPlugin } from 'workbox-expiration';
 import {
   cleanupOutdatedCaches,
-  createHandlerBoundToURL,
+  matchPrecache,
   precacheAndRoute,
 } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
-import { CacheFirst } from 'workbox-strategies';
+import { CacheFirst, StaleWhileRevalidate } from 'workbox-strategies';
 import {
   BG_ONE_OFF_SYNC_TAG,
   BG_PERIODIC_SYNC_TAG,
@@ -118,23 +118,129 @@ const ID_MONTH_MAP: Record<string, number> = {
   dec: 11,
 };
 
+// Versi build unik dari Vite agar setiap deploy baru otomatis memicu deteksi pembaruan SW
+const SW_BUILD_ID =
+  typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'v1';
+
+const APP_SHELL_CACHE = `mybranch-app-shell-${SW_BUILD_ID}`;
+const STATIC_ASSETS_CACHE = `mybranch-static-assets-${SW_BUILD_ID}`;
+
+// Jangan panggil skipWaiting() di event install agar versi baru menunggu (waiting)
+// dan aplikasi bisa menampilkan banner "Update Tersedia" ke pengguna terlebih dahulu.
 cleanupOutdatedCaches();
 clientsClaim();
 precacheAndRoute((self as unknown as SwGlobalScope).__WB_MANIFEST || []);
 
+// Saat SW baru aktif (setelah pengguna klik "Update Sekarang"), bersihkan hanya cache aset HTML/JS/CSS lama
+// tanpa pernah menyentuh localStorage ataupun IndexedDB.
+sw.addEventListener('activate', (event) => {
+  event.waitUntil(
+    (async () => {
+      const cacheNames = await caches.keys();
+      await Promise.all(
+        cacheNames.map((cacheName) => {
+          const isOutdatedAppAssetCache =
+            (cacheName.startsWith('mybranch-app-shell-') &&
+              cacheName !== APP_SHELL_CACHE) ||
+            (cacheName.startsWith('mybranch-static-assets-') &&
+              cacheName !== STATIC_ASSETS_CACHE);
+          if (isOutdatedAppAssetCache) {
+            return caches.delete(cacheName);
+          }
+          return Promise.resolve(false);
+        })
+      );
+    })()
+  );
+});
+
+// Navigation Fallback: Cache-First dari precache/app-shell dengan pembaruan latar belakang saat online
 registerRoute(
-  new NavigationRoute(createHandlerBoundToURL('/index.html'), {
-    denylist: [/^\/api\//, /^\/__/, /^\/version\.json$/],
+  new NavigationRoute(
+    async ({ request }) => {
+      const precached =
+        (await matchPrecache('/index.html')) ||
+        (await matchPrecache('index.html'));
+      if (precached) {
+        void fetch('/index.html', { cache: 'no-cache' })
+          .then(async (netRes) => {
+            if (netRes && netRes.ok) {
+              const shellCache = await caches.open(APP_SHELL_CACHE);
+              await shellCache.put('/index.html', netRes.clone());
+            }
+          })
+          .catch(() => {
+            // Sedang offline — abaikan pembaruan latar belakang
+          });
+        return precached;
+      }
+
+      const shellCache = await caches.open(APP_SHELL_CACHE);
+      const cachedShell =
+        (await shellCache.match('/index.html')) ||
+        (await caches.match('/index.html')) ||
+        (await caches.match(request));
+
+      const networkFetch = fetch(request)
+        .then(async (netRes) => {
+          if (netRes && netRes.ok) {
+            await shellCache.put('/index.html', netRes.clone());
+          }
+          return netRes;
+        })
+        .catch(() => null);
+
+      if (cachedShell) {
+        void networkFetch;
+        return cachedShell;
+      }
+
+      const liveRes = await networkFetch;
+      if (liveRes) return liveRes;
+
+      return new Response(
+        '<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>mY Branch Offline</title></head><body style="font-family:sans-serif;padding:24px;text-align:center;color:#0f172a;background:#F4F6F7;"><h2>mY Branch</h2><p>Buka aplikasi sekali saat terhubung internet agar seluruh aset tersimpan untuk mode offline.</p></body></html>',
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+      );
+    },
+    {
+      denylist: [/^\/api\//, /^\/__/, /^\/version\.json$/, /^\/sw\.js$/],
+    }
+  )
+);
+
+// Cache-First dengan pembaruan latar belakang (StaleWhileRevalidate) untuk aset statis lokal
+registerRoute(
+  ({ sameOrigin, request, url }) =>
+    sameOrigin &&
+    !url.pathname.startsWith('/api/') &&
+    url.pathname !== '/version.json' &&
+    url.pathname !== '/sw.js' &&
+    (request.destination === 'script' ||
+      request.destination === 'style' ||
+      request.destination === 'font' ||
+      request.destination === 'manifest' ||
+      request.destination === 'worker' ||
+      url.pathname.startsWith('/assets/')),
+  new StaleWhileRevalidate({
+    cacheName: STATIC_ASSETS_CACHE,
+    plugins: [
+      new ExpirationPlugin({
+        maxEntries: 120,
+        maxAgeSeconds: 60 * 60 * 24 * 60,
+      }),
+      new CacheableResponsePlugin({ statuses: [0, 200] }),
+    ],
   })
 );
 
 registerRoute(
   ({ sameOrigin, request }) => sameOrigin && request.destination === 'image',
-  new CacheFirst({
+  new StaleWhileRevalidate({
     cacheName: 'local-images-cache',
     plugins: [
       new ExpirationPlugin({
-        maxEntries: 60,
+        maxEntries: 80,
         maxAgeSeconds: 60 * 60 * 24 * 90,
       }),
       new CacheableResponsePlugin({ statuses: [0, 200] }),
@@ -144,11 +250,11 @@ registerRoute(
 
 registerRoute(
   ({ url }) => /^https:\/\/fonts\.googleapis\.com\/.*/i.test(url.href),
-  new CacheFirst({
+  new StaleWhileRevalidate({
     cacheName: 'google-fonts-cache',
     plugins: [
       new ExpirationPlugin({
-        maxEntries: 10,
+        maxEntries: 30,
         maxAgeSeconds: 60 * 60 * 24 * 365,
       }),
       new CacheableResponsePlugin({ statuses: [0, 200] }),
@@ -162,7 +268,7 @@ registerRoute(
     cacheName: 'gstatic-fonts-cache',
     plugins: [
       new ExpirationPlugin({
-        maxEntries: 10,
+        maxEntries: 40,
         maxAgeSeconds: 60 * 60 * 24 * 365,
       }),
       new CacheableResponsePlugin({ statuses: [0, 200] }),
@@ -501,11 +607,33 @@ async function runDailyBackgroundReportCheck(forceShow = false): Promise<void> {
     ) {
       return;
     }
-    const rowKey = `ADM_${idx}_${namaAnggota}_${center}`.replace(
+    const buildStableKey = (
+      cat: 'adm' | 'monitoring',
+      ang: string,
+      ctr: string
+    ) => {
+      const nAng = String(ang || '')
+        .replace(/\u00A0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+      const nCtr = String(ctr || '')
+        .replace(/\u00A0/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+      return `${cat}__${nAng || 'anggota'}__${nCtr || 'ctr'}`.slice(0, 120);
+    };
+    const legacyKey = `ADM_${idx}_${namaAnggota}_${center}`.replace(
       /[^a-zA-Z0-9_]/g,
       '_'
     );
-    if (admChecklist[rowKey]?.done) return;
+    const stableKey = buildStableKey('adm', namaAnggota, center);
+    if ((admChecklist[stableKey] || admChecklist[legacyKey])?.done) return;
     if (matchesTodayDateOrWeekday(rawTgl, now)) {
       admCount += 1;
     }
@@ -578,11 +706,29 @@ async function runDailyBackgroundReportCheck(forceShow = false): Promise<void> {
       .replace(/\s+/g, ' ')
       .trim()
       .toUpperCase();
-    const rowKey = `MON_${idx}_${namaAnggota}_${center}`.replace(
+    const legacyKey = `MON_${idx}_${namaAnggota}_${center}`.replace(
       /[^a-zA-Z0-9_]/g,
       '_'
     );
-    const monCheck = admChecklist[rowKey];
+    const nAng = String(namaAnggota || '')
+      .replace(/\u00A0/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    const nCtr = String(center || '')
+      .replace(/\u00A0/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    const stableKey = `monitoring__${nAng || 'anggota'}__${nCtr || 'ctr'}`.slice(
+      0,
+      120
+    );
+    const monCheck = admChecklist[stableKey] || admChecklist[legacyKey];
     const isCompleted =
       !monCheck?.returnedByAdmin &&
       (statusColQ === 'OKE' || Boolean(monCheck?.done));
@@ -639,7 +785,7 @@ sw.addEventListener('message', (rawEvent) => {
   const event = rawEvent as SwMessageEvent;
   const type = event.data?.type;
   if (type === 'SKIP_WAITING') {
-    void sw.skipWaiting();
+    event.waitUntil(sw.skipWaiting());
     return;
   }
   if (type === 'SYNC_BG_CONFIG' && event.data?.config) {

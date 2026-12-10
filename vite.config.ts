@@ -28,6 +28,7 @@ export default defineConfig(() => {
         manifestFilename: 'manifest.json',
         includeAssets: [
           'manifest.json',
+          'icon.svg',
           'assets/aistudio/7_b7e14220.png',
           'assets/my-branch-logo-header.png',
           'apple-touch-icon.png',
@@ -40,7 +41,8 @@ export default defineConfig(() => {
         ],
         manifest: false,
         injectManifest: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,json}'],
+          globIgnores: ['**/version.json'],
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         },
         devOptions: {
