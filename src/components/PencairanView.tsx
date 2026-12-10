@@ -1,10 +1,12 @@
 import { Fragment, useMemo, useState } from 'react';
 import {
   Banknote,
+  Calendar,
   CheckCircle2,
   Coins,
   Search,
   Wallet,
+  X,
 } from 'lucide-react';
 import type {
   ExcelSheetsMap,
@@ -25,6 +27,7 @@ import {
   formatRupiah,
   formatTwoLineDateSearchText,
   getExcelDateMonthWeek,
+  isExcelDateToday,
   parseNumericValue,
 } from '../utils/formatters';
 import { useTableCustomization } from '../contexts/TableCustomizationContext';
@@ -87,6 +90,7 @@ export function PencairanView({
   onResetPencairanColumns,
 }: PencairanViewProps) {
   const [filterType, setFilterType] = useState<PencairanFilter>('ALL');
+  const [filterTodayOnly, setFilterTodayOnly] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const { getCustomHeader } = useTableCustomization();
   const sessionFilter = useMemo(
@@ -189,7 +193,12 @@ export function PencairanView({
   }, [sheets, sessionFilter, effectiveCols]);
 
   const filtered = useMemo(() => {
-    const categoryFiltered = mappedRows.filter((item) => {
+    const now = new Date();
+    const dateFiltered = filterTodayOnly
+      ? mappedRows.filter((item) => isExcelDateToday(item.rawTglCair, now))
+      : mappedRows;
+
+    const categoryFiltered = dateFiltered.filter((item) => {
       if (filterType === 'NON_UMUM') {
         const p = item.jenisPinjaman.toUpperCase();
         return p !== '' && p !== 'P.UMUM';
@@ -216,7 +225,7 @@ export function PencairanView({
         item.poin.toLowerCase().includes(q) ||
         item.weekLabel.toLowerCase().includes(q)
     );
-  }, [mappedRows, filterType, searchQuery]);
+  }, [mappedRows, filterTodayOnly, filterType, searchQuery]);
 
   const groupedByWeek = useMemo(() => {
     const map = new Map<string, MappedPencairanRow[]>();
@@ -269,12 +278,30 @@ export function PencairanView({
   return (
     <section className="animate-view space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-            Detail Pencairan
-          </h1>
+        <div className="w-full sm:w-auto space-y-0.5">
+          <div className="flex items-center justify-between gap-2 sm:justify-start sm:gap-3">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+              Detail Pencairan
+            </h1>
+            <button
+              type="button"
+              onClick={() => setFilterTodayOnly((prev) => !prev)}
+              aria-pressed={filterTodayOnly}
+              className={`inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                filterTodayOnly
+                  ? 'bg-[#0F5E5C] text-white border border-[#0F5E5C] shadow-xs hover:bg-[#0b4846]'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:border-teal-300 hover:text-[#0F5E5C]'
+              }`}
+            >
+              <Calendar className="w-3.5 h-3.5 shrink-0" />
+              <span>Hari Ini</span>
+              {filterTodayOnly && (
+                <X className="w-3.5 h-3.5 shrink-0 opacity-90" />
+              )}
+            </button>
+          </div>
           {staffFilterName && (
-            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            <p className="text-xs sm:text-sm text-slate-500">
               Realisasi pencairan atas nama {staffFilterName}
             </p>
           )}
@@ -501,7 +528,9 @@ export function PencairanView({
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={11} className="py-10 text-center text-slate-400">
-                    Tidak ada data pencairan pada kategori ini.
+                    {filterTodayOnly
+                      ? 'Tidak ada data pencairan untuk hari ini'
+                      : 'Tidak ada data pencairan pada kategori ini.'}
                   </td>
                 </tr>
               ) : (

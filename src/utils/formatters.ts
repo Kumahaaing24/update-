@@ -275,6 +275,61 @@ export function getTodayIndonesianWeekday(now: Date = new Date()): string {
   return ID_WEEKDAYS[now.getDay()] || '';
 }
 
+/**
+ * Memeriksa apakah nilai tanggal Excel/teks cocok dengan tanggal hari ini.
+ * Mendukung angka serial Excel, Date, DD/MM/YYYY, DD-MM-YYYY, DD MMM YYYY,
+ * ISO YYYY-MM-DD, format hari+tanggal ("Senin, 09 Des 2026"), tanggal tanpa tahun ("09/12" / "09 Des"),
+ * serta teks nama hari murni ("Senin", "Jum'at") bila tidak ada komponen tanggal.
+ */
+export function isExcelDateToday(
+  val: unknown,
+  now: Date = new Date()
+): boolean {
+  if (val === null || val === undefined || val === '') return false;
+  const todayParts = buildLocalDateParts(now);
+  if (!todayParts) return false;
+
+  const parsed = parseAndFormatDateParts(val);
+  if (parsed) {
+    return parsed.dateLabel === todayParts.dateLabel;
+  }
+
+  const raw = String(val)
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw || raw === '-' || raw === '—' || raw.startsWith('=')) return false;
+
+  const stripped = raw.replace(KNOWN_WEEKDAY_PREFIX_REGEX, '').trim();
+  const todayDay = now.getDate();
+  const todayMonth = now.getMonth();
+
+  // Tanggal tanpa tahun: DD/MM atau DD-MM atau DD.MM
+  const dmNumMatch = stripped.match(/^(\d{1,2})[/.-](\d{1,2})$/);
+  if (dmNumMatch) {
+    const d = parseInt(dmNumMatch[1], 10);
+    const m = parseInt(dmNumMatch[2], 10);
+    return d === todayDay && m - 1 === todayMonth;
+  }
+
+  // Tanggal tanpa tahun dengan nama bulan: "09 Des" atau "9 Desember"
+  const dmTextMatch = stripped.match(/^(\d{1,2})[\s/.-]+([A-Za-z]{3,})$/);
+  if (dmTextMatch) {
+    const d = parseInt(dmTextMatch[1], 10);
+    const monRaw = dmTextMatch[2].toLowerCase();
+    const monIdx = ID_MONTH_MAP[monRaw] ?? ID_MONTH_MAP[monRaw.slice(0, 3)];
+    return monIdx !== undefined && d === todayDay && monIdx === todayMonth;
+  }
+
+  // Fallback: teks nama hari murni tanpa angka tanggal (misal "Rabu" / "Jum'at")
+  if (!/\d/.test(stripped)) {
+    const normalizedDay = normalizeIndonesianWeekday(raw);
+    return normalizedDay !== '' && normalizedDay === todayParts.dayName;
+  }
+
+  return false;
+}
+
 function parseExcelSerialToParts(serial: number): ParsedDateDisplayParts | null {
   if (!Number.isFinite(serial) || serial <= 20000 || serial >= 90000) {
     return null;
