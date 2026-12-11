@@ -255,19 +255,32 @@ export interface AdmChecklistItem {
   returnedByAdmin?: boolean;
   returnedAtMs?: number;
   returnedByName?: string;
+  monitoringKey?: string;
 }
 
 export type AdmChecklistMap = Record<string, AdmChecklistItem>;
 
+export interface MonitoringCompletedEntry {
+  key: string;
+  status: 'OKE';
+  updatedAt: string;
+  manualNote?: string;
+  adminNote?: string;
+}
+
+export type MonitoringCompletedMap = Record<string, MonitoringCompletedEntry>;
+
 export interface AdmLocalDraftItem {
   rowKey: string;
   legacyKey?: string;
+  monitoringKey?: string;
   category: 'Kekurangan Adm' | 'Monitoring';
   anggota: string;
   center: string;
   staffName: string;
   systemNote: string;
   manualNote: string;
+  adminNote?: string;
   completedAt: string;
   checkedBy: string;
   createdAtMs: number;
@@ -308,6 +321,7 @@ export interface ToastMessage {
 }
 
 export type StaffTargetStatus = 'DRAFT' | 'SENT';
+export type TargetWeekSlot = 1 | 2 | 3 | 4 | 5;
 
 export interface ParEstimationEntry {
   namaAnggota: string;
@@ -335,6 +349,10 @@ export interface StaffTargetReport {
   netParAgt?: string;
   netParOs?: string;
   hiddenFromStaff?: boolean;
+  weekSlot?: TargetWeekSlot;
+  weekMonthKey?: string;
+  weekRangeLabel?: string;
+  targetDate?: string;
   rencanaTarget: string;
   status: StaffTargetStatus;
   sentAtLabel: string;

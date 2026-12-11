@@ -23,11 +23,13 @@ import {
   sanitizePencairanColumns,
 } from '../utils/excelParser';
 import {
+  formatCtrLabel,
+  formatIsoDateToDisplayLabel,
   formatNumberID,
   formatRupiah,
   formatTwoLineDateSearchText,
   getExcelDateMonthWeek,
-  isExcelDateToday,
+  isExcelDateMatchingIso,
   parseNumericValue,
 } from '../utils/formatters';
 import { useTableCustomization } from '../contexts/TableCustomizationContext';
@@ -82,6 +84,13 @@ function formatPoinTotal(rows: MappedPencairanRow[]): string {
   return Number.isInteger(sum) ? formatNumberID(sum, 0) : formatNumberID(sum, 2);
 }
 
+function extractJwNumber(raw: string): string | null {
+  const clean = String(raw || '').trim();
+  if (!clean || clean === '-' || clean === '—') return null;
+  const stripped = clean.replace(/\s*(?:minggu|mgg|mg)\.?$/i, '').trim();
+  return stripped || null;
+}
+
 export function PencairanView({
   sheets,
   profile,
@@ -90,8 +99,12 @@ export function PencairanView({
   onResetPencairanColumns,
 }: PencairanViewProps) {
   const [filterType, setFilterType] = useState<PencairanFilter>('ALL');
-  const [filterTodayOnly, setFilterTodayOnly] = useState<boolean>(false);
+  const [selectedDateIso, setSelectedDateIso] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const selectedDateLabel = useMemo(
+    () => (selectedDateIso ? formatIsoDateToDisplayLabel(selectedDateIso) : ''),
+    [selectedDateIso]
+  );
   const { getCustomHeader } = useTableCustomization();
   const sessionFilter = useMemo(
     () => createGlobalStaffSessionFilter(profile),
@@ -193,9 +206,10 @@ export function PencairanView({
   }, [sheets, sessionFilter, effectiveCols]);
 
   const filtered = useMemo(() => {
-    const now = new Date();
-    const dateFiltered = filterTodayOnly
-      ? mappedRows.filter((item) => isExcelDateToday(item.rawTglCair, now))
+    const dateFiltered = selectedDateIso
+      ? mappedRows.filter((item) =>
+          isExcelDateMatchingIso(item.rawTglCair, selectedDateIso)
+        )
       : mappedRows;
 
     const categoryFiltered = dateFiltered.filter((item) => {
@@ -219,13 +233,14 @@ export function PencairanView({
         item.jenisTopUp.toLowerCase().includes(q) ||
         item.statusPinjaman.toLowerCase().includes(q) ||
         item.center.toLowerCase().includes(q) ||
+        formatCtrLabel(item.center).toLowerCase().includes(q) ||
         item.namaStaf.toLowerCase().includes(q) ||
         item.jangkaWaktu.toLowerCase().includes(q) ||
         item.tglCairSearch.toLowerCase().includes(q) ||
         item.poin.toLowerCase().includes(q) ||
         item.weekLabel.toLowerCase().includes(q)
     );
-  }, [mappedRows, filterTodayOnly, filterType, searchQuery]);
+  }, [mappedRows, selectedDateIso, filterType, searchQuery]);
 
   const groupedByWeek = useMemo(() => {
     const map = new Map<string, MappedPencairanRow[]>();
@@ -283,22 +298,42 @@ export function PencairanView({
             <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
               Detail Pencairan
             </h1>
-            <button
-              type="button"
-              onClick={() => setFilterTodayOnly((prev) => !prev)}
-              aria-pressed={filterTodayOnly}
-              className={`inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                filterTodayOnly
-                  ? 'bg-[#0F5E5C] text-white border border-[#0F5E5C] shadow-xs hover:bg-[#0b4846]'
-                  : 'bg-white border border-slate-200 text-slate-600 hover:border-teal-300 hover:text-[#0F5E5C]'
-              }`}
-            >
-              <Calendar className="w-3.5 h-3.5 shrink-0" />
-              <span>Hari Ini</span>
-              {filterTodayOnly && (
-                <X className="w-3.5 h-3.5 shrink-0 opacity-90" />
-              )}
-            </button>
+            {selectedDateIso ? (
+              <div className="inline-flex items-center gap-1 shrink-0">
+                <div className="relative inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-[#0F5E5C] text-white border border-[#0F5E5C] shadow-xs hover:bg-[#0b4846] transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+                  <Calendar className="w-3.5 h-3.5 shrink-0" />
+                  <span>{selectedDateLabel || selectedDateIso}</span>
+                  <input
+                    type="date"
+                    value={selectedDateIso}
+                    onChange={(e) => setSelectedDateIso(e.target.value)}
+                    aria-label="Ubah tanggal pencairan"
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:opacity-0 [&::-webkit-calendar-picker-indicator]:cursor-pointer"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDateIso('')}
+                  aria-label="Reset filter tanggal"
+                  title="Tampilkan semua tanggal"
+                  className="relative z-20 inline-flex items-center justify-center w-7 h-7 rounded-full bg-[#0F5E5C] hover:bg-[#093e3c] text-white border border-[#0F5E5C] shadow-xs transition-colors shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5 shrink-0" />
+                </button>
+              </div>
+            ) : (
+              <div className="relative inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-white border border-slate-200 text-slate-600 hover:border-teal-300 hover:text-[#0F5E5C] transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+                <Calendar className="w-3.5 h-3.5 shrink-0" />
+                <span>Pilih Tanggal</span>
+                <input
+                  type="date"
+                  value={selectedDateIso}
+                  onChange={(e) => setSelectedDateIso(e.target.value)}
+                  aria-label="Pilih tanggal pencairan"
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:opacity-0 [&::-webkit-calendar-picker-indicator]:cursor-pointer"
+                />
+              </div>
+            )}
           </div>
           {staffFilterName && (
             <p className="text-xs sm:text-sm text-slate-500">
@@ -426,7 +461,7 @@ export function PencairanView({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari anggota / center / staf..."
+              placeholder="Cari anggota / CTR / staf..."
               className="w-full text-xs pl-8 pr-3 py-2 rounded-xl border border-slate-200 focus:border-teal-700 outline-none min-h-[38px]"
             />
           </div>
@@ -434,19 +469,19 @@ export function PencairanView({
 
         <TableFullscreenWrapper
           title="Rincian Pencairan & TPK"
-          subtitle={`${filtered.length} anggota · Kolom Center & Nama Anggota terkunci`}
+          subtitle={`${filtered.length} anggota · Kolom pertama & judul terkunci`}
           maxHeightClass="max-h-[520px]"
           tableId="pencairan_daftar"
           defaultSheet="DETAIL PENCAIRAN DAN TPK"
           defaultStartCol="A"
           defaultEndCol="AO"
           builtinColumns={[
-            { key: 'center', defaultLabel: 'Center', colLetter: effectiveCols.center },
             { key: 'namaAnggota', defaultLabel: 'Nama Anggota', colLetter: effectiveCols.namaAnggota },
+            { key: 'center', defaultLabel: 'Center (Kolom Excel)', colLetter: effectiveCols.center },
             { key: 'jenisPinjaman', defaultLabel: 'Jenis Pinjaman', colLetter: effectiveCols.jenisPinjaman },
-            { key: 'statusPinjaman', defaultLabel: 'Status Pinjaman', colLetter: effectiveCols.statusPinjaman },
+            { key: 'statusPinjaman', defaultLabel: 'Status Pinjaman (Kolom Excel)', colLetter: effectiveCols.statusPinjaman },
             { key: 'namaStaf', defaultLabel: 'Nama Staf', colLetter: effectiveCols.namaStaf },
-            { key: 'jangkaWaktu', defaultLabel: 'Jangka Waktu', colLetter: effectiveCols.jangkaWaktu },
+            { key: 'jangkaWaktu', defaultLabel: 'JW', colLetter: effectiveCols.jangkaWaktu },
             { key: 'tanggalCair', defaultLabel: 'Tanggal Cair', colLetter: effectiveCols.tanggalCair },
             { key: 'jumlahPencairan', defaultLabel: 'Jumlah Pencairan', colLetter: effectiveCols.jumlahPencairan },
             { key: 'outstandingPokok', defaultLabel: 'Outstanding Pokok', colLetter: effectiveCols.outstandingPokok },
@@ -486,26 +521,20 @@ export function PencairanView({
             pencairanColumns: { ...DEFAULT_PENCAIRAN_COLUMNS },
           })}
         >
-          <table className="w-full min-w-[920px] text-left border-collapse text-xs">
+          <table className="w-full min-w-[780px] text-left border-collapse text-xs">
             <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
               <tr>
-                <th className="py-2.5 px-2 font-bold text-center w-[56px] min-w-[56px] max-w-[56px] whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/10">
-                  {getCustomHeader('pencairan_daftar', 'center', 'Center')}
-                </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-[56px] z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[125px] max-w-[190px]">
+                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[140px] max-w-[210px]">
                   {getCustomHeader('pencairan_daftar', 'namaAnggota', 'Nama Anggota')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
                   {getCustomHeader('pencairan_daftar', 'jenisPinjaman', 'Jenis Pinjaman')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
-                  {getCustomHeader('pencairan_daftar', 'statusPinjaman', 'Status Pinjaman')}
-                </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
                   {getCustomHeader('pencairan_daftar', 'namaStaf', 'Nama Staf')}
                 </th>
                 <th className="py-2.5 px-2 font-bold text-center whitespace-nowrap">
-                  {getCustomHeader('pencairan_daftar', 'jangkaWaktu', 'Jangka Waktu')}
+                  {getCustomHeader('pencairan_daftar', 'jangkaWaktu', 'JW')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('pencairan_daftar', 'tanggalCair', 'Tanggal Cair')}
@@ -527,10 +556,27 @@ export function PencairanView({
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="py-10 text-center text-slate-400">
-                    {filterTodayOnly
-                      ? 'Tidak ada data pencairan untuk hari ini'
-                      : 'Tidak ada data pencairan pada kategori ini.'}
+                  <td colSpan={9} className="py-10 text-center text-slate-400">
+                    {selectedDateIso ? (
+                      <div className="flex flex-col items-center justify-center gap-2.5 px-4">
+                        <p className="text-xs sm:text-sm text-slate-500 font-medium">
+                          Data pencairan untuk tanggal{' '}
+                          <strong className="text-slate-700">
+                            {selectedDateLabel || selectedDateIso}
+                          </strong>{' '}
+                          belum tersedia / belum ada.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedDateIso('')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-teal-50 hover:bg-teal-100 text-[#0F5E5C] border border-teal-200 text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          Tampilkan Semua Tanggal
+                        </button>
+                      </div>
+                    ) : (
+                      'Tidak ada data pencairan pada kategori ini.'
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -538,7 +584,7 @@ export function PencairanView({
                   <Fragment key={group.weekLabel}>
                     {showWeekHeaders && (
                       <tr className="bg-teal-50 border-y border-teal-100/90 text-[11px] font-bold text-[#0f5c63]">
-                        <td colSpan={7} className="py-2 px-2.5">
+                        <td colSpan={5} className="py-2 px-2.5">
                           <span className="sticky left-2.5 inline-flex items-center">
                             <span>{group.weekLabel}</span>
                             <span className="text-slate-500 font-semibold ml-2 tabular-nums">
@@ -560,65 +606,83 @@ export function PencairanView({
                         </td>
                       </tr>
                     )}
-                    {group.items.map((item, idx) => (
-                      <tr
-                        key={`${group.weekLabel}_${item.center}_${item.namaAnggota}_${idx}`}
-                        className="group hover:bg-teal-50/40 transition-colors"
-                      >
-                        <td className="py-2 px-2 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap w-[56px] min-w-[56px] max-w-[56px] sticky left-0 z-10 bg-white group-hover:bg-teal-50 border-r border-slate-100">
-                          {item.center}
-                        </td>
-                        <td className="py-2 px-2.5 font-bold text-slate-900 sticky left-[56px] z-10 bg-white group-hover:bg-teal-50 border-r border-slate-200/80 sticky-col-shadow min-w-[125px] max-w-[190px]">
-                          {item.namaAnggota}
-                        </td>
-                        <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap">
-                          <div className="leading-snug font-semibold text-slate-800">
-                            {item.jenisPinjaman || '-'}
-                          </div>
-                          {item.jenisTopUp ? (
-                            <div className="text-[11px] text-slate-500 font-normal leading-snug">
-                              {item.jenisTopUp}
+                    {group.items.map((item, idx) => {
+                      const jwNum = extractJwNumber(item.jangkaWaktu);
+                      return (
+                        <tr
+                          key={`${group.weekLabel}_${item.center}_${item.namaAnggota}_${idx}`}
+                          className="group hover:bg-teal-50/40 transition-colors"
+                        >
+                          <td className="py-2 px-2.5 sticky left-0 z-10 bg-white group-hover:bg-teal-50 border-r border-slate-200/80 sticky-col-shadow min-w-[140px] max-w-[210px] whitespace-normal break-words leading-snug">
+                            <div className="font-bold text-slate-900">
+                              {item.namaAnggota}
                             </div>
-                          ) : null}
-                        </td>
-                        <td
-                          className={`py-2 px-2.5 whitespace-nowrap ${
-                            item.isBatalRealisasi
-                              ? 'text-rose-600 font-bold'
-                              : 'text-slate-700 font-medium'
-                          }`}
-                        >
-                          {item.statusPinjaman || '-'}
-                        </td>
-                        <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap">
-                          {item.namaStaf}
-                        </td>
-                        <td className="py-2 px-2 text-center font-mono font-semibold tabular-nums text-slate-700 whitespace-nowrap">
-                          {item.jangkaWaktu}
-                        </td>
-                        <td className="py-2 px-2.5 text-center whitespace-nowrap">
-                          <TwoLineDateCell value={item.rawTglCair} />
-                        </td>
-                        <td className="py-2 px-2.5 text-right font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
-                          {formatRupiah(item.jmlPencairan)}
-                        </td>
-                        <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-amber-700 whitespace-nowrap">
-                          {formatRupiah(item.osPokok)}
-                        </td>
-                        <td
-                          className={`py-2 px-2.5 text-right font-mono tabular-nums font-extrabold whitespace-nowrap ${
-                            item.isBatalRealisasi
-                              ? 'text-slate-400'
-                              : 'text-[#0f5c63]'
-                          }`}
-                        >
-                          {formatRupiah(item.netDisburse)}
-                        </td>
-                        <td className="py-2 px-2.5 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap">
-                          {item.poin || '-'}
-                        </td>
-                      </tr>
-                    ))}
+                            <div className="text-[11px] font-mono font-medium text-slate-500 mt-0.5">
+                              {formatCtrLabel(item.center)}
+                            </div>
+                          </td>
+                          <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap">
+                            <div className="leading-snug font-semibold text-slate-800">
+                              {item.jenisPinjaman || '-'}
+                            </div>
+                            {item.jenisTopUp ? (
+                              <div className="text-[11px] text-slate-500 font-normal leading-snug">
+                                {item.jenisTopUp}
+                              </div>
+                            ) : null}
+                          </td>
+                          <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap">
+                            {item.namaStaf}
+                          </td>
+                          <td className="py-2 px-2 text-center whitespace-nowrap">
+                            {jwNum ? (
+                              <span className="inline-flex items-baseline gap-0.5">
+                                <span className="font-mono font-bold tabular-nums text-slate-800">
+                                  {jwNum}
+                                </span>
+                                <span className="text-[10px] font-medium text-slate-400">
+                                  mg
+                                </span>
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">-</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-2.5 text-center whitespace-nowrap">
+                            <TwoLineDateCell value={item.rawTglCair} />
+                          </td>
+                          <td className="py-2 px-2.5 text-right whitespace-nowrap">
+                            <div className="font-mono tabular-nums font-bold text-slate-900 leading-snug">
+                              {formatRupiah(item.jmlPencairan)}
+                            </div>
+                            <div
+                              className={`text-[11px] leading-snug mt-0.5 ${
+                                item.isBatalRealisasi
+                                  ? 'text-rose-600 font-bold'
+                                  : 'text-slate-500 font-medium'
+                              }`}
+                            >
+                              {item.statusPinjaman || '-'}
+                            </div>
+                          </td>
+                          <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-amber-700 whitespace-nowrap">
+                            {formatRupiah(item.osPokok)}
+                          </td>
+                          <td
+                            className={`py-2 px-2.5 text-right font-mono tabular-nums font-extrabold whitespace-nowrap ${
+                              item.isBatalRealisasi
+                                ? 'text-slate-400'
+                                : 'text-[#0f5c63]'
+                            }`}
+                          >
+                            {formatRupiah(item.netDisburse)}
+                          </td>
+                          <td className="py-2 px-2.5 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap">
+                            {item.poin || '-'}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </Fragment>
                 ))
               )}
@@ -626,13 +690,10 @@ export function PencairanView({
             {filtered.length > 0 && (
               <tfoot className="bg-[#08383d] text-white font-extrabold border-t-2 border-cyan-700 sticky bottom-0 z-20">
                 <tr>
-                  <td
-                    colSpan={2}
-                    className="py-3 px-2.5 text-left whitespace-nowrap sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark"
-                  >
+                  <td className="py-3 px-2.5 text-left whitespace-nowrap sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark">
                     TOTAL ({filtered.length} Anggota)
                   </td>
-                  <td colSpan={5} className="py-3 px-2.5" />
+                  <td colSpan={4} className="py-3 px-2.5" />
                   <td className="py-3 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                     {formatRupiah(sumJmlPencairan)}
                   </td>

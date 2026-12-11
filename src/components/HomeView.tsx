@@ -129,7 +129,13 @@ export function HomeView({
 
   const adm = getSheetRowsCaseInsensitive(sheets, 'ADM');
 
-  const scopedBulanan = getAccessibleRekapRows(sheets, 'BULANAN', profile);
+  const scopedBulanan = getAccessibleRekapRows(
+    sheets,
+    'BULANAN',
+    profile,
+    undefined,
+    cloudAccessStatus
+  );
 
   const osPerubahanBulanan = scopedBulanan.reduce(
     (sum, r) =>
@@ -397,9 +403,9 @@ export function HomeView({
           <button
             type="button"
             onClick={() => onNavigate('progres')}
-            className="text-left rounded-xl bg-teal-900 border border-teal-800/80 hover:bg-teal-800 active:bg-teal-800 hover:border-teal-400/50 active:border-teal-400/50 hover:shadow-md hover:shadow-teal-500/20 hover:-translate-y-0.5 active:scale-[0.98] text-white transition-all duration-200 ease-out cursor-pointer overflow-hidden flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
+            className="min-w-0 w-full text-left rounded-xl bg-teal-900 border border-teal-800/80 hover:bg-teal-800 active:bg-teal-800 hover:border-teal-400/50 active:border-teal-400/50 hover:shadow-md hover:shadow-teal-500/20 hover:-translate-y-0.5 active:scale-[0.98] text-white transition-all duration-200 ease-out cursor-pointer overflow-hidden flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
           >
-            <div className="p-3.5 sm:p-4 flex-1">
+            <div className="p-3.5 sm:p-4 flex-1 min-w-0">
               <div className="text-xs sm:text-sm font-semibold text-white/95">
                 Delinquency
               </div>
@@ -427,7 +433,7 @@ export function HomeView({
               </div>
             </div>
             {activeTargetSummary && delinquencyProgress && (
-              <div className="bg-teal-950/65 px-3.5 py-2 border-t border-white/10 space-y-1.5">
+              <div className="bg-teal-950/65 px-3.5 py-2 border-t border-white/10 space-y-1.5 min-w-0">
                 <div className="text-[10px] sm:text-[11px] font-medium text-teal-100/95 leading-snug break-words">
                   Target: -{formatRupiah(Math.abs(activeTargetSummary.outstandingPar))}
                 </div>
@@ -445,14 +451,14 @@ export function HomeView({
           <button
             type="button"
             onClick={() => onNavigate('progres')}
-            className="text-left rounded-xl bg-teal-900 border border-teal-800/80 hover:bg-teal-800 active:bg-teal-800 hover:border-teal-400/50 active:border-teal-400/50 hover:shadow-md hover:shadow-teal-500/20 hover:-translate-y-0.5 active:scale-[0.98] text-white transition-all duration-200 ease-out cursor-pointer overflow-hidden flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
+            className="min-w-0 w-full text-left rounded-xl bg-teal-900 border border-teal-800/80 hover:bg-teal-800 active:bg-teal-800 hover:border-teal-400/50 active:border-teal-400/50 hover:shadow-md hover:shadow-teal-500/20 hover:-translate-y-0.5 active:scale-[0.98] text-white transition-all duration-200 ease-out cursor-pointer overflow-hidden flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
           >
-            <div className="p-3.5 sm:p-4 flex-1">
+            <div className="p-3.5 sm:p-4 flex-1 min-w-0">
               <div className="text-xs sm:text-sm font-semibold text-white/95">
                 Net Anggota
               </div>
               <div
-                className={`text-lg sm:text-xl font-bold leading-tight font-display tabular-nums mt-1.5 ${
+                className={`text-lg sm:text-xl font-bold leading-tight font-display tabular-nums break-words mt-1.5 ${
                   netAgt > 0
                     ? 'text-emerald-300'
                     : netAgt < 0
@@ -476,7 +482,7 @@ export function HomeView({
               </div>
             </div>
             {activeTargetSummary && netAnggotaProgress && (
-              <div className="bg-teal-950/65 px-3.5 py-2 border-t border-white/10 space-y-1.5">
+              <div className="bg-teal-950/65 px-3.5 py-2 border-t border-white/10 space-y-1.5 min-w-0">
                 <div className="text-[10px] sm:text-[11px] font-medium text-teal-100/95 leading-snug break-words">
                   Target: +{formatNumberID(Math.max(0, activeTargetSummary.netAnggota))} Agt
                 </div>
@@ -494,13 +500,13 @@ export function HomeView({
           <button
             type="button"
             onClick={() => onNavigate('adm')}
-            className="text-left rounded-xl bg-teal-900 border border-teal-800/80 hover:bg-teal-800 active:bg-teal-800 hover:border-teal-400/50 active:border-teal-400/50 hover:shadow-md hover:shadow-teal-500/20 hover:-translate-y-0.5 active:scale-[0.98] text-white transition-all duration-200 ease-out cursor-pointer overflow-hidden flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
+            className="min-w-0 w-full text-left rounded-xl bg-teal-900 border border-teal-800/80 hover:bg-teal-800 active:bg-teal-800 hover:border-teal-400/50 active:border-teal-400/50 hover:shadow-md hover:shadow-teal-500/20 hover:-translate-y-0.5 active:scale-[0.98] text-white transition-all duration-200 ease-out cursor-pointer overflow-hidden flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
           >
-            <div className="p-3.5 sm:p-4 flex-1">
+            <div className="p-3.5 sm:p-4 flex-1 min-w-0">
               <div className="text-xs sm:text-sm font-semibold text-white/95">
                 Monitoring
               </div>
-              <div className="text-lg sm:text-xl font-bold leading-tight font-display tabular-nums text-white mt-1.5">
+              <div className="text-lg sm:text-xl font-bold leading-tight font-display tabular-nums text-white break-words mt-1.5">
                 {formatNumberID(monitoringRemainingCount)}
               </div>
               <div className="text-[11px] font-medium text-teal-100/90 mt-1">
@@ -508,7 +514,7 @@ export function HomeView({
               </div>
             </div>
             {activeTargetSummary && monitoringProgress && (
-              <div className="bg-teal-950/65 px-3.5 py-2 border-t border-white/10 space-y-1.5">
+              <div className="bg-teal-950/65 px-3.5 py-2 border-t border-white/10 space-y-1.5 min-w-0">
                 <div className="text-[10px] sm:text-[11px] font-medium text-teal-100/95 leading-snug break-words">
                   Target: {formatNumberID(Math.max(0, activeTargetSummary.monitoring))} Selesai
                 </div>
@@ -526,9 +532,9 @@ export function HomeView({
           <button
             type="button"
             onClick={() => onNavigate('progres')}
-            className="text-left rounded-xl bg-teal-900 border border-teal-800/80 hover:bg-teal-800 active:bg-teal-800 hover:border-teal-400/50 active:border-teal-400/50 hover:shadow-md hover:shadow-teal-500/20 hover:-translate-y-0.5 active:scale-[0.98] text-white transition-all duration-200 ease-out cursor-pointer overflow-hidden flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
+            className="min-w-0 w-full text-left rounded-xl bg-teal-900 border border-teal-800/80 hover:bg-teal-800 active:bg-teal-800 hover:border-teal-400/50 active:border-teal-400/50 hover:shadow-md hover:shadow-teal-500/20 hover:-translate-y-0.5 active:scale-[0.98] text-white transition-all duration-200 ease-out cursor-pointer overflow-hidden flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
           >
-            <div className="p-3.5 sm:p-4 flex-1">
+            <div className="p-3.5 sm:p-4 flex-1 min-w-0">
               <div className="text-xs sm:text-sm font-semibold text-white/95">
                 Tpk
               </div>
@@ -540,7 +546,7 @@ export function HomeView({
               </div>
             </div>
             {activeTargetSummary && tpkProgress && (
-              <div className="bg-teal-950/65 px-3.5 py-2 border-t border-white/10 space-y-1.5">
+              <div className="bg-teal-950/65 px-3.5 py-2 border-t border-white/10 space-y-1.5 min-w-0">
                 <div className="text-[10px] sm:text-[11px] font-medium text-teal-100/95 leading-snug break-words">
                   Target: {formatNumberID(Math.max(0, activeTargetSummary.jumlahTpk))} Agt /{' '}
                   {formatRupiah(Math.max(0, activeTargetSummary.nominalTpk))}
@@ -559,13 +565,13 @@ export function HomeView({
           <button
             type="button"
             onClick={() => onNavigate('adm')}
-            className="text-left rounded-xl bg-teal-900 border border-teal-800/80 hover:bg-teal-800 active:bg-teal-800 hover:border-teal-400/50 active:border-teal-400/50 hover:shadow-md hover:shadow-teal-500/20 hover:-translate-y-0.5 active:scale-[0.98] text-white transition-all duration-200 ease-out cursor-pointer overflow-hidden flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
+            className="min-w-0 w-full text-left rounded-xl bg-teal-900 border border-teal-800/80 hover:bg-teal-800 active:bg-teal-800 hover:border-teal-400/50 active:border-teal-400/50 hover:shadow-md hover:shadow-teal-500/20 hover:-translate-y-0.5 active:scale-[0.98] text-white transition-all duration-200 ease-out cursor-pointer overflow-hidden flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
           >
-            <div className="p-3.5 sm:p-4 flex-1">
+            <div className="p-3.5 sm:p-4 flex-1 min-w-0">
               <div className="text-xs sm:text-sm font-semibold text-white/95">
                 Kekurangan Adm
               </div>
-              <div className="text-lg sm:text-xl font-bold leading-tight font-display tabular-nums text-white mt-1.5">
+              <div className="text-lg sm:text-xl font-bold leading-tight font-display tabular-nums text-white break-words mt-1.5">
                 {formatNumberID(validAdm.length)}{' '}
                 <span className="text-sm sm:text-base font-semibold">berkas</span>
               </div>
@@ -579,13 +585,13 @@ export function HomeView({
           <button
             type="button"
             onClick={() => onNavigate('progres')}
-            className="text-left rounded-xl bg-teal-900 border border-teal-800/80 hover:bg-teal-800 active:bg-teal-800 hover:border-teal-400/50 active:border-teal-400/50 hover:shadow-md hover:shadow-teal-500/20 hover:-translate-y-0.5 active:scale-[0.98] text-white transition-all duration-200 ease-out cursor-pointer overflow-hidden flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
+            className="min-w-0 w-full text-left rounded-xl bg-teal-900 border border-teal-800/80 hover:bg-teal-800 active:bg-teal-800 hover:border-teal-400/50 active:border-teal-400/50 hover:shadow-md hover:shadow-teal-500/20 hover:-translate-y-0.5 active:scale-[0.98] text-white transition-all duration-200 ease-out cursor-pointer overflow-hidden flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400"
           >
-            <div className="p-3.5 sm:p-4 flex-1">
+            <div className="p-3.5 sm:p-4 flex-1 min-w-0">
               <div className="text-xs sm:text-sm font-semibold text-white/95">
                 Capaian Poin
               </div>
-              <div className="text-lg sm:text-xl font-bold leading-tight font-display tabular-nums text-white mt-1.5">
+              <div className="text-lg sm:text-xl font-bold leading-tight font-display tabular-nums text-white break-words mt-1.5">
                 {formatNumberID(totalPoin)}
               </div>
               <div className="text-[11px] font-medium text-teal-100/90 mt-1">

@@ -1,11 +1,16 @@
 import * as XLSX from 'xlsx';
 import { REKAP_COL_MAP } from '../constants/loanMargins';
+import { parseAndFormatDateParts } from './formatters';
 import type {
+  AdmChecklistItem,
+  AdmChecklistMap,
   BulananColumnsConfig,
   ExcelSheetsMap,
   GenericSheetRow,
   LainLainRangeConfig,
   MonitoringColumnsConfig,
+  MonitoringCompletedEntry,
+  MonitoringCompletedMap,
   ParColumnsConfig,
   ParThresholdsConfig,
   PencairanColumnsConfig,
@@ -371,11 +376,46 @@ export function getMonitoringKeteranganExcel(
   return String(raw ?? '').replace(/\s+/g, ' ').trim();
 }
 
+export function getMonitoringIdAnggota(
+  r: GenericSheetRow,
+  idAnggotaColLetter: string = 'C'
+): string {
+  const raw = getMonitoringCellByCol(r, idAnggotaColLetter, 'C', [
+    'ID Anggota',
+    'ID ANGGOTA',
+    'Id Anggota',
+    'No. Anggota',
+    'NO. ANGGOTA',
+    'Client ID',
+    'COL_2',
+  ]);
+  return String(raw ?? '').replace(/\s+/g, ' ').trim();
+}
+
+export function getMonitoringNoPinjaman(
+  r: GenericSheetRow,
+  noPinjamanColLetter: string = 'D'
+): string {
+  const raw = getMonitoringCellByCol(r, noPinjamanColLetter, 'D', [
+    'No. Pinjaman',
+    'NO. PINJAMAN',
+    'No Pinjaman',
+    'NO PINJAMAN',
+    'No.Pinjaman',
+    'Account No',
+    'Loan ID',
+    'COL_3',
+  ]);
+  return String(raw ?? '').replace(/\s+/g, ' ').trim();
+}
+
 export function getMonitoringRowFields(
   r: GenericSheetRow,
   columns?: Partial<MonitoringColumnsConfig> | null
 ) {
   const cfg = sanitizeMonitoringColumns(columns);
+  const idAnggota = getMonitoringIdAnggota(r, 'C');
+  const noPinjaman = getMonitoringNoPinjaman(r, 'D');
   const center =
     String(
       getMonitoringCellByCol(r, cfg.center, DEFAULT_MONITORING_COLUMNS.center, [
@@ -433,6 +473,8 @@ export function getMonitoringRowFields(
   const statusMonitoring = getMonitoringColQStatus(r, cfg.statusMonitoring);
 
   return {
+    idAnggota,
+    noPinjaman,
     center,
     namaAnggota,
     jenisPinjaman,
@@ -1276,7 +1318,11 @@ export function isMsaOrFsaPosition(posOrRole?: string | null): boolean {
     .toUpperCase()
     .trim();
   if (!s) return false;
-  return /\b(MSA|FSA)\b/.test(s) || s.includes('MSA/FSA');
+  return (
+    /\b(MSA|FSA)\b/.test(s) ||
+    s.includes('MSA/FSA') ||
+    s.includes('FSA/MSA')
+  );
 }
 
 export function isMsaOrFsaProfile(profile: Partial<UserProfile>): boolean {
@@ -1299,13 +1345,16 @@ export function isTamuProfile(profile: Partial<UserProfile>): boolean {
 
 export function isAsmenPosition(posOrRole?: string | null): boolean {
   const s = String(posOrRole || '')
+    .replace(/\s+/g, ' ')
     .toUpperCase()
     .trim();
   if (!s || isTamuPosition(s)) return false;
   return (
-    /\bASMEN\b/.test(s) ||
+    /\b(ASMEN|ASMAN|ASSMEN|ASSMAN)\b/.test(s) ||
     s.includes('ASISTEN MANAJER') ||
-    s.includes('ASISTEN MANAGER')
+    s.includes('ASISTEN MANAGER') ||
+    /\bAS\.?\s*(MANAJER|MANAGER)\b/.test(s) ||
+    /\bASST\.?\s*(MANAJER|MANAGER)\b/.test(s)
   );
 }
 
@@ -1591,10 +1640,40 @@ export function createGlobalStaffSessionFilter(
   profile: UserProfile,
   cloudAccessStatus?: string
 ): GlobalStaffSessionFilter {
-  // Mode Pratinjau Lokal (Manajer mengunjungi profil staf):
-  // Selalu kunci & saring seluruh data hanya untuk nama staf yang dipratinjau,
-  // meskipun akun induknya Manajer atau Akses Semua Fitur staf tersebut dicentang.
+  const roleScope = resolveUserRoleScope(profile, cloudAccessStatus);
+
+  // Mode Pratinjau Lokal (Manajer mengunjungi profil akun lain):
+  // - Untuk ASMEN dan MSA/FSA: pertahankan tampilan penuh cabang sesuai perannya (seragam dengan Manajer).
+  // - Untuk TAMU: pertahankan tampilan penuh cabang khusus mode hanya-lihat.
+  // - Untuk STAF LAPANG: selalu kunci & saring seluruh data hanya untuk nama staf yang dipratinjau,
+  //   meskipun akun induknya Manajer atau Akses Semua Fitur staf tersebut dicentang.
   if (profile.isLocalPreview) {
+    if (roleScope === 'ASMEN' || roleScope === 'MSA_FSA') {
+      return {
+        roleScope,
+        isFullBranchAccess: true,
+        canEditBranchConfig: true,
+        isReadOnlyGuest: false,
+        isStaffRestricted: false,
+        displayName: null,
+        candidates: [],
+        matches: () => true,
+      };
+    }
+
+    if (roleScope === 'TAMU') {
+      return {
+        roleScope: 'TAMU',
+        isFullBranchAccess: true,
+        canEditBranchConfig: false,
+        isReadOnlyGuest: true,
+        isStaffRestricted: false,
+        displayName: null,
+        candidates: [],
+        matches: () => true,
+      };
+    }
+
     const rawCandidates = [profile.name, profile.assignedStaff];
     const seen = new Set<string>();
     const candidates: string[] = [];
@@ -1642,8 +1721,6 @@ export function createGlobalStaffSessionFilter(
       },
     };
   }
-
-  const roleScope = resolveUserRoleScope(profile, cloudAccessStatus);
 
   if (
     roleScope === 'MANAJER' ||
@@ -1765,7 +1842,8 @@ export function getAccessibleRekapRows(
   sheets: ExcelSheetsMap,
   sheetName: ProgresPeriod,
   profile: UserProfile,
-  sheetConfig?: Partial<RekapSheetConfig> | null
+  sheetConfig?: Partial<RekapSheetConfig> | null,
+  cloudAccessStatus?: string
 ): RekapRow[] {
   const rawRows = getSheetRowsCaseInsensitive(sheets, sheetName);
   const { config, dataRows } = extractRekapSheetData(
@@ -1773,7 +1851,10 @@ export function getAccessibleRekapRows(
     sheetName,
     sheetConfig
   );
-  const sessionFilter = createGlobalStaffSessionFilter(profile);
+  const sessionFilter = createGlobalStaffSessionFilter(
+    profile,
+    cloudAccessStatus
+  );
 
   if (sessionFilter.isFullBranchAccess) {
     return dataRows;
@@ -2098,6 +2179,7 @@ export function getAdmChecklistEntry(
           returnedByAdmin?: boolean;
           returnedAtMs?: number;
           returnedByName?: string;
+          monitoringKey?: string;
         }
       >
     | undefined
@@ -2111,3 +2193,383 @@ export function getAdmChecklistEntry(
     (legacyKey ? admChecklist[legacyKey] : undefined)
   );
 }
+
+function normalizeCarryoverToken(raw: unknown, maxLen = 64): string {
+  return String(raw ?? '')
+    .replace(/\u00A0/g, ' ')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, maxLen);
+}
+
+function isPlaceholderIdentifier(raw: unknown): boolean {
+  const s = String(raw ?? '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return !s || s === '-' || s === '—' || s === '--' || s === '0' || s === 'n/a';
+}
+
+function normalizeCarryoverDateToken(rawTglCair: unknown): string {
+  const parsed = parseAndFormatDateParts(rawTglCair);
+  if (parsed?.dateLabel) {
+    const clean = normalizeCarryoverToken(parsed.dateLabel, 24);
+    if (clean) return clean;
+  }
+  return normalizeCarryoverToken(rawTglCair, 24) || 'nodate';
+}
+
+/**
+ * Kunci pencocokan unik item Monitoring untuk Auto-Carryover lintas file Excel:
+ * 1. Utama: No. Pinjaman (Kolom D) -> "loan_<no_pinjaman>"
+ * 2. Fallback: ID Anggota (Kolom C) + Tanggal Cair (Kolom H) -> "mbr_<id_anggota>_<tgl_cair>"
+ * 3. Fallback terakhir (jika keduanya kosong): Nama Anggota + Center + Tanggal Cair
+ * Hasil selalu aman sebagai Firestore map key (tanpa titik/slash, maks 100 karakter).
+ */
+export function buildMonitoringCarryoverKey(
+  r: GenericSheetRow,
+  columns?: Partial<MonitoringColumnsConfig> | null
+): string {
+  const fields = getMonitoringRowFields(r, columns);
+
+  if (!isPlaceholderIdentifier(fields.noPinjaman)) {
+    const loanToken = normalizeCarryoverToken(fields.noPinjaman, 84);
+    if (loanToken) {
+      return `loan_${loanToken}`.slice(0, 100);
+    }
+  }
+
+  const dateToken = normalizeCarryoverDateToken(fields.rawTglCair);
+  if (!isPlaceholderIdentifier(fields.idAnggota)) {
+    const memberToken = normalizeCarryoverToken(fields.idAnggota, 60);
+    if (memberToken) {
+      return `mbr_${memberToken}_${dateToken}`.slice(0, 100);
+    }
+  }
+
+  const nameToken = normalizeCarryoverToken(fields.namaAnggota, 48) || 'anggota';
+  const ctrToken = normalizeCarryoverToken(fields.center, 16) || 'ctr';
+  return `mon_${nameToken}_${ctrToken}_${dateToken}`.slice(0, 100);
+}
+
+export interface MonitoringAutoCarryoverResult {
+  nextChecklist: AdmChecklistMap;
+  registryUpserts: MonitoringCompletedMap;
+  carriedOverCount: number;
+  restoredNotesCount: number;
+  excelOkeCount: number;
+}
+
+/**
+ * Menempelkan otomatis status selesai (OKE) dan catatan verifikasi (Catatan manual & Catatan Admin)
+ * dari riwayat penyelesaian monitoring Firebase saat file Excel baru di-upload.
+ */
+export function applyMonitoringAutoCarryover(params: {
+  monitoringRows: GenericSheetRow[];
+  completedRegistry: MonitoringCompletedMap;
+  existingChecklist: AdmChecklistMap;
+  monitoringColumns?: Partial<MonitoringColumnsConfig> | null;
+  keteranganColLetter?: string;
+  completedAtColLetter?: string;
+  adminNoteColLetter?: string;
+}): MonitoringAutoCarryoverResult {
+  const cfg = sanitizeMonitoringColumns(params.monitoringColumns);
+  const ketCol = params.keteranganColLetter || 'R';
+  const compAtCol = params.completedAtColLetter || 'V';
+  const admNoteCol = params.adminNoteColLetter || cfg.catatanAdmin || 'W';
+
+  const nextChecklist: AdmChecklistMap = { ...(params.existingChecklist || {}) };
+  const registryUpserts: MonitoringCompletedMap = {};
+  const completedRegistry = params.completedRegistry || {};
+  const nowIso = new Date().toISOString();
+
+  let carriedOverCount = 0;
+  let restoredNotesCount = 0;
+  let excelOkeCount = 0;
+
+  (params.monitoringRows || []).forEach((r, idx) => {
+    const fields = getMonitoringRowFields(r, cfg);
+    if (!fields.namaAnggota || isSummaryRow(fields.namaAnggota)) return;
+
+    const stableKey = buildStableAdmChecklistKey(
+      'Monitoring',
+      fields.namaAnggota,
+      fields.center
+    );
+    const legacyKey = `MON_${idx}_${fields.namaAnggota}_${fields.center}`.replace(
+      /[^a-zA-Z0-9_]/g,
+      '_'
+    );
+    const monitoringKey = buildMonitoringCarryoverKey(r, cfg);
+
+    const existing = getAdmChecklistEntry(nextChecklist, stableKey, legacyKey);
+    const excelIsOke = isMonitoringStatusOke(fields.statusMonitoring);
+    const excelKet = getMonitoringKeteranganExcel(r, ketCol);
+    const excelAdminNote = getMonitoringAdminNoteExcel(r, admNoteCol);
+    const excelCompletedAtRaw = getMonitoringCompletedAtExcel(r, compAtCol);
+    const excelCompletedAt =
+      excelCompletedAtRaw !== undefined &&
+      excelCompletedAtRaw !== null &&
+      String(excelCompletedAtRaw).trim() !== ''
+        ? String(excelCompletedAtRaw).trim()
+        : '';
+
+    const savedHistory = completedRegistry[monitoringKey];
+
+    if (excelIsOke) {
+      excelOkeCount += 1;
+      const resolvedManualNote =
+        excelKet ||
+        String(existing?.note || '').trim() ||
+        String(savedHistory?.manualNote || '').trim();
+      const resolvedAdminNote =
+        excelAdminNote ||
+        String(existing?.adminNote || '').trim() ||
+        String(savedHistory?.adminNote || '').trim();
+      const resolvedCompletedAt =
+        excelCompletedAt ||
+        String(existing?.completedAt || '').trim() ||
+        String(savedHistory?.updatedAt || '').trim() ||
+        nowIso;
+
+      const nextEntry: AdmChecklistItem = {
+        done: true,
+        note: resolvedManualNote,
+        completedAt: resolvedCompletedAt,
+        returnedByAdmin: false,
+        monitoringKey,
+        ...(resolvedAdminNote ? { adminNote: resolvedAdminNote } : {}),
+      };
+      nextChecklist[stableKey] = nextEntry;
+
+      const compactReg: MonitoringCompletedEntry = {
+        key: monitoringKey,
+        status: 'OKE',
+        updatedAt: resolvedCompletedAt,
+        ...(resolvedManualNote
+          ? { manualNote: resolvedManualNote.slice(0, 300) }
+          : {}),
+        ...(resolvedAdminNote
+          ? { adminNote: resolvedAdminNote.slice(0, 300) }
+          : {}),
+      };
+      registryUpserts[monitoringKey] = compactReg;
+      return;
+    }
+
+    // Excel baru belum OKE -> cek riwayat penyelesaian di Firebase berdasarkan No. Pinjaman / ID Anggota + Tgl Cair
+    if (savedHistory && savedHistory.status === 'OKE') {
+      carriedOverCount += 1;
+      const savedManual = String(savedHistory.manualNote || '').trim();
+      const savedAdmin = String(savedHistory.adminNote || '').trim();
+      const existingSameLoan =
+        !existing?.monitoringKey || existing.monitoringKey === monitoringKey;
+      const existingManual = existingSameLoan
+        ? String(existing?.note || '').trim()
+        : '';
+      const existingAdmin = existingSameLoan
+        ? String(existing?.adminNote || '').trim()
+        : '';
+
+      const restoredManual = !excelKet && !existingManual && Boolean(savedManual);
+      const restoredAdmin = !excelAdminNote && !existingAdmin && Boolean(savedAdmin);
+      if (restoredManual || restoredAdmin) {
+        restoredNotesCount += 1;
+      }
+
+      const finalManualNote = excelKet || existingManual || savedManual;
+      const finalAdminNote = excelAdminNote || existingAdmin || savedAdmin;
+      const finalCompletedAt =
+        String(savedHistory.updatedAt || '').trim() ||
+        (existingSameLoan ? String(existing?.completedAt || '').trim() : '') ||
+        nowIso;
+
+      nextChecklist[stableKey] = {
+        done: true,
+        note: finalManualNote,
+        completedAt: finalCompletedAt,
+        returnedByAdmin: false,
+        monitoringKey,
+        ...(finalAdminNote ? { adminNote: finalAdminNote } : {}),
+      };
+      return;
+    }
+
+    // Jika bukan OKE di Excel & tidak ada di riwayat selesai, hindari terbawa status dari pinjaman lama (No. Pinjaman berbeda)
+    if (
+      existing?.done &&
+      existing.monitoringKey &&
+      existing.monitoringKey !== monitoringKey
+    ) {
+      nextChecklist[stableKey] = {
+        done: false,
+        note: excelKet,
+        completedAt: '',
+        returnedByAdmin: false,
+        monitoringKey,
+        ...(excelAdminNote ? { adminNote: excelAdminNote } : {}),
+      };
+    }
+  });
+
+  return {
+    nextChecklist,
+    registryUpserts,
+    carriedOverCount,
+    restoredNotesCount,
+    excelOkeCount,
+  };
+}
+
+export type MonitoringSyncResetMode = 'follow_excel' | 'reset_saved';
+
+export interface ForceSyncMonitoringExcelResult {
+  mode: MonitoringSyncResetMode;
+  nextChecklist: AdmChecklistMap;
+  nextRegistry: MonitoringCompletedMap;
+  affectedRowKeys: string[];
+  resetToPendingCount: number;
+  okeCount: number;
+  clearedHistoryCount: number;
+}
+
+function isMonitoringChecklistKey(key: string): boolean {
+  return key.startsWith('monitoring__') || key.startsWith('MON_');
+}
+
+/**
+ * Menyamakan status baris Rincian Monitoring mengikuti isi file Excel mentah terbaru:
+ * - mode 'follow_excel': menyelaraskan item aktif sesuai Excel mentah tanpa menghapus catatan riwayat periode/bulan sebelumnya di Firebase.
+ * - mode 'reset_saved': menghapus/mereset seluruh catatan status OKE & catatan verifikasi tersimpan sebelumnya di Firebase + menyamakan item aktif sesuai Excel mentah saat ini.
+ */
+export function buildForceSyncMonitoringToExcel(params: {
+  mode?: MonitoringSyncResetMode;
+  monitoringRows: GenericSheetRow[];
+  existingChecklist: AdmChecklistMap;
+  existingRegistry: MonitoringCompletedMap;
+  monitoringColumns?: Partial<MonitoringColumnsConfig> | null;
+  keteranganColLetter?: string;
+  completedAtColLetter?: string;
+  adminNoteColLetter?: string;
+}): ForceSyncMonitoringExcelResult {
+  const mode: MonitoringSyncResetMode = params.mode || 'follow_excel';
+  const cfg = sanitizeMonitoringColumns(params.monitoringColumns);
+  const ketCol = params.keteranganColLetter || 'R';
+  const compAtCol = params.completedAtColLetter || 'V';
+  const admNoteCol = params.adminNoteColLetter || cfg.catatanAdmin || 'W';
+
+  const existingChecklist = params.existingChecklist || {};
+  const existingRegistry = params.existingRegistry || {};
+
+  // Pada mode reset_saved, bersihkan seluruh entri checklist Monitoring lama agar tidak ada residu,
+  // namun PERTAHANKAN 100% entri Kekurangan ADM.
+  // Pada mode follow_excel, pertahankan seluruh entri lain termasuk periode sebelumnya.
+  const nextChecklist: AdmChecklistMap = {};
+  for (const [k, v] of Object.entries(existingChecklist)) {
+    if (mode === 'reset_saved' && isMonitoringChecklistKey(k)) {
+      continue;
+    }
+    nextChecklist[k] = v;
+  }
+
+  // Pada mode follow_excel: PERTAHANKAN seluruh riwayat monitoring_completed periode/bulan sebelumnya.
+  // Pada mode reset_saved: kosongkan riwayat tersimpan agar tidak ada riwayat lama yang otomatis menempel lagi.
+  const nextRegistry: MonitoringCompletedMap =
+    mode === 'reset_saved' ? {} : { ...existingRegistry };
+  const clearedHistoryCount =
+    mode === 'reset_saved' ? Object.keys(existingRegistry).length : 0;
+
+  const affectedRowKeys: string[] = [];
+  const nowIso = new Date().toISOString();
+
+  let resetToPendingCount = 0;
+  let okeCount = 0;
+
+  (params.monitoringRows || []).forEach((r, idx) => {
+    const fields = getMonitoringRowFields(r, cfg);
+    if (!fields.namaAnggota || isSummaryRow(fields.namaAnggota)) return;
+
+    const stableKey = buildStableAdmChecklistKey(
+      'Monitoring',
+      fields.namaAnggota,
+      fields.center
+    );
+    const legacyKey = `MON_${idx}_${fields.namaAnggota}_${fields.center}`.replace(
+      /[^a-zA-Z0-9_]/g,
+      '_'
+    );
+    const monitoringKey = buildMonitoringCarryoverKey(r, cfg);
+
+    const prevEntry = getAdmChecklistEntry(
+      existingChecklist,
+      stableKey,
+      legacyKey
+    );
+    const excelIsOke = isMonitoringStatusOke(fields.statusMonitoring);
+    const excelKet = getMonitoringKeteranganExcel(r, ketCol);
+    const excelAdminNote = getMonitoringAdminNoteExcel(r, admNoteCol);
+    const excelCompletedAtRaw = getMonitoringCompletedAtExcel(r, compAtCol);
+    const excelCompletedAt =
+      excelCompletedAtRaw !== undefined &&
+      excelCompletedAtRaw !== null &&
+      String(excelCompletedAtRaw).trim() !== ''
+        ? String(excelCompletedAtRaw).trim()
+        : '';
+
+    affectedRowKeys.push(stableKey);
+
+    if (excelIsOke) {
+      okeCount += 1;
+      const completedAt = excelCompletedAt || nowIso;
+      nextChecklist[stableKey] = {
+        done: true,
+        note: excelKet,
+        completedAt,
+        returnedByAdmin: false,
+        monitoringKey,
+        ...(excelAdminNote ? { adminNote: excelAdminNote } : {}),
+      };
+      if (mode === 'follow_excel' && nextChecklist[legacyKey]) {
+        nextChecklist[legacyKey] = {
+          ...nextChecklist[legacyKey],
+          done: true,
+          returnedByAdmin: false,
+        };
+      }
+    } else {
+      if (prevEntry?.done || Boolean(existingRegistry[monitoringKey])) {
+        resetToPendingCount += 1;
+      }
+      nextChecklist[stableKey] = {
+        done: false,
+        note: excelKet,
+        completedAt: '',
+        returnedByAdmin: false,
+        monitoringKey,
+        ...(excelAdminNote ? { adminNote: excelAdminNote } : {}),
+      };
+      if (mode === 'follow_excel' && nextChecklist[legacyKey]) {
+        nextChecklist[legacyKey] = {
+          ...nextChecklist[legacyKey],
+          done: false,
+          completedAt: '',
+          returnedByAdmin: false,
+        };
+      }
+    }
+  });
+
+  return {
+    mode,
+    nextChecklist,
+    nextRegistry,
+    affectedRowKeys,
+    resetToPendingCount,
+    okeCount,
+    clearedHistoryCount,
+  };
+}
+

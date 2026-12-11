@@ -81,6 +81,20 @@
       },
       "required": ["items", "updatedByUid", "updatedAt"]
     },
+    "MonitoringCompletedRegistry": {
+      "title": "MonitoringCompletedRegistry",
+      "description": "Lightweight per-branch monitoring completion registry keyed by No. Pinjaman (Col D) or fallback ID Anggota (Col C) + Tanggal Cair (Col H) for automatic carryover across new Excel uploads.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "object",
+          "description": "Map keyed by normalized monitoring key storing compact records { key, status: 'OKE', updatedAt, optional manualNote (max 300 chars), optional adminNote (max 300 chars) }."
+        },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["items", "updatedByUid", "updatedAt"]
+    },
     "ApprovedMember": {
       "title": "ApprovedMember",
       "description": "Approved internal branch staff member with assigned access mode and profile metadata.",
@@ -216,6 +230,10 @@
         "netParAgt": { "type": "string", "maxLength": 64 },
         "netParOs": { "type": "string", "maxLength": 64 },
         "hiddenFromStaff": { "type": "boolean", "description": "When true, hides this submitted report from the staff member's own screen while keeping it in Manager/MSA/FSA/Tamu branch totals." },
+        "weekSlot": { "type": "integer", "enum": [1, 2, 3, 4, 5], "description": "Weekly reporting slot (Minggu ke-1 to Minggu ke-5 based on Monday-Friday workweeks)." },
+        "weekMonthKey": { "type": "string", "maxLength": 16, "description": "Month identifier (YYYY-MM) for the reporting week slot." },
+        "weekRangeLabel": { "type": "string", "maxLength": 64, "description": "Human-readable Monday-Friday range label for the reporting week slot." },
+        "targetDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "User-selected ISO calendar date (YYYY-MM-DD) for this target report." },
         "rencanaTarget": { "type": "string", "minLength": 1, "maxLength": 1000 },
         "status": { "type": "string", "enum": ["DRAFT", "SENT"] },
         "sentAtLabel": { "type": "string", "maxLength": 64 },
@@ -470,6 +488,10 @@
     "/admState/{stateId}": {
       "schema": { "$ref": "#/entities/AdmChecklistState" },
       "description": "Shared ADM & Monitoring checklist state (checklist)."
+    },
+    "/monitoring_completed/{branchId}": {
+      "schema": { "$ref": "#/entities/MonitoringCompletedRegistry" },
+      "description": "Lightweight per-branch monitoring completion carryover registry (main) keyed by No. Pinjaman or ID Anggota + Tanggal Cair."
     },
     "/approvedMembers/{uid}": {
       "schema": { "$ref": "#/entities/ApprovedMember" },

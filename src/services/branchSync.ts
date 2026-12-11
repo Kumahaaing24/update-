@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocFromServer,
@@ -57,6 +58,8 @@ import type {
   ManagerAssignedTarget,
   MarginTables,
   MonitoringColumnsConfig,
+  MonitoringCompletedEntry,
+  MonitoringCompletedMap,
   NotificationSoundId,
   ParColumnsConfig,
   ParEstimationEntry,
@@ -69,6 +72,8 @@ import type {
   TableCustomizationsMap,
   UserProfile,
 } from '../types/branch';
+
+export const MONITORING_COMPLETED_BRANCH_ID = 'main';
 
 export const SHEET_DOC_ID_MAP: Record<keyof ExcelSheetsMap, string> = {
   BULANAN: 'BULANAN',
@@ -580,7 +585,226 @@ function sanitizeAdmChecklistItemForCloud(
   if (item?.returnedByName !== undefined) {
     base.returnedByName = String(item.returnedByName ?? '').slice(0, 120);
   }
+  if (item?.monitoringKey) {
+    const cleanKey = sanitizeFirestoreKey(String(item.monitoringKey), 100);
+    if (cleanKey) {
+      base.monitoringKey = cleanKey;
+    }
+  }
   return sanitizeFirestorePayload(base);
+}
+
+function sanitizeMonitoringCompletedKey(rawKey: string): string {
+  const cleaned = String(rawKey || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 100);
+  return cleaned;
+}
+
+function sanitizeMonitoringCompletedEntryForCloud(
+  entry: Partial<MonitoringCompletedEntry> | undefined | null,
+  fallbackKey: string
+): Record<string, unknown> | null {
+  const safeKey = sanitizeMonitoringCompletedKey(entry?.key || fallbackKey);
+  if (!safeKey) return null;
+
+  const updatedAt =
+    String(entry?.updatedAt || '').trim().slice(0, 80) ||
+    new Date().toISOString();
+  const cleanManualNote = String(entry?.manualNote || '').trim().slice(0, 300);
+  const cleanAdminNote = String(entry?.adminNote || '').trim().slice(0, 300);
+
+  const compact: Record<string, unknown> = {
+    key: safeKey,
+    status: 'OKE',
+    updatedAt,
+  };
+  if (cleanManualNote) {
+    compact.manualNote = cleanManualNote;
+  }
+  if (cleanAdminNote) {
+    compact.adminNote = cleanAdminNote;
+  }
+  return sanitizeFirestorePayload(compact);
+}
+
+export function parseMonitoringCompletedRegistryDoc(
+  rawData: Record<string, unknown> | undefined | null
+): MonitoringCompletedMap {
+  const out: MonitoringCompletedMap = {};
+  const rawItems =
+    rawData &&
+    rawData.items &&
+    typeof rawData.items === 'object' &&
+    !Array.isArray(rawData.items)
+      ? (rawData.items as Record<string, unknown>)
+      : {};
+
+  for (const [k, v] of Object.entries(rawItems)) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const obj = v as Record<string, unknown>;
+    if (String(obj.status || '').toUpperCase() !== 'OKE') continue;
+    const safeKey = sanitizeMonitoringCompletedKey(String(obj.key || k));
+    if (!safeKey) continue;
+    const manualNote = String(obj.manualNote || '').trim().slice(0, 300);
+    const adminNote = String(obj.adminNote || '').trim().slice(0, 300);
+    out[safeKey] = {
+      key: safeKey,
+      status: 'OKE',
+      updatedAt: String(obj.updatedAt || '').trim().slice(0, 80),
+      ...(manualNote ? { manualNote } : {}),
+      ...(adminNote ? { adminNote } : {}),
+    };
+  }
+  return out;
+}
+
+export async function fetchMonitoringCompletedRegistryFromCloud(
+  branchId: string = MONITORING_COMPLETED_BRANCH_ID
+): Promise<MonitoringCompletedMap> {
+  const safeBranchId = sanitizeFirestoreKey(branchId, 64) || 'main';
+  const path = `monitoring_completed/${safeBranchId}`;
+  try {
+    const authUser = await ensureFirebaseAuth({ allowAnonymous: true });
+    if (!authUser) return {};
+    const snap = await getDoc(doc(db, 'monitoring_completed', safeBranchId));
+    if (!snap.exists()) return {};
+    return parseMonitoringCompletedRegistryDoc(
+      snap.data() as Record<string, unknown>
+    );
+  } catch (error) {
+    console.warn(`[Fetch ${path} Failed]`, error);
+    return {};
+  }
+}
+
+export async function saveMonitoringCompletedUpsertsToCloud(params: {
+  uid?: string;
+  upserts: MonitoringCompletedMap;
+  branchId?: string;
+}): Promise<void> {
+  const safeBranchId =
+    sanitizeFirestoreKey(params.branchId || MONITORING_COMPLETED_BRANCH_ID, 64) ||
+    'main';
+  const path = `monitoring_completed/${safeBranchId}`;
+  const sanitizedItems: Record<string, Record<string, unknown>> = {};
+  for (const [k, val] of Object.entries(params.upserts || {})) {
+    const safeKey = sanitizeMonitoringCompletedKey(val?.key || k);
+    if (!safeKey) continue;
+    const compact = sanitizeMonitoringCompletedEntryForCloud(val, safeKey);
+    if (compact) {
+      sanitizedItems[safeKey] = compact;
+    }
+  }
+  if (Object.keys(sanitizedItems).length === 0) return;
+
+  const authUser = await ensureFirebaseAuth({ allowAnonymous: true });
+  const resolvedUid = String(authUser?.uid || params.uid || '').trim();
+  if (!authUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi Firebase Auth belum aktif untuk menyimpan riwayat monitoring.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, path);
+  }
+
+  try {
+    await setDoc(
+      doc(db, 'monitoring_completed', safeBranchId),
+      {
+        ...sanitizeFirestorePayload({
+          items: sanitizedItems,
+          updatedByUid: resolvedUid,
+        }),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function removeMonitoringCompletedKeyFromCloud(params: {
+  uid?: string;
+  monitoringKey: string;
+  branchId?: string;
+}): Promise<void> {
+  const safeKey = sanitizeMonitoringCompletedKey(params.monitoringKey);
+  if (!safeKey) return;
+  const safeBranchId =
+    sanitizeFirestoreKey(params.branchId || MONITORING_COMPLETED_BRANCH_ID, 64) ||
+    'main';
+  const path = `monitoring_completed/${safeBranchId}`;
+
+  const authUser = await ensureFirebaseAuth({ allowAnonymous: true });
+  const resolvedUid = String(authUser?.uid || params.uid || '').trim();
+  if (!authUser || !resolvedUid) return;
+
+  try {
+    const ref = doc(db, 'monitoring_completed', safeBranchId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const currentItems =
+      snap.data()?.items && typeof snap.data()?.items === 'object'
+        ? (snap.data()?.items as Record<string, unknown>)
+        : {};
+    if (!(safeKey in currentItems)) return;
+
+    await updateDoc(ref, {
+      [`items.${safeKey}`]: deleteField(),
+      updatedByUid: resolvedUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    console.warn(`[Remove Key ${safeKey} from ${path} Failed]`, error);
+  }
+}
+
+export async function replaceMonitoringCompletedRegistryInCloud(params: {
+  uid?: string;
+  items: MonitoringCompletedMap;
+  branchId?: string;
+}): Promise<void> {
+  const safeBranchId =
+    sanitizeFirestoreKey(params.branchId || MONITORING_COMPLETED_BRANCH_ID, 64) ||
+    'main';
+  const path = `monitoring_completed/${safeBranchId}`;
+
+  const authUser = await ensureFirebaseAuth({ allowAnonymous: true });
+  const resolvedUid = String(authUser?.uid || params.uid || '').trim();
+  if (!authUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi Firebase Auth belum aktif untuk menyamakan data monitoring.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, path);
+  }
+
+  const sanitizedItems: Record<string, Record<string, unknown>> = {};
+  for (const [k, val] of Object.entries(params.items || {})) {
+    const safeKey = sanitizeMonitoringCompletedKey(val?.key || k);
+    if (!safeKey) continue;
+    const compact = sanitizeMonitoringCompletedEntryForCloud(val, safeKey);
+    if (compact) {
+      sanitizedItems[safeKey] = compact;
+    }
+  }
+
+  try {
+    await setDoc(doc(db, 'monitoring_completed', safeBranchId), {
+      ...sanitizeFirestorePayload({
+        items: sanitizedItems,
+        updatedByUid: resolvedUid,
+      }),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
 }
 
 export async function saveAdmChecklistToCloud(params: {
@@ -729,6 +953,7 @@ export async function uploadAdmDraftBatchToCloud(params: {
   fallbackCheckedBy?: string;
 }): Promise<{
   uploadedEntries: AdmChecklistMap;
+  monitoringCompletedUpserts: MonitoringCompletedMap;
   createdNotifications: AdminNotification[];
   count: number;
 }> {
@@ -736,7 +961,12 @@ export async function uploadAdmDraftBatchToCloud(params: {
     (d) => d && typeof d === 'object' && String(d.anggota || '').trim() !== ''
   );
   if (validDrafts.length === 0) {
-    return { uploadedEntries: {}, createdNotifications: [], count: 0 };
+    return {
+      uploadedEntries: {},
+      monitoringCompletedUpserts: {},
+      createdNotifications: [],
+      count: 0,
+    };
   }
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -771,6 +1001,9 @@ export async function uploadAdmDraftBatchToCloud(params: {
 
   const uploadedEntries: AdmChecklistMap = {};
   const sanitizedItemsMap: Record<string, Record<string, unknown>> = {};
+  const monitoringCompletedUpserts: MonitoringCompletedMap = {};
+  const sanitizedCompletedRegistryMap: Record<string, Record<string, unknown>> =
+    {};
   const createdNotifications: AdminNotification[] = [];
   const logDocs: { logId: string; payload: Record<string, unknown> }[] = [];
 
@@ -782,15 +1015,44 @@ export async function uploadAdmDraftBatchToCloud(params: {
     if (!stableKey) return;
 
     const cleanManualNote = String(draft.manualNote || '').trim();
+    const cleanAdminNote = String(draft.adminNote || '').trim();
+    const completedAt = draft.completedAt || nowIso;
+    const safeMonKey =
+      draft.category === 'Monitoring' && draft.monitoringKey
+        ? sanitizeMonitoringCompletedKey(draft.monitoringKey)
+        : '';
+
     const entry: AdmChecklistItem = {
       done: true,
       note: cleanManualNote,
-      completedAt: draft.completedAt || nowIso,
+      completedAt,
       returnedByAdmin: false,
+      ...(cleanAdminNote ? { adminNote: cleanAdminNote.slice(0, 300) } : {}),
+      ...(safeMonKey ? { monitoringKey: safeMonKey } : {}),
     };
 
     uploadedEntries[stableKey] = entry;
     sanitizedItemsMap[stableKey] = sanitizeAdmChecklistItemForCloud(entry);
+
+    if (safeMonKey) {
+      const regEntry: MonitoringCompletedEntry = {
+        key: safeMonKey,
+        status: 'OKE',
+        updatedAt: completedAt,
+        ...(cleanManualNote
+          ? { manualNote: cleanManualNote.slice(0, 300) }
+          : {}),
+        ...(cleanAdminNote ? { adminNote: cleanAdminNote.slice(0, 300) } : {}),
+      };
+      monitoringCompletedUpserts[safeMonKey] = regEntry;
+      const compactReg = sanitizeMonitoringCompletedEntryForCloud(
+        regEntry,
+        safeMonKey
+      );
+      if (compactReg) {
+        sanitizedCompletedRegistryMap[safeMonKey] = compactReg;
+      }
+    }
 
     const logId = buildCompletionLogId(`${stableKey}_${idx}`);
     const checkedBy =
@@ -831,10 +1093,15 @@ export async function uploadAdmDraftBatchToCloud(params: {
 
   const uploadedCount = Object.keys(sanitizedItemsMap).length;
   if (uploadedCount === 0) {
-    return { uploadedEntries: {}, createdNotifications: [], count: 0 };
+    return {
+      uploadedEntries: {},
+      monitoringCompletedUpserts: {},
+      createdNotifications: [],
+      count: 0,
+    };
   }
 
-  // Kirim seluruh item draf secara atomik (merge: true pada admState/checklist + seluruh log penyelesaian)
+  // Kirim seluruh item draf secara atomik (merge: true pada admState/checklist + monitoring_completed/main + seluruh log penyelesaian)
   const MAX_LOGS_PER_BATCH = 400;
   try {
     const firstChunk = logDocs.slice(0, MAX_LOGS_PER_BATCH);
@@ -851,6 +1118,22 @@ export async function uploadAdmDraftBatchToCloud(params: {
       },
       { merge: true }
     );
+
+    if (Object.keys(sanitizedCompletedRegistryMap).length > 0) {
+      const cleanCompletedPayload = sanitizeFirestorePayload({
+        items: sanitizedCompletedRegistryMap,
+        updatedByUid: authUser.uid,
+      });
+      primaryBatch.set(
+        doc(db, 'monitoring_completed', MONITORING_COMPLETED_BRANCH_ID),
+        {
+          ...cleanCompletedPayload,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
     for (const logItem of firstChunk) {
       primaryBatch.set(doc(db, 'completionLogs', logItem.logId), {
         ...logItem.payload,
@@ -881,6 +1164,7 @@ export async function uploadAdmDraftBatchToCloud(params: {
 
   return {
     uploadedEntries,
+    monitoringCompletedUpserts,
     createdNotifications,
     count: uploadedCount,
   };
@@ -1564,6 +1848,20 @@ export async function submitStaffTargetInCloud(params: {
   const sentAtLabel = (params.target.sentAtLabel.trim() || '-').slice(0, 64);
   const safeNaikItems = sanitizeParEstimationEntries(params.target.parNaikItems);
   const safeTurunItems = sanitizeParEstimationEntries(params.target.parTurunItems);
+  const safeWeekSlot =
+    params.target.weekSlot &&
+    params.target.weekSlot >= 1 &&
+    params.target.weekSlot <= 5
+      ? Math.round(params.target.weekSlot)
+      : undefined;
+  const safeWeekMonthKey = (params.target.weekMonthKey ?? '').trim().slice(0, 16);
+  const safeWeekRangeLabel = (params.target.weekRangeLabel ?? '')
+    .trim()
+    .slice(0, 64);
+  const rawTargetDate = (params.target.targetDate ?? '').trim().slice(0, 16);
+  const safeTargetDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTargetDate)
+    ? rawTargetDate
+    : '';
   try {
     await setDoc(doc(db, 'staffTargets', params.target.id), {
       id: params.target.id.slice(0, 128),
@@ -1584,6 +1882,10 @@ export async function submitStaffTargetInCloud(params: {
       netParAgt: ((params.target.netParAgt ?? '').trim() || '0').slice(0, 64),
       netParOs: ((params.target.netParOs ?? '').trim() || '0').slice(0, 64),
       hiddenFromStaff: Boolean(params.target.hiddenFromStaff),
+      ...(safeWeekSlot ? { weekSlot: safeWeekSlot } : {}),
+      ...(safeWeekMonthKey ? { weekMonthKey: safeWeekMonthKey } : {}),
+      ...(safeWeekRangeLabel ? { weekRangeLabel: safeWeekRangeLabel } : {}),
+      ...(safeTargetDate ? { targetDate: safeTargetDate } : {}),
       rencanaTarget: (params.target.rencanaTarget.trim() || '-').slice(0, 1000),
       status: 'SENT',
       sentAtLabel,

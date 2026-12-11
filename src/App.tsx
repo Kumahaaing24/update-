@@ -71,6 +71,7 @@ import {
   deleteStaffEmailClaimInCloud,
   deleteStaffTargetInCloud,
   fetchLatestAdmAndLogsFromCloud,
+  fetchMonitoringCompletedRegistryFromCloud,
   fetchStaffDirectoryByNikInCloud,
   findStaffDirectoryByEmailInCloud,
   flushAdmSyncQueue,
@@ -86,12 +87,16 @@ import {
   rebuildLoginIndexesInCloud,
   registerStaffWithDirectoryInCloud,
   rejectAccessRequestInCloud,
+  removeMonitoringCompletedKeyFromCloud,
+  replaceMonitoringCompletedRegistryInCloud,
   resetStaffEmailBindingInCloud,
   saveAccessCodeToCloud,
+  saveAdmChecklistToCloud,
   type RebuildLoginIndexesResult,
   saveBranchConfigToCloud,
   saveBranchSheetsToCloud,
   saveManagerAssignedTargetInCloud,
+  saveMonitoringCompletedUpsertsToCloud,
   saveStaffMissionBoardToCloud,
   sanitizeCustomObrolanScripts,
   sanitizeStaffAccessOverrides,
@@ -124,6 +129,7 @@ import type {
   ManagerAssignedTarget,
   MarginTables,
   MonitoringColumnsConfig,
+  MonitoringCompletedMap,
   NotificationSettings,
   OwnerConfig,
   ParColumnsConfig,
@@ -151,7 +157,22 @@ import {
 } from './contexts/TableCustomizationContext';
 import { normalizeAccessCode, normalizeNikText } from './utils/authCrypto';
 import {
+  detectWorkweekForDate,
+  formatIndonesianFullDate,
+  formatMonthKey,
+  formatWeekSlotLabel,
+  getEffectiveWeekSlot,
+  getWorkweeksForMonth,
+  parseIsoDateToLocalDate,
+  parseValidWeekSlot,
+} from './utils/targetWeekCalendar';
+import {
+  applyMonitoringAutoCarryover,
+  buildForceSyncMonitoringToExcel,
+  buildMonitoringCarryoverKey,
+  buildStableAdmChecklistKey,
   createGlobalStaffSessionFilter,
+  type MonitoringSyncResetMode,
   DEFAULT_LAIN_LAIN_RANGE,
   DEFAULT_MONITORING_COLUMNS,
   DEFAULT_PAR_COLUMNS,
@@ -159,6 +180,7 @@ import {
   DEFAULT_PENCAIRAN_COLUMNS,
   DEFAULT_REKAP_SHEET_CONFIG,
   formatThresholdPctValue,
+  getMonitoringAdminNoteExcel,
   getMonitoringRowFields,
   getSheetRowsCaseInsensitive,
   getStaffAccessFilter,
@@ -908,6 +930,25 @@ export default function App() {
       return {};
     }
   });
+  const [monitoringCompletedMap, setMonitoringCompletedMap] =
+    useState<MonitoringCompletedMap>(() => {
+      try {
+        const raw = localStorage.getItem('mybranch_monitoring_completed_v1');
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object'
+          ? (parsed as MonitoringCompletedMap)
+          : {};
+      } catch {
+        return {};
+      }
+    });
+  const monitoringCompletedMapRef = useRef<MonitoringCompletedMap>(
+    monitoringCompletedMap
+  );
+  monitoringCompletedMapRef.current = monitoringCompletedMap;
+  const [isForceSyncingMonExcel, setIsForceSyncingMonExcel] =
+    useState<boolean>(false);
   const [isUploadingAdmDrafts, setIsUploadingAdmDrafts] =
     useState<boolean>(false);
   const admLocalDraftsRef = useRef<AdmLocalDraftMap>(admLocalDrafts);
@@ -927,6 +968,21 @@ export default function App() {
       // ignore localStorage quota errors
     }
   }, [admLocalDrafts]);
+
+  useEffect(() => {
+    try {
+      if (Object.keys(monitoringCompletedMap).length === 0) {
+        localStorage.removeItem('mybranch_monitoring_completed_v1');
+      } else {
+        localStorage.setItem(
+          'mybranch_monitoring_completed_v1',
+          JSON.stringify(monitoringCompletedMap)
+        );
+      }
+    } catch {
+      // ignore localStorage quota errors
+    }
+  }, [monitoringCompletedMap]);
   const [adminNotifications, setAdminNotifications] = useState<
     AdminNotification[]
   >(initial.adminNotifications);
@@ -2406,6 +2462,19 @@ export default function App() {
         netParAgt: String(raw.netParAgt || '0'),
         netParOs: String(raw.netParOs || '0'),
         hiddenFromStaff: Boolean(raw.hiddenFromStaff),
+        ...(parseValidWeekSlot(raw.weekSlot)
+          ? { weekSlot: parseValidWeekSlot(raw.weekSlot)! }
+          : {}),
+        ...(typeof raw.weekMonthKey === 'string' && raw.weekMonthKey.trim()
+          ? { weekMonthKey: raw.weekMonthKey.trim() }
+          : {}),
+        ...(typeof raw.weekRangeLabel === 'string' && raw.weekRangeLabel.trim()
+          ? { weekRangeLabel: raw.weekRangeLabel.trim() }
+          : {}),
+        ...(typeof raw.targetDate === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(raw.targetDate.trim())
+          ? { targetDate: raw.targetDate.trim() }
+          : {}),
         rencanaTarget: String(raw.rencanaTarget || '-'),
         status: raw.status === 'SENT' ? 'SENT' : 'DRAFT',
         sentAtLabel: String(raw.sentAtLabel || ''),
@@ -2937,6 +3006,13 @@ export default function App() {
         console.warn('[CompletionLogs Real-Time Sync Error]', error);
       }
     );
+
+    // Hydrate ringan riwayat penyelesaian monitoring (1x baca per sesi) untuk Auto-Carryover
+    void fetchMonitoringCompletedRegistryFromCloud().then((remoteRegistry) => {
+      if (Object.keys(remoteRegistry).length > 0) {
+        setMonitoringCompletedMap((prev) => ({ ...prev, ...remoteRegistry }));
+      }
+    });
 
     return () => {
       unsubBranchConfig();
@@ -3838,6 +3914,26 @@ export default function App() {
           };
         }
 
+        // Auto-Carryover Monitoring: baca riwayat penyelesaian ringan dari Firebase (jika online) + cache lokal
+        let mergedRegistry: MonitoringCompletedMap = {
+          ...monitoringCompletedMapRef.current,
+        };
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          const remoteRegistry = await fetchMonitoringCompletedRegistryFromCloud();
+          if (Object.keys(remoteRegistry).length > 0) {
+            mergedRegistry = { ...mergedRegistry, ...remoteRegistry };
+            setMonitoringCompletedMap(mergedRegistry);
+          }
+        }
+
+        const monRows = getSheetRowsCaseInsensitive(sheets, 'DETAIL MONITORING');
+        const carryover = applyMonitoringAutoCarryover({
+          monitoringRows: monRows,
+          completedRegistry: mergedRegistry,
+          existingChecklist: admChecklist,
+          monitoringColumns,
+        });
+
         const nextExcel: ExcelDataState = {
           fileName: file.name,
           uploadedAt: timeStr,
@@ -3864,14 +3960,24 @@ export default function App() {
           // ignore storage quota errors
         }
 
-        // Tahap 1: simpan hanya di localStorage perangkat Pemilik/Manajer (0 KB ke Firebase)
+        // Tahap 1: simpan hanya di localStorage perangkat Pemilik/Manajer (0 KB tulis ke Firebase)
         setBroadcastError(null);
         setExcelData(nextExcel);
+        setAdmChecklist(carryover.nextChecklist);
         setProfile(nextProfile);
+
+        const carryoverInfo =
+          carryover.carriedOverCount > 0
+            ? ` Auto-Carryover mempertahankan ${carryover.carriedOverCount} item monitoring OKE${
+                carryover.restoredNotesCount > 0
+                  ? ` (${carryover.restoredNotesCount} catatan dipulihkan)`
+                  : ''
+              }.`
+            : '';
 
         showToast(
           'Pratinjau Lokal Tersimpan',
-          `File "${file.name}" (${sheetCount} sheet) siap diperiksa di perangkat Anda (belum dibagikan ke staf). Klik "Bagikan ke Staf" untuk mengirim ke semua staf.`
+          `File "${file.name}" (${sheetCount} sheet) siap diperiksa di perangkat Anda.${carryoverInfo} Klik "Bagikan ke Staf" untuk mengirim ke semua staf.`
         );
       } catch (err) {
         console.error(err);
@@ -3940,7 +4046,24 @@ export default function App() {
             idTitle: `${ownerConfig.nik} · Manager Cabang`,
           };
 
-      await Promise.all([
+      // Pastikan Auto-Carryover terbaru (termasuk upload staf terbaru) ikut tersinkron saat dibagikan
+      const remoteRegistry = await fetchMonitoringCompletedRegistryFromCloud();
+      const latestRegistry: MonitoringCompletedMap = {
+        ...monitoringCompletedMapRef.current,
+        ...remoteRegistry,
+      };
+      const monRowsForCarryover = getSheetRowsCaseInsensitive(
+        nextExcel.sheets,
+        'DETAIL MONITORING'
+      );
+      const finalCarryover = applyMonitoringAutoCarryover({
+        monitoringRows: monRowsForCarryover,
+        completedRegistry: latestRegistry,
+        existingChecklist: admChecklist,
+        monitoringColumns,
+      });
+
+      const broadcastTasks: Promise<unknown>[] = [
         saveBranchConfigToCloud({
           uid: cloudUser.uid,
           profile: cloudConfigProfile,
@@ -3964,7 +4087,29 @@ export default function App() {
           uid: cloudUser.uid,
           excelData: nextExcel,
         }),
-      ]);
+      ];
+
+      if (
+        finalCarryover.carriedOverCount > 0 ||
+        finalCarryover.excelOkeCount > 0
+      ) {
+        broadcastTasks.push(
+          saveAdmChecklistToCloud({
+            uid: cloudUser.uid,
+            items: finalCarryover.nextChecklist,
+          })
+        );
+      }
+      if (Object.keys(finalCarryover.registryUpserts).length > 0) {
+        broadcastTasks.push(
+          saveMonitoringCompletedUpsertsToCloud({
+            uid: cloudUser.uid,
+            upserts: finalCarryover.registryUpserts,
+          })
+        );
+      }
+
+      await Promise.all(broadcastTasks);
 
       hasUnsharedExcelDraftRef.current = false;
       lastSeenShareRevisionRef.current = shareRevision;
@@ -3985,11 +4130,26 @@ export default function App() {
 
       setBroadcastError(null);
       setExcelData(nextExcel);
+      setAdmChecklist(finalCarryover.nextChecklist);
+      if (
+        Object.keys(remoteRegistry).length > 0 ||
+        Object.keys(finalCarryover.registryUpserts).length > 0
+      ) {
+        setMonitoringCompletedMap({
+          ...latestRegistry,
+          ...finalCarryover.registryUpserts,
+        });
+      }
       setProfile(nextProfile);
+
+      const carryoverMsg =
+        finalCarryover.carriedOverCount > 0
+          ? ` ${finalCarryover.carriedOverCount} item monitoring OKE & catatannya otomatis dipertahankan.`
+          : '';
 
       showToast(
         'Hasil Dibagikan ke Semua Staf',
-        `Pembaruan laporan "${excelData.fileName}" (${sharedAtLabel}) telah dikirim ke aplikasi seluruh staf.`
+        `Pembaruan laporan "${excelData.fileName}" (${sharedAtLabel}) telah dikirim ke aplikasi seluruh staf.${carryoverMsg}`
       );
     } catch (err) {
       console.error(err);
@@ -4218,7 +4378,9 @@ export default function App() {
     staffName: string,
     systemNote: string,
     manualNoteOverride?: string,
-    legacyKey?: string
+    legacyKey?: string,
+    monitoringKey?: string,
+    adminNoteOverride?: string
   ) => {
     if (isTamuProfile(profile)) return;
     if (admNoteDebounceTimersRef.current[rowKey]) {
@@ -4235,6 +4397,13 @@ export default function App() {
             existingUploaded?.note ??
             ''
     );
+    const resolvedAdminNote = String(
+      adminNoteOverride !== undefined
+        ? adminNoteOverride
+        : admLocalDraftsRef.current[rowKey]?.adminNote ??
+            existingUploaded?.adminNote ??
+            ''
+    ).trim();
 
     if (isChecked) {
       // Simpan dulu sebagai Draf Lokal (localStorage) — JANGAN langsung menulis ke Firestore per klik
@@ -4245,12 +4414,14 @@ export default function App() {
         [rowKey]: {
           rowKey,
           ...(legacyKey ? { legacyKey } : {}),
+          ...(monitoringKey ? { monitoringKey } : {}),
           category: normalizedCategory,
           anggota: anggota || '-',
           center: center || '-',
           staffName: staffName || profile.name,
           systemNote: systemNote || '',
           manualNote: resolvedNote,
+          ...(resolvedAdminNote ? { adminNote: resolvedAdminNote } : {}),
           completedAt: new Date().toISOString(),
           checkedBy: profile.name || 'STAF',
           createdAtMs: Date.now(),
@@ -4360,8 +4531,55 @@ export default function App() {
 
     setIsUploadingAdmDrafts(true);
     try {
+      // Lengkapi monitoringKey (No. Pinjaman / ID Anggota + Tgl Cair) & adminNote pada draf Monitoring bila belum terisi
+      const monRowsForLookup = getSheetRowsCaseInsensitive(
+        excelData.sheets,
+        'DETAIL MONITORING'
+      );
+      const monRowMetaByStableKey = new Map<
+        string,
+        { monitoringKey: string; excelAdminNote: string }
+      >();
+      monRowsForLookup.forEach((r) => {
+        const fields = getMonitoringRowFields(r, monitoringColumns);
+        if (!fields.namaAnggota || isSummaryRow(fields.namaAnggota)) return;
+        const sKey = buildStableAdmChecklistKey(
+          'Monitoring',
+          fields.namaAnggota,
+          fields.center
+        );
+        if (!monRowMetaByStableKey.has(sKey)) {
+          monRowMetaByStableKey.set(sKey, {
+            monitoringKey: buildMonitoringCarryoverKey(r, monitoringColumns),
+            excelAdminNote: getMonitoringAdminNoteExcel(
+              r,
+              monitoringColumns.catatanAdmin
+            ),
+          });
+        }
+      });
+
+      const enrichedDrafts = draftList.map((d) => {
+        if (d.category !== 'Monitoring') return d;
+        const sKey = buildStableAdmChecklistKey(
+          'Monitoring',
+          d.anggota,
+          d.center
+        );
+        const meta = monRowMetaByStableKey.get(sKey);
+        const existingItem = admChecklist[sKey] || admChecklist[d.rowKey];
+        const resolvedAdminNote = String(
+          d.adminNote || existingItem?.adminNote || meta?.excelAdminNote || ''
+        ).trim();
+        return {
+          ...d,
+          monitoringKey: d.monitoringKey || meta?.monitoringKey || '',
+          ...(resolvedAdminNote ? { adminNote: resolvedAdminNote } : {}),
+        };
+      });
+
       const result = await uploadAdmDraftBatchToCloud({
-        drafts: draftList,
+        drafts: enrichedDrafts,
         fallbackCheckedBy: profile.name || 'STAF',
       });
 
@@ -4370,6 +4588,12 @@ export default function App() {
           ...prev,
           ...result.uploadedEntries,
         }));
+        if (Object.keys(result.monitoringCompletedUpserts).length > 0) {
+          setMonitoringCompletedMap((prev) => ({
+            ...prev,
+            ...result.monitoringCompletedUpserts,
+          }));
+        }
         setAdminNotifications((prev) => [
           ...result.createdNotifications,
           ...prev,
@@ -4421,6 +4645,9 @@ export default function App() {
     profile,
     isUploadingAdmDrafts,
     cloudAccessStatus,
+    excelData.sheets,
+    monitoringColumns,
+    admChecklist,
     notificationSettings.notifyStaffCompletion,
     emitRichNotification,
     recordLastSyncTime,
@@ -4481,6 +4708,40 @@ export default function App() {
       'info'
     );
 
+    // Jika item yang dikembalikan tercatat di riwayat Auto-Carryover, hapus dari monitoring_completed agar tidak otomatis OKE lagi
+    const monRowsForReturn = getSheetRowsCaseInsensitive(
+      excelData.sheets,
+      'DETAIL MONITORING'
+    );
+    let returnMonKey = current.monitoringKey || '';
+    if (!returnMonKey) {
+      const matchedRow = monRowsForReturn.find((r) => {
+        const f = getMonitoringRowFields(r, monitoringColumns);
+        return (
+          buildStableAdmChecklistKey('Monitoring', f.namaAnggota, f.center) ===
+          rowKey
+        );
+      });
+      if (matchedRow) {
+        returnMonKey = buildMonitoringCarryoverKey(
+          matchedRow,
+          monitoringColumns
+        );
+      }
+    }
+    if (returnMonKey) {
+      setMonitoringCompletedMap((prev) => {
+        if (!(returnMonKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[returnMonKey];
+        return next;
+      });
+      void removeMonitoringCompletedKeyFromCloud({
+        uid: activeSyncAuthUid || cloudUser?.uid,
+        monitoringKey: returnMonKey,
+      });
+    }
+
     void syncAdmCompletionAndNotifWithRetry({
       rowKey,
       entry: updatedEntry,
@@ -4502,6 +4763,126 @@ export default function App() {
       }
     });
   };
+
+  const handleSyncOrResetMonitoring = useCallback(
+    async (mode: MonitoringSyncResetMode) => {
+      if (isTamuProfile(profile) || profile.isLocalPreview || isForceSyncingMonExcel) {
+        return;
+      }
+      if (!isManagerOrAdminProfile(profile, cloudAccessStatus)) return;
+
+      const monRows = getSheetRowsCaseInsensitive(
+        excelData.sheets,
+        'DETAIL MONITORING'
+      );
+      if (mode === 'follow_excel' && monRows.length === 0) {
+        showToast(
+          'Belum Ada Data Monitoring',
+          'Unggah file Excel terlebih dahulu sebelum menyamakan status ke file mentahan Excel.',
+          'warning'
+        );
+        return;
+      }
+
+      setIsForceSyncingMonExcel(true);
+      try {
+        let latestRegistry: MonitoringCompletedMap = {
+          ...monitoringCompletedMapRef.current,
+        };
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          const remote = await fetchMonitoringCompletedRegistryFromCloud();
+          latestRegistry = { ...latestRegistry, ...remote };
+        }
+
+        const forceResult = buildForceSyncMonitoringToExcel({
+          mode,
+          monitoringRows: monRows,
+          existingChecklist: admChecklist,
+          existingRegistry: latestRegistry,
+          monitoringColumns,
+        });
+
+        // Bersihkan draf lokal kategori Monitoring agar tidak menimpa status baru,
+        // namun pertahankan 100% draf lokal Kekurangan ADM.
+        setAdmLocalDrafts((prev) => {
+          const next: AdmLocalDraftMap = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (v.category !== 'Monitoring') {
+              next[k] = v;
+            }
+          }
+          return next;
+        });
+
+        setAdmChecklist(forceResult.nextChecklist);
+        if (mode === 'reset_saved') {
+          setMonitoringCompletedMap({});
+        } else {
+          setMonitoringCompletedMap(forceResult.nextRegistry);
+        }
+
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          const writeUid = activeSyncAuthUid || cloudUser?.uid;
+          if (mode === 'reset_saved') {
+            await Promise.all([
+              saveAdmChecklistToCloud({
+                uid: writeUid,
+                items: forceResult.nextChecklist,
+              }),
+              replaceMonitoringCompletedRegistryInCloud({
+                uid: writeUid,
+                items: {},
+              }),
+            ]);
+          } else {
+            await saveAdmChecklistToCloud({
+              uid: writeUid,
+              items: forceResult.nextChecklist,
+            });
+          }
+          recordLastSyncTime();
+        }
+
+        if (mode === 'reset_saved') {
+          showToast(
+            'Riwayat Monitoring Direset',
+            `${forceResult.clearedHistoryCount} riwayat tersimpan dihapus di Firebase · ${forceResult.okeCount} item OKE aktif mengikuti Excel mentah saat ini.`,
+            'success'
+          );
+        } else {
+          showToast(
+            'Daftar Aktif Mengikuti Excel Mentah',
+            `${forceResult.okeCount} item OKE dan ${forceResult.resetToPendingCount} item disesuaikan ke Excel mentah · Riwayat periode sebelumnya tetap aman.`,
+            'success'
+          );
+        }
+      } catch (err) {
+        const details = extractFirebaseErrorDetails(err);
+        console.error('[Sync/Reset Monitoring Failed]', mode, details, err);
+        showToast(
+          mode === 'reset_saved'
+            ? 'Gagal Mereset Riwayat Monitoring'
+            : 'Gagal Menyamakan ke Excel',
+          details.summary || 'Terjadi kendala saat memperbarui status monitoring.',
+          'error'
+        );
+      } finally {
+        setIsForceSyncingMonExcel(false);
+      }
+    },
+    [
+      profile,
+      isForceSyncingMonExcel,
+      cloudAccessStatus,
+      excelData.sheets,
+      admChecklist,
+      monitoringColumns,
+      activeSyncAuthUid,
+      cloudUser?.uid,
+      recordLastSyncTime,
+      showToast,
+    ]
+  );
 
   const handleMarkAllNotifRead = useCallback(() => {
     const isManagerOrAdmin = isManagerOrAdminProfile(
@@ -4561,13 +4942,17 @@ export default function App() {
       isMsaOrFsaPosition(resolvedPosition) ||
       isTamuPosition(resolvedPosition);
     const effectiveAccessMode: 'FULL' | 'SELECTED' = localPreviewMode
-      ? 'SELECTED'
+      ? isFullRolePos
+        ? 'FULL'
+        : 'SELECTED'
       : isFullRolePos || accessMode === 'FULL'
       ? 'FULL'
       : 'SELECTED';
     const cleanAssigned = String(assignedStaff || '').trim();
     const effectiveAssigned = localPreviewMode
-      ? name
+      ? isFullRolePos
+        ? 'ALL'
+        : name
       : effectiveAccessMode === 'FULL'
       ? 'ALL'
       : cleanAssigned && cleanAssigned.toUpperCase() !== 'ALL'
@@ -4626,11 +5011,25 @@ export default function App() {
     );
     const unread = adminNotifications.filter((n) => !n.readByAdmin);
     if (localPreviewMode) {
-      showToast(
-        `Mode Pratinjau Staf: ${name}`,
-        `Seluruh data kini disaring khusus untuk capaian milik ${name}.`,
-        'info'
-      );
+      if (isTamuPosition(resolvedPosition)) {
+        showToast(
+          `Mode Pratinjau Tamu: ${name}`,
+          `Menampilkan tampilan hanya-lihat cabang untuk peran ${resolvedPosition}.`,
+          'info'
+        );
+      } else if (isFullRolePos) {
+        showToast(
+          `Mode Pratinjau ${resolvedPosition}: ${name}`,
+          `Menampilkan tampilan lengkap cabang sesuai peran ${resolvedPosition}.`,
+          'info'
+        );
+      } else {
+        showToast(
+          `Mode Pratinjau Staf: ${name}`,
+          `Seluruh data kini disaring khusus untuk capaian milik ${name}.`,
+          'info'
+        );
+      }
     } else if (switchedIsManager && unread.length > 0) {
       const latest = unread[0];
       const ket = latest.manualNote || latest.systemNote || 'Sudah dikerjakan';
@@ -4989,17 +5388,23 @@ export default function App() {
 
     const isTamuStaff = isTamuPosition(st.position);
     const resolvedPos = isTamuStaff ? 'TAMU' : st.position || 'STAF LAPANG';
+    const isFullRoleStaff =
+      isTamuStaff ||
+      isAsmenPosition(resolvedPos) ||
+      isMsaOrFsaPosition(resolvedPos);
     const roleLabel = `${resolvedPos} (Pratinjau)`;
     const idTitleLabel = `${st.nik || '-'} · ${resolvedPos}`;
 
-    // Mode Pratinjau Lokal selalu mengunci & menyaring data khusus milik staf ini
+    // Mode Pratinjau Lokal:
+    // - Untuk ASMEN / MSA-FSA / TAMU: tampilkan struktur & cakupan cabang sesuai perannya.
+    // - Untuk STAF LAPANG: kunci & saring data khusus milik staf yang dipratinjau.
     handleSwitchAccountRole(
       st.name,
       idTitleLabel,
       roleLabel,
       st.nik || '-',
-      'SELECTED',
-      st.name,
+      isFullRoleStaff ? 'FULL' : 'SELECTED',
+      isFullRoleStaff ? 'ALL' : st.name,
       st.savedSession !== false,
       resolvedPos,
       true
@@ -5747,7 +6152,7 @@ export default function App() {
         onLogout={handleLogout}
       />
 
-      {/* Banner Mode Pratinjau Staf (Pratinjau Lokal oleh Manajer) */}
+      {/* Banner Mode Pratinjau Peran / Staf (Pratinjau Lokal oleh Manajer) */}
       {profile.isLocalPreview && (
         <div className="sticky top-0 z-40 bg-amber-50 border-b border-amber-300/90 text-amber-950 px-3 sm:px-4 py-2.5 shadow-sm">
           <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
@@ -5757,11 +6162,16 @@ export default function App() {
               </span>
               <div className="min-w-0">
                 <div className="text-xs sm:text-sm font-extrabold tracking-tight text-amber-950 truncate">
-                  Mode Pratinjau Staf: {profile.name}
+                  {sessionFilter.isStaffRestricted
+                    ? `Mode Pratinjau Staf: ${profile.name}`
+                    : `Mode Pratinjau ${profile.position || 'Peran'}: ${profile.name}`}
                 </div>
                 <div className="text-[11px] text-amber-800 hidden sm:block">
-                  Data di semua menu sedang dikunci khusus untuk capaian milik{' '}
-                  {profile.name}.
+                  {sessionFilter.isStaffRestricted
+                    ? `Data di semua menu sedang dikunci khusus untuk capaian milik ${profile.name}.`
+                    : sessionFilter.isReadOnlyGuest
+                    ? `Menampilkan pratinjau mode hanya-lihat cabang untuk ${profile.name}.`
+                    : `Menampilkan tata letak penuh cabang sesuai peran ${profile.position || 'Peran'} untuk ${profile.name}.`}
                 </div>
               </div>
             </div>
@@ -6065,6 +6475,12 @@ export default function App() {
             onUploadDrafts={handleUploadAdmDrafts}
             isUploadingDrafts={isUploadingAdmDrafts}
             onVerifyReturnMonitoring={handleVerifyReturnMonitoring}
+            canSyncOrResetMonitoring={
+              isManagerOrAdmin && !isTamuGuest && !profile.isLocalPreview
+            }
+            onSyncOrResetMonitoring={handleSyncOrResetMonitoring}
+            isSyncingOrResettingMonitoring={isForceSyncingMonExcel}
+            savedMonitoringHistoryCount={Object.keys(monitoringCompletedMap).length}
             onSyncNow={handleManualAdmSync}
             isSyncing={isManualAdmSyncing}
             pendingSyncCount={pendingAdmSyncCount}
@@ -6259,7 +6675,38 @@ export default function App() {
               const id = `tgt_${Date.now()}_${Math.random()
                 .toString(36)
                 .slice(2, 7)}`;
-              const sentAtLabel = formatNowShort();
+              const rawTargetDate = String(input.targetDate || '').trim();
+              const chosenTargetDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTargetDate)
+                ? rawTargetDate
+                : '';
+              const chosenDateLabel =
+                String(input.targetDateLabel || '').trim() ||
+                (chosenTargetDate
+                  ? formatIndonesianFullDate(chosenTargetDate)
+                  : '') ||
+                formatNowShort();
+              const parsedSelectedDate = chosenTargetDate
+                ? parseIsoDateToLocalDate(chosenTargetDate)
+                : null;
+              const referenceDate = parsedSelectedDate || new Date();
+              const detectedWeek = detectWorkweekForDate(referenceDate);
+              const chosenWeekSlot =
+                parseValidWeekSlot(input.weekSlot) ?? detectedWeek.slot;
+              const chosenWeekMonthKey =
+                (input.weekMonthKey || '').trim() ||
+                (parsedSelectedDate
+                  ? formatMonthKey(parsedSelectedDate)
+                  : detectedWeek.monthKey);
+              const chosenWeekRangeLabel =
+                (input.weekRangeLabel || '').trim() ||
+                (parsedSelectedDate
+                  ? getWorkweeksForMonth(
+                      parsedSelectedDate.getFullYear(),
+                      parsedSelectedDate.getMonth(),
+                      parsedSelectedDate
+                    ).find((w) => w.slot === chosenWeekSlot)?.rangeLabel ||
+                    detectedWeek.rangeLabel
+                  : detectedWeek.rangeLabel);
               const newItem: StaffTargetReport = {
                 id,
                 createdByUid: cloudUser ? cloudUser.uid : 'local',
@@ -6279,10 +6726,14 @@ export default function App() {
                 netParAgt: input.netParAgt,
                 netParOs: input.netParOs,
                 hiddenFromStaff: false,
+                weekSlot: chosenWeekSlot,
+                weekMonthKey: chosenWeekMonthKey,
+                weekRangeLabel: chosenWeekRangeLabel,
+                ...(chosenTargetDate ? { targetDate: chosenTargetDate } : {}),
                 rencanaTarget: input.rencanaTarget,
                 status: 'SENT',
-                sentAtLabel,
-                createdAtLabel: sentAtLabel,
+                sentAtLabel: chosenDateLabel,
+                createdAtLabel: chosenDateLabel,
                 createdAtMs: Date.now(),
               };
 
@@ -6291,7 +6742,10 @@ export default function App() {
                 newItem,
                 ...prev.filter(
                   (item) =>
-                    item.staffName.trim().toUpperCase() !== targetNameKey
+                    !(
+                      item.staffName.trim().toUpperCase() === targetNameKey &&
+                      getEffectiveWeekSlot(item) === chosenWeekSlot
+                    )
                 ),
               ]);
 
@@ -6308,7 +6762,7 @@ export default function App() {
 
                   showToast(
                     'Target Tersimpan Offline',
-                    `Data target ${newItem.staffName} tersimpan di perangkat dan akan otomatis dikirim ke Manajer saat koneksi online.`
+                    `Data target ${newItem.staffName} (${formatWeekSlotLabel(chosenWeekSlot)} · ${chosenDateLabel}) tersimpan di perangkat dan akan otomatis dikirim ke Manajer saat koneksi online.`
                   );
                   return;
                 }
@@ -6331,13 +6785,16 @@ export default function App() {
 
               showToast(
                 'Target Disimpan & Terkirim',
-                `Data target ${newItem.staffName} otomatis tersimpan dan terkirim ke Manajer.`
+                `Data target ${newItem.staffName} masuk ke ${formatWeekSlotLabel(chosenWeekSlot)} (${chosenDateLabel}) dan terkirim ke Manajer.`
               );
             }}
             onDeleteTarget={async (targetId, scope = 'staff') => {
               if (isTamuGuest) return;
               const targetItem = staffTargets.find((t) => t.id === targetId);
               const nameKey = targetItem?.staffName.trim().toUpperCase() || '';
+              const targetWeekSlot = targetItem
+                ? getEffectiveWeekSlot(targetItem)
+                : null;
               const isPermanentManagerDelete =
                 isManagerOrAdmin && scope === 'manager';
 
@@ -6346,7 +6803,9 @@ export default function App() {
                   (t) =>
                     (t.id === targetId ||
                       (nameKey &&
-                        t.staffName.trim().toUpperCase() === nameKey)) &&
+                        targetWeekSlot !== null &&
+                        t.staffName.trim().toUpperCase() === nameKey &&
+                        getEffectiveWeekSlot(t) === targetWeekSlot)) &&
                     (!cloudUser ||
                       t.createdByUid === cloudUser.uid ||
                       t.createdByUid === 'local')
@@ -6389,7 +6848,9 @@ export default function App() {
 
                 showToast(
                   'Tampilan Staf Dibersihkan',
-                  'Data target dihapus dari layar Anda dan tetap tersimpan di rekap cabang Manajer.',
+                  targetWeekSlot
+                    ? `Data target ${formatWeekSlotLabel(targetWeekSlot)} dihapus dari layar Anda dan tetap tersimpan di rekap cabang Manajer.`
+                    : 'Data target dihapus dari layar Anda dan tetap tersimpan di rekap cabang Manajer.',
                   'info'
                 );
                 return;
@@ -6398,7 +6859,10 @@ export default function App() {
               const deletableItems = staffTargets.filter(
                 (t) =>
                   t.id === targetId ||
-                  (nameKey && t.staffName.trim().toUpperCase() === nameKey)
+                  (nameKey &&
+                    targetWeekSlot !== null &&
+                    t.staffName.trim().toUpperCase() === nameKey &&
+                    getEffectiveWeekSlot(t) === targetWeekSlot)
               );
               const idsToDelete = new Set(
                 deletableItems.length > 0
@@ -6431,7 +6895,9 @@ export default function App() {
               showToast(
                 'Target Dihapus Permanen',
                 targetItem
-                  ? `Data target ${targetItem.staffName} telah dihapus dari rekap cabang.`
+                  ? `Data target ${targetItem.staffName} (${formatWeekSlotLabel(
+                      getEffectiveWeekSlot(targetItem)
+                    )}) telah dihapus dari rekap cabang.`
                   : 'Data target operasional telah dihapus.',
                 'info'
               );

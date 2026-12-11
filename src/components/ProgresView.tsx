@@ -22,6 +22,7 @@ import {
   Trash2,
   TrendingDown,
   TrendingUp,
+  Trophy,
   Users,
   Wallet,
   X,
@@ -71,6 +72,7 @@ import { useTableCustomization } from '../contexts/TableCustomizationContext';
 import { FullscreenTablePortal } from './TableFullscreenWrapper';
 import { TableCustomizeModal } from './TableCustomizeModal';
 import { LainLainDynamicSection } from './LainLainDynamicSection';
+import { ProgresKlasemenSection } from './ProgresKlasemenSection';
 import { TahunanOpsBulananSection } from './TahunanOpsBulananSection';
 import { TwoLineDateCell } from './TwoLineDateCell';
 
@@ -555,6 +557,7 @@ export function ProgresView({
 }: ProgresViewProps) {
   const { canCustomizeTables, tableCustomizations } = useTableCustomization();
   const [period, setPeriod] = useState<ProgresPeriod>('BULANAN');
+  const [activeTab, setActiveTab] = useState<'BULANAN' | 'TAHUNAN' | 'KLASEMEN'>('BULANAN');
   const [chartMetric, setChartMetric] = useState<ProgresChartMetric>('POIN');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [localFullscreen, setLocalFullscreen] = useState<boolean>(false);
@@ -1364,38 +1367,67 @@ export function ProgresView({
             Progres Capaian Staf
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Rekapitulasi kinerja bulanan dan tahunan staf
+            Rekapitulasi kinerja bulanan, tahunan, dan klasemen staf
           </p>
         </div>
-        <div className="inline-flex rounded-xl bg-slate-200/80 p-1 self-start">
-          {(['BULANAN', 'TAHUNAN'] as ProgresPeriod[]).map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => {
-                setPeriod(p);
-                if (p === 'BULANAN') {
-                  setSelectedTahunanStaff(null);
-                }
-              }}
-              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                period === p
-                  ? p === 'TAHUNAN'
-                    ? 'bg-[#004d4d] text-white'
-                    : 'bg-[#0f5c63] text-white'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {p === 'BULANAN' ? 'Bulanan' : 'Tahunan'}
-            </button>
-          ))}
+        <div
+          role="tablist"
+          aria-label="Tab tampilan progres"
+          className="inline-flex rounded-xl bg-slate-200/80 p-1 self-start gap-0.5 max-w-full overflow-x-auto"
+        >
+          {(
+            [
+              { id: 'BULANAN', label: 'Bulanan' },
+              { id: 'TAHUNAN', label: 'Tahunan' },
+              { id: 'KLASEMEN', label: 'Klasemen' },
+            ] as const
+          ).map((tab) => {
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  if (tab.id === 'BULANAN' || tab.id === 'TAHUNAN') {
+                    setPeriod(tab.id);
+                    if (tab.id === 'BULANAN') {
+                      setSelectedTahunanStaff(null);
+                    }
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[36px] ${
+                  isActive
+                    ? tab.id === 'TAHUNAN'
+                      ? 'bg-[#004d4d] text-white shadow-xs'
+                      : 'bg-[#0f5c63] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.id === 'KLASEMEN' && (
+                  <Trophy className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
+      {activeTab === 'KLASEMEN' ? (
+        <ProgresKlasemenSection
+          sheets={sheets}
+          profile={profile}
+          bulananConfig={effectiveBulananConfig}
+        />
+      ) : (
+        <>
       {/* 1. 4 Kartu Ringkasan Evaluasi (Total Poin, OS Perubahan, Net Anggota, OS Pokok TPK) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {/* Total Poin */}
-        <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-teal-600 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
+        <div className="min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-teal-600 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
           <div className="flex items-start justify-between gap-2">
             <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
               Total Poin
@@ -1404,7 +1436,7 @@ export function ProgresView({
               <Award className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
             </div>
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="text-lg sm:text-2xl font-extrabold font-mono tabular-nums text-teal-700 leading-tight break-words">
               {formatNumberID(sumPoin)}
             </div>
@@ -1416,7 +1448,7 @@ export function ProgresView({
 
         {/* OS Perubahan (Dinamis: Minus/Nol = Emerald + TrendingDown, Positif = Rose + TrendingUp) */}
         <div
-          className={`bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2 ${
+          className={`min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2 ${
             sumOsPerubahan > 0 ? 'border-l-rose-500' : 'border-l-emerald-500'
           }`}
         >
@@ -1438,7 +1470,7 @@ export function ProgresView({
               )}
             </div>
           </div>
-          <div>
+          <div className="min-w-0">
             <div
               className={`text-sm sm:text-lg lg:text-xl font-extrabold font-mono tabular-nums leading-tight break-words ${
                 sumOsPerubahan > 0 ? 'text-rose-600' : 'text-emerald-600'
@@ -1455,7 +1487,7 @@ export function ProgresView({
 
         {/* Net Anggota (Dinamis: Minus = Rose, Positif/Nol = Emerald) */}
         <div
-          className={`bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2 ${
+          className={`min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2 ${
             sumAgt < 0 ? 'border-l-rose-500' : 'border-l-emerald-500'
           }`}
         >
@@ -1473,7 +1505,7 @@ export function ProgresView({
               <Users className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
             </div>
           </div>
-          <div>
+          <div className="min-w-0">
             <div
               className={`text-lg sm:text-2xl font-extrabold font-mono tabular-nums leading-tight break-words ${
                 sumAgt < 0 ? 'text-rose-600' : 'text-emerald-600'
@@ -1489,7 +1521,7 @@ export function ProgresView({
         </div>
 
         {/* OS Pokok TPK */}
-        <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-sky-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
+        <div className="min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-sky-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
           <div className="flex items-start justify-between gap-2">
             <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
               OS Pokok TPK
@@ -1498,7 +1530,7 @@ export function ProgresView({
               <Wallet className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
             </div>
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="text-sm sm:text-lg lg:text-xl font-extrabold font-mono tabular-nums text-slate-900 leading-tight break-words">
               {formatRupiah(sumOsTpk)}
             </div>
@@ -2874,6 +2906,8 @@ export function ProgresView({
               : { tahunanConfig: { ...DEFAULT_REKAP_SHEET_CONFIG } }
           }
         />
+      )}
+        </>
       )}
     </section>
   );

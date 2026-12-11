@@ -330,6 +330,146 @@ export function isExcelDateToday(
   return false;
 }
 
+/**
+ * Mengubah string tanggal ISO YYYY-MM-DD (dari input date kalender) menjadi label ringkas "DD MMM YYYY" (misal "10 Des 2026").
+ */
+export function formatIsoDateToDisplayLabel(isoDate: string): string {
+  const m = String(isoDate || '')
+    .trim()
+    .match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return '';
+  const parts = buildCalendarDateParts(
+    parseInt(m[1], 10),
+    parseInt(m[2], 10) - 1,
+    parseInt(m[3], 10)
+  );
+  return parts ? parts.dateLabel : '';
+}
+
+/**
+ * Memeriksa apakah nilai tanggal Excel/teks cocok dengan tanggal kalender terpilih (format ISO YYYY-MM-DD).
+ * Mendukung serial date Excel, Date, YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY, DD MMM YYYY,
+ * format hari+tanggal ("Kamis, 10 Des 2026"), maupun tanggal tanpa tahun ("10/12" / "10 Des").
+ */
+export function isExcelDateMatchingIso(val: unknown, isoDate: string): boolean {
+  if (val === null || val === undefined || val === '') return false;
+  const isoMatch = String(isoDate || '')
+    .trim()
+    .match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!isoMatch) return false;
+
+  const targetYear = parseInt(isoMatch[1], 10);
+  const targetMonthIdx = parseInt(isoMatch[2], 10) - 1;
+  const targetDay = parseInt(isoMatch[3], 10);
+  const targetParts = buildCalendarDateParts(
+    targetYear,
+    targetMonthIdx,
+    targetDay
+  );
+  if (!targetParts) return false;
+
+  const parsed = parseAndFormatDateParts(val);
+  if (parsed) {
+    return parsed.dateLabel === targetParts.dateLabel;
+  }
+
+  const raw = String(val)
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw || raw === '-' || raw === '—' || raw.startsWith('=')) return false;
+
+  const stripped = raw.replace(KNOWN_WEEKDAY_PREFIX_REGEX, '').trim();
+
+  // Tanggal tanpa tahun: DD/MM atau DD-MM atau DD.MM
+  const dmNumMatch = stripped.match(/^(\d{1,2})[/.-](\d{1,2})$/);
+  if (dmNumMatch) {
+    const d = parseInt(dmNumMatch[1], 10);
+    const m = parseInt(dmNumMatch[2], 10);
+    return d === targetDay && m - 1 === targetMonthIdx;
+  }
+
+  // Tanggal tanpa tahun dengan nama bulan: "10 Des" atau "10 Desember"
+  const dmTextMatch = stripped.match(/^(\d{1,2})[\s/.-]+([A-Za-z]{3,})$/);
+  if (dmTextMatch) {
+    const d = parseInt(dmTextMatch[1], 10);
+    const monRaw = dmTextMatch[2].toLowerCase();
+    const monIdx = ID_MONTH_MAP[monRaw] ?? ID_MONTH_MAP[monRaw.slice(0, 3)];
+    return monIdx !== undefined && d === targetDay && monIdx === targetMonthIdx;
+  }
+
+  return false;
+}
+
+export interface ExcelYearMonthInfo {
+  key: string;
+  label: string;
+  sortValue: number;
+}
+
+/**
+ * Mengekstrak bulan & tahun (key "YYYY-MM", label "Des 2026", sortValue kronologis)
+ * dari berbagai format tanggal Excel (serial date, DD/MM/YYYY, DD MMM YYYY, YYYY-MM-DD, dll).
+ */
+export function extractExcelYearMonth(val: unknown): ExcelYearMonthInfo | null {
+  if (val === null || val === undefined || val === '') return null;
+
+  const parsed = parseAndFormatDateParts(val);
+  if (parsed) {
+    const m = parsed.dateLabel.match(/^\d{2}\s+([A-Za-z]{3})\s+(\d{4})$/);
+    if (m) {
+      const monIdx = ID_SHORT_MONTHS.indexOf(m[1]);
+      const year = parseInt(m[2], 10);
+      if (monIdx >= 0 && year >= 1990 && year <= 2100) {
+        return {
+          key: `${year}-${String(monIdx + 1).padStart(2, '0')}`,
+          label: `${ID_SHORT_MONTHS[monIdx]} ${year}`,
+          sortValue: year * 12 + monIdx,
+        };
+      }
+    }
+  }
+
+  const raw = String(val)
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw || raw === '-' || raw === '—' || raw.startsWith('=')) return null;
+
+  const stripped = raw.replace(KNOWN_WEEKDAY_PREFIX_REGEX, '').trim();
+
+  // Fallback format bulan + tahun tanpa hari: "Des 2026", "Desember 2026"
+  const textMy = stripped.match(/^([A-Za-z]{3,})[\s/.-]+(\d{4})$/);
+  if (textMy) {
+    const monRaw = textMy[1].toLowerCase();
+    const monIdx = ID_MONTH_MAP[monRaw] ?? ID_MONTH_MAP[monRaw.slice(0, 3)];
+    const year = parseInt(textMy[2], 10);
+    if (monIdx !== undefined && year >= 1990 && year <= 2100) {
+      return {
+        key: `${year}-${String(monIdx + 1).padStart(2, '0')}`,
+        label: `${ID_SHORT_MONTHS[monIdx]} ${year}`,
+        sortValue: year * 12 + monIdx,
+      };
+    }
+  }
+
+  // Fallback format YYYY-MM atau MM/YYYY
+  const ymMatch = stripped.match(/^(\d{4})[/-](\d{1,2})$/);
+  if (ymMatch) {
+    const year = parseInt(ymMatch[1], 10);
+    const mon = parseInt(ymMatch[2], 10);
+    if (year >= 1990 && year <= 2100 && mon >= 1 && mon <= 12) {
+      return {
+        key: `${year}-${String(mon).padStart(2, '0')}`,
+        label: `${ID_SHORT_MONTHS[mon - 1]} ${year}`,
+        sortValue: year * 12 + (mon - 1),
+      };
+    }
+  }
+
+  return null;
+}
+
 function parseExcelSerialToParts(serial: number): ParsedDateDisplayParts | null {
   if (!Number.isFinite(serial) || serial <= 20000 || serial >= 90000) {
     return null;
@@ -746,4 +886,18 @@ export function generateWeeklySchedule(
     sumSW,
     sumTotalBayar,
   };
+}
+
+/**
+ * Format label Center seragam menjadi "CTR [Nomor]" (contoh: "CTR 100").
+ * Menghindari duplikasi prefix jika nilai sumber sudah diawali "CTR" atau "Center".
+ */
+export function formatCtrLabel(rawCenter: unknown): string {
+  const clean = String(rawCenter ?? '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean || clean === '-' || clean === '—') return 'CTR -';
+  const stripped = clean.replace(/^(?:center|ctr)\.?\s*[:#-]?\s*/i, '').trim();
+  return `CTR ${stripped || '-'}`;
 }

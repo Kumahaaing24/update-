@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Calendar,
   CheckCircle2,
   ClipboardList,
   Minus,
@@ -13,6 +14,7 @@ import {
   Target,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import type {
   EligibleTargetStaffOption,
@@ -21,6 +23,7 @@ import type {
   ParEstimationEntry,
   ParThresholdsConfig,
   StaffTargetReport,
+  TargetWeekSlot,
   UserProfile,
 } from '../types/branch';
 import { normalizeNikText } from '../utils/authCrypto';
@@ -30,7 +33,29 @@ import {
   formatThresholdPctValue,
   sanitizeParThresholds,
 } from '../utils/excelParser';
-import { formatNumberID, formatRupiah } from '../utils/formatters';
+import {
+  formatCtrLabel,
+  formatNumberID,
+  formatRupiah,
+} from '../utils/formatters';
+import {
+  doesTargetMatchDatePreset,
+  formatIndonesianFullDate,
+  formatMonthKey,
+  formatWeekSlotLabel,
+  getEffectiveTargetDateDisplay,
+  getEffectiveWeekRangeLabel,
+  getEffectiveWeekSlot,
+  getMonFriRangeForIsoDate,
+  getMonFriRangeForReference,
+  getWorkweeksForMonth,
+  isValidIsoDateString,
+  parseIsoDateToLocalDate,
+  parseValidWeekSlot,
+  TARGET_WEEK_SLOTS,
+  type TargetDatePresetValue,
+  type TargetWeekFilterValue,
+} from '../utils/targetWeekCalendar';
 import { useTableCustomization } from '../contexts/TableCustomizationContext';
 import { TableFullscreenWrapper } from './TableFullscreenWrapper';
 import { TwoLineDateCell } from './TwoLineDateCell';
@@ -58,6 +83,11 @@ interface LainLainViewProps {
     parTurunItems: ParEstimationEntry[];
     netParAgt: string;
     netParOs: string;
+    weekSlot: TargetWeekSlot;
+    weekMonthKey: string;
+    weekRangeLabel: string;
+    targetDate: string;
+    targetDateLabel: string;
     rencanaTarget: string;
   }) => Promise<void> | void;
   onDeleteTarget: (
@@ -88,7 +118,20 @@ interface LainLainViewProps {
   onResetParThresholds?: () => Promise<void> | void;
 }
 
-const createEmptyParEntry = (): ParEstimationEntry => ({
+type ParEstimationKind = 'NAIK' | 'TURUN';
+
+interface UnifiedParRow extends ParEstimationEntry {
+  id: string;
+  kind: ParEstimationKind;
+}
+
+let unifiedParRowSeq = 1;
+
+const createEmptyUnifiedParRow = (
+  kind: ParEstimationKind = 'NAIK'
+): UnifiedParRow => ({
+  id: `par_${unifiedParRowSeq++}`,
+  kind,
   namaAnggota: '',
   center: '',
   outstanding: '',
@@ -256,6 +299,72 @@ function computeSignedParMetrics(
   };
 }
 
+interface TargetTotalsSummary {
+  am: number;
+  ak: number;
+  net: number;
+  monitoring: number;
+  tpk: number;
+  tpkOs: number;
+  parNaikAgt: number;
+  parNaikOs: number;
+  parTurunAgt: number;
+  parTurunOs: number;
+  netParAgt: number;
+  netParOs: number;
+}
+
+function computeTargetTotals(items: StaffTargetReport[]): TargetTotalsSummary {
+  return items.reduce<TargetTotalsSummary>(
+    (acc, item) => {
+      const amVal = parseTargetNumber(item.am);
+      const akVal = parseTargetNumber(item.ak);
+      const monVal = parseTargetNumber(item.monitoring);
+      const tpkVal = parseTargetNumber(item.tpk);
+      const tpkOsVal = parseTargetNumber(item.tpkOs);
+      const naikSummary = getParSideSummary(
+        item.parNaikItems,
+        item.parNaikAgt,
+        item.parNaikOs
+      );
+      const turunSummary = getParSideSummary(
+        item.parTurunItems,
+        item.parTurunAgt,
+        item.parTurunOs
+      );
+      const parSigned = computeSignedParMetrics(naikSummary, turunSummary);
+      return {
+        am: acc.am + amVal,
+        ak: acc.ak + akVal,
+        net: acc.net + (amVal - akVal),
+        monitoring: acc.monitoring + monVal,
+        tpk: acc.tpk + tpkVal,
+        tpkOs: acc.tpkOs + tpkOsVal,
+        parNaikAgt: acc.parNaikAgt + parSigned.naikAgt,
+        parNaikOs: acc.parNaikOs + parSigned.naikOs,
+        parTurunAgt: acc.parTurunAgt + parSigned.turunAgt,
+        parTurunOs: acc.parTurunOs + parSigned.turunOs,
+        netParAgt: acc.netParAgt + parSigned.netParAgt,
+        netParOs: acc.netParOs + parSigned.netParOs,
+      };
+    },
+    {
+      am: 0,
+      ak: 0,
+      net: 0,
+      monitoring: 0,
+      tpk: 0,
+      tpkOs: 0,
+      parNaikAgt: 0,
+      parNaikOs: 0,
+      parTurunAgt: 0,
+      parTurunOs: 0,
+      netParAgt: 0,
+      netParOs: 0,
+    }
+  );
+}
+
 export function LainLainView({
   profile,
   isManagerOrAdmin,
@@ -409,6 +518,34 @@ export function LainLainView({
     string | null
   >(null);
 
+  // Kalender Hari Kerja Senin–Jumat (untuk referensi filter tabel laporan)
+  const weeklyCalendarMeta = useMemo(() => {
+    const now = new Date();
+    const workweeks = getWorkweeksForMonth(now.getFullYear(), now.getMonth(), now);
+    const thisWeekRange = getMonFriRangeForReference(now, 0);
+    const lastWeekRange = getMonFriRangeForReference(now, -1);
+    const monthTitle = now.toLocaleDateString('id-ID', {
+      month: 'long',
+      year: 'numeric',
+    });
+    return {
+      workweeks,
+      thisWeekRange,
+      lastWeekRange,
+      monthTitle,
+    };
+  }, []);
+
+  // Pilihan manual Pos Minggu (Minggu ke-1 s.d. ke-5) & Tanggal pada Form Input Target Staf
+  const [selectedInputWeekSlot, setSelectedInputWeekSlot] = useState<
+    TargetWeekSlot | ''
+  >('');
+  const [selectedInputDate, setSelectedInputDate] = useState<string>('');
+  const selectedInputDateFormatted = useMemo(
+    () => formatIndonesianFullDate(selectedInputDate),
+    [selectedInputDate]
+  );
+
   // Form inputs: AM, AK, Monitoring, Jumlah TPK, Nominal TPK (Rp), Keterangan / Rencana
   const [amInput, setAmInput] = useState('');
   const [akInput, setAkInput] = useState('');
@@ -417,23 +554,30 @@ export function LainLainView({
   const [tpkOsInput, setTpkOsInput] = useState('');
   const [rencanaInput, setRencanaInput] = useState('');
 
-  // Form inputs: Estimasi Kenaikan & Penurunan PAR (multi-anggota)
-  const [parNaikRows, setParNaikRows] = useState<ParEstimationEntry[]>([
-    createEmptyParEntry(),
-  ]);
-  const [parTurunRows, setParTurunRows] = useState<ParEstimationEntry[]>([
-    createEmptyParEntry(),
+  // Form inputs: Estimasi Naik / Turun PAR (terpadu, multi-anggota)
+  const [parRows, setParRows] = useState<UnifiedParRow[]>(() => [
+    createEmptyUnifiedParRow('NAIK'),
   ]);
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, boolean>>({});
   const [missingFieldLabels, setMissingFieldLabels] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [managerSearch, setManagerSearch] = useState('');
+  const [selectedWeekFilter, setSelectedWeekFilter] =
+    useState<TargetWeekFilterValue>('ALL');
+  const [datePresetFilter, setDatePresetFilter] =
+    useState<TargetDatePresetValue>('ALL');
+  const [customFilterDate, setCustomFilterDate] = useState<string>('');
   const [expandedTargetIds, setExpandedTargetIds] = useState<
     Record<string, boolean>
   >({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+
+  const customFilterRange = useMemo(
+    () => getMonFriRangeForIsoDate(customFilterDate),
+    [customFilterDate]
+  );
 
   const clearFieldError = (key: string) => {
     setFieldErrors((prev) => {
@@ -597,6 +741,15 @@ export function LainLainView({
   const liveAk = parseTargetNumber(akInput);
   const liveNet = liveAm - liveAk;
 
+  const parNaikRows = useMemo(
+    () => parRows.filter((row) => row.kind === 'NAIK'),
+    [parRows]
+  );
+  const parTurunRows = useMemo(
+    () => parRows.filter((row) => row.kind === 'TURUN'),
+    [parRows]
+  );
+
   const liveParNaikSummary = useMemo(
     () => getParSideSummary(parNaikRows, 0, 0),
     [parNaikRows]
@@ -612,7 +765,7 @@ export function LainLainView({
   const liveNetParAgt = liveParSigned.netParAgt;
   const liveNetParOs = liveParSigned.netParOs;
 
-  // Staf: melihat laporan target terbaru miliknya sendiri (1 data terbaru per staf)
+  // Staf: melihat laporan target miliknya sendiri per pos minggu (Minggu ke-1 s.d. ke-5)
   const myTargets = useMemo(() => {
     const myNormNik = normalizeNikText(profile.nik);
     const activeName = (profile.name || '').trim().toUpperCase();
@@ -640,14 +793,21 @@ export function LainLainView({
         return isOwn;
       })
       .filter((item) => {
-        const key =
+        const baseKey =
           normalizeNikText(item.staffNik) ||
           item.staffName.trim().toUpperCase();
+        const weekSlot = getEffectiveWeekSlot(item);
+        const key = `${baseKey}__W${weekSlot}`;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       })
-      .filter((item) => !item.hiddenFromStaff);
+      .filter((item) => !item.hiddenFromStaff)
+      .sort((a, b) => {
+        const weekDiff = getEffectiveWeekSlot(a) - getEffectiveWeekSlot(b);
+        if (weekDiff !== 0) return weekDiff;
+        return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+      });
   }, [
     staffTargets,
     cloudUserUid,
@@ -658,51 +818,96 @@ export function LainLainView({
     sessionFilter,
   ]);
 
-  // Jumlah unik staf yang sudah mengirim target (untuk badge Tab Laporan)
-  const totalSentStaffCount = useMemo(() => {
+  const mySubmittedWeekSlots = useMemo(() => {
+    const set = new Set<TargetWeekSlot>();
+    myTargets.forEach((item) => set.add(getEffectiveWeekSlot(item)));
+    return set;
+  }, [myTargets]);
+
+  // Seluruh data SENT cabang dari Minggu ke-1 s.d. Minggu ke-5 (1 data terbaru per staf per pos minggu)
+  const allWeeklySentTargets = useMemo(() => {
     const seen = new Set<string>();
-    return staffTargets
+    const deduped = staffTargets
       .filter((item) => item.status === 'SENT')
       .filter((item) => {
-        const key = (item.staffName || '').trim().toUpperCase();
-        if (!key) return true;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      }).length;
-  }, [staffTargets]);
-
-  const laporanBadgeCount =
-    effectiveIsManager || effectiveReadOnly
-      ? totalSentStaffCount
-      : myTargets.length;
-
-  // Manajer: tabel laporan yang otomatis masuk dari staf (hanya data terbaru per staf)
-  const managerSentTargets = useMemo(() => {
-    const q = managerSearch.trim().toLowerCase();
-    const seen = new Set<string>();
-    const latestPerStaff = staffTargets
-      .filter((item) => item.status === 'SENT')
-      .filter((item) => {
-        const key = (item.staffName || '').trim().toUpperCase();
-        if (!key) return true;
-        if (seen.has(key)) return false;
-        seen.add(key);
+        const staffKey = (item.staffName || '').trim().toUpperCase();
+        const weekSlot = getEffectiveWeekSlot(item);
+        if (!staffKey) return true;
+        const compositeKey = `${staffKey}__W${weekSlot}`;
+        if (seen.has(compositeKey)) return false;
+        seen.add(compositeKey);
         return true;
       });
 
-    return latestPerStaff.filter((item) => {
+    return deduped.sort((a, b) => {
+      const weekDiff = getEffectiveWeekSlot(a) - getEffectiveWeekSlot(b);
+      if (weekDiff !== 0) return weekDiff;
+      return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+    });
+  }, [staffTargets]);
+
+  const weekSlotCounts = useMemo(() => {
+    const counts: Record<TargetWeekSlot, number> = {
+      1: 0,
+      2: 0,
+      3: 0,
+      4: 0,
+      5: 0,
+    };
+    allWeeklySentTargets.forEach((item) => {
+      const slot = getEffectiveWeekSlot(item);
+      counts[slot] = (counts[slot] || 0) + 1;
+    });
+    return counts;
+  }, [allWeeklySentTargets]);
+
+  const uniqueOverallStaffCount = useMemo(() => {
+    const names = new Set<string>();
+    allWeeklySentTargets.forEach((item) => {
+      const key = (item.staffName || '').trim().toUpperCase();
+      if (key) names.add(key);
+    });
+    return names.size;
+  }, [allWeeklySentTargets]);
+
+  const laporanBadgeCount =
+    effectiveIsManager || effectiveReadOnly
+      ? allWeeklySentTargets.length
+      : myTargets.length;
+
+  // Manajer: tabel laporan yang difilter sesuai pos minggu (Minggu ke-1 s.d. ke-5), rentang Senin–Jumat, & pencarian
+  const managerSentTargets = useMemo(() => {
+    const q = managerSearch.trim().toLowerCase();
+
+    return allWeeklySentTargets.filter((item) => {
+      const itemSlot = getEffectiveWeekSlot(item);
+      if (selectedWeekFilter !== 'ALL' && itemSlot !== selectedWeekFilter) {
+        return false;
+      }
+      if (
+        datePresetFilter !== 'ALL' &&
+        !doesTargetMatchDatePreset(item, datePresetFilter, customFilterDate)
+      ) {
+        return false;
+      }
       if (!q) return true;
+
+      const weekLabel = formatWeekSlotLabel(itemSlot).toLowerCase();
+      const weekRange = getEffectiveWeekRangeLabel(item).toLowerCase();
+      const dateDisplay = getEffectiveTargetDateDisplay(item).toLowerCase();
+      const rawDate = (item.targetDate || '').toLowerCase();
       const inNaikItems = (item.parNaikItems || []).some(
         (e) =>
           (e.namaAnggota || '').toLowerCase().includes(q) ||
           (e.center || '').toLowerCase().includes(q) ||
+          formatCtrLabel(e.center).toLowerCase().includes(q) ||
           (e.keterangan || '').toLowerCase().includes(q)
       );
       const inTurunItems = (item.parTurunItems || []).some(
         (e) =>
           (e.namaAnggota || '').toLowerCase().includes(q) ||
           (e.center || '').toLowerCase().includes(q) ||
+          formatCtrLabel(e.center).toLowerCase().includes(q) ||
           (e.keterangan || '').toLowerCase().includes(q)
       );
       return (
@@ -718,72 +923,68 @@ export function LainLainView({
         (item.parNaikOs || '').toLowerCase().includes(q) ||
         (item.parTurunAgt || '').toLowerCase().includes(q) ||
         (item.parTurunOs || '').toLowerCase().includes(q) ||
+        weekLabel.includes(q) ||
+        weekRange.includes(q) ||
+        dateDisplay.includes(q) ||
+        rawDate.includes(q) ||
         inNaikItems ||
         inTurunItems
       );
     });
-  }, [staffTargets, managerSearch]);
+  }, [
+    allWeeklySentTargets,
+    selectedWeekFilter,
+    datePresetFilter,
+    customFilterDate,
+    managerSearch,
+  ]);
 
-  const managerTotals = useMemo(() => {
-    return managerSentTargets.reduce(
-      (acc, item) => {
-        const amVal = parseTargetNumber(item.am);
-        const akVal = parseTargetNumber(item.ak);
-        const monVal = parseTargetNumber(item.monitoring);
-        const tpkVal = parseTargetNumber(item.tpk);
-        const tpkOsVal = parseTargetNumber(item.tpkOs);
-        const naikSummary = getParSideSummary(
-          item.parNaikItems,
-          item.parNaikAgt,
-          item.parNaikOs
-        );
-        const turunSummary = getParSideSummary(
-          item.parTurunItems,
-          item.parTurunAgt,
-          item.parTurunOs
-        );
-        const parSigned = computeSignedParMetrics(naikSummary, turunSummary);
-        return {
-          am: acc.am + amVal,
-          ak: acc.ak + akVal,
-          net: acc.net + (amVal - akVal),
-          monitoring: acc.monitoring + monVal,
-          tpk: acc.tpk + tpkVal,
-          tpkOs: acc.tpkOs + tpkOsVal,
-          parNaikAgt: acc.parNaikAgt + parSigned.naikAgt,
-          parNaikOs: acc.parNaikOs + parSigned.naikOs,
-          parTurunAgt: acc.parTurunAgt + parSigned.turunAgt,
-          parTurunOs: acc.parTurunOs + parSigned.turunOs,
-          netParAgt: acc.netParAgt + parSigned.netParAgt,
-          netParOs: acc.netParOs + parSigned.netParOs,
-        };
-      },
-      {
-        am: 0,
-        ak: 0,
-        net: 0,
-        monitoring: 0,
-        tpk: 0,
-        tpkOs: 0,
-        parNaikAgt: 0,
-        parNaikOs: 0,
-        parTurunAgt: 0,
-        parTurunOs: 0,
-        netParAgt: 0,
-        netParOs: 0,
-      }
-    );
-  }, [managerSentTargets]);
+  // Total baris TOTAL pada tabel (hanya mengikuti filter pos minggu & pencarian yang sedang aktif)
+  const managerTotals = useMemo(
+    () => computeTargetTotals(managerSentTargets),
+    [managerSentTargets]
+  );
 
-  const updateParNaikRow = (
-    idx: number,
+  // Total kartu "Jumlah & Total Hasil Keseluruhan Cabang" (selalu akumulasi penuh Minggu ke-1 s.d. Minggu ke-5)
+  const branchOverallTotals = useMemo(
+    () => computeTargetTotals(allWeeklySentTargets),
+    [allWeeklySentTargets]
+  );
+
+  const activeFilterSummaryLabel = useMemo(() => {
+    if (datePresetFilter === 'THIS_WEEK') {
+      return `Minggu Ini (Senin–Jumat) · ${weeklyCalendarMeta.thisWeekRange.rangeLabel}`;
+    }
+    if (datePresetFilter === 'LAST_WEEK') {
+      return `Minggu Lalu (Senin–Jumat) · ${weeklyCalendarMeta.lastWeekRange.rangeLabel}`;
+    }
+    if (datePresetFilter === 'CUSTOM_DATE' && customFilterRange) {
+      const pickedLabel = formatIndonesianFullDate(customFilterDate);
+      return `Rentang Hari Kerja Senin–Jumat · ${customFilterRange.rangeLabel}${
+        pickedLabel ? ` (Tanggal dipilih: ${pickedLabel})` : ''
+      }`;
+    }
+    if (selectedWeekFilter !== 'ALL') {
+      return `Pos ${formatWeekSlotLabel(selectedWeekFilter)} · Menampilkan data yang masuk ke ${formatWeekSlotLabel(selectedWeekFilter)}`;
+    }
+    return `Semua Minggu (Minggu ke-1 s.d. ke-5) · Hari Kerja Senin–Jumat (${weeklyCalendarMeta.monthTitle})`;
+  }, [
+    datePresetFilter,
+    customFilterRange,
+    customFilterDate,
+    selectedWeekFilter,
+    weeklyCalendarMeta,
+  ]);
+
+  const updateParRowField = (
+    rowId: string,
     field: keyof ParEstimationEntry,
     value: string
   ) => {
-    clearFieldError(`parNaik_${idx}_${field}`);
-    setParNaikRows((prev) =>
-      prev.map((row, i) =>
-        i === idx
+    clearFieldError(`par_${rowId}_${field}`);
+    setParRows((prev) =>
+      prev.map((row) =>
+        row.id === rowId
           ? {
               ...row,
               [field]:
@@ -794,23 +995,22 @@ export function LainLainView({
     );
   };
 
-  const updateParTurunRow = (
-    idx: number,
-    field: keyof ParEstimationEntry,
-    value: string
-  ) => {
-    clearFieldError(`parTurun_${idx}_${field}`);
-    setParTurunRows((prev) =>
-      prev.map((row, i) =>
-        i === idx
-          ? {
-              ...row,
-              [field]:
-                field === 'outstanding' ? sanitizeRupiahInput(value) : value,
-            }
-          : row
-      )
+  const updateParRowKind = (rowId: string, kind: ParEstimationKind) => {
+    setParRows((prev) =>
+      prev.map((row) => (row.id === rowId ? { ...row, kind } : row))
     );
+  };
+
+  const removeParRow = (rowId: string) => {
+    setParRows((prev) => prev.filter((row) => row.id !== rowId));
+    setFieldErrors((prev) => {
+      const next: Record<string, boolean> = {};
+      const prefix = `par_${rowId}_`;
+      Object.keys(prev).forEach((k) => {
+        if (!k.startsWith(prefix)) next[k] = prev[k];
+      });
+      return next;
+    });
   };
 
   const handleTargetSubmit = async (e: React.FormEvent) => {
@@ -821,10 +1021,21 @@ export function LainLainView({
     const tpk = tpkInput.trim();
     const tpkOs = tpkOsInput.trim();
     const rencanaTarget = rencanaInput.trim();
+    const chosenWeekSlot = parseValidWeekSlot(selectedInputWeekSlot);
+    const chosenDateIso = selectedInputDate.trim();
+    const chosenDateValid = isValidIsoDateString(chosenDateIso);
 
     const nextErrors: Record<string, boolean> = {};
     const missing: string[] = [];
 
+    if (!chosenWeekSlot) {
+      nextErrors.weekSlot = true;
+      missing.push('Pos Minggu (Minggu ke-1 s.d. ke-5)');
+    }
+    if (!chosenDateValid) {
+      nextErrors.targetDate = true;
+      missing.push('Tanggal Pelaporan');
+    }
     if (!am) {
       nextErrors.am = true;
       missing.push('Anggota Masuk (AM)');
@@ -846,43 +1057,24 @@ export function LainLainView({
       missing.push('Nominal Outstanding TPK (Rp)');
     }
 
-    parNaikRows.forEach((row, idx) => {
-      const suffix = parNaikRows.length > 1 ? ` #${idx + 1}` : '';
+    parRows.forEach((row, idx) => {
+      const kindLabel = row.kind === 'NAIK' ? 'Naik PAR' : 'Turun PAR';
+      const suffix = parRows.length > 1 ? ` #${idx + 1}` : '';
       if (!row.namaAnggota.trim()) {
-        nextErrors[`parNaik_${idx}_namaAnggota`] = true;
-        missing.push(`Naik PAR - Nama Anggota${suffix}`);
+        nextErrors[`par_${row.id}_namaAnggota`] = true;
+        missing.push(`${kindLabel} - Nama Anggota${suffix}`);
       }
       if (!row.center.trim()) {
-        nextErrors[`parNaik_${idx}_center`] = true;
-        missing.push(`Naik PAR - Center${suffix}`);
+        nextErrors[`par_${row.id}_center`] = true;
+        missing.push(`${kindLabel} - Center${suffix}`);
       }
       if (!row.outstanding.trim()) {
-        nextErrors[`parNaik_${idx}_outstanding`] = true;
-        missing.push(`Naik PAR - Outstanding${suffix}`);
+        nextErrors[`par_${row.id}_outstanding`] = true;
+        missing.push(`${kindLabel} - Outstanding${suffix}`);
       }
       if (!row.keterangan.trim()) {
-        nextErrors[`parNaik_${idx}_keterangan`] = true;
-        missing.push(`Naik PAR - Keterangan${suffix}`);
-      }
-    });
-
-    parTurunRows.forEach((row, idx) => {
-      const suffix = parTurunRows.length > 1 ? ` #${idx + 1}` : '';
-      if (!row.namaAnggota.trim()) {
-        nextErrors[`parTurun_${idx}_namaAnggota`] = true;
-        missing.push(`Turun PAR - Nama Anggota${suffix}`);
-      }
-      if (!row.center.trim()) {
-        nextErrors[`parTurun_${idx}_center`] = true;
-        missing.push(`Turun PAR - Center${suffix}`);
-      }
-      if (!row.outstanding.trim()) {
-        nextErrors[`parTurun_${idx}_outstanding`] = true;
-        missing.push(`Turun PAR - Outstanding${suffix}`);
-      }
-      if (!row.keterangan.trim()) {
-        nextErrors[`parTurun_${idx}_keterangan`] = true;
-        missing.push(`Turun PAR - Keterangan${suffix}`);
+        nextErrors[`par_${row.id}_keterangan`] = true;
+        missing.push(`${kindLabel} - Keterangan${suffix}`);
       }
     });
 
@@ -891,7 +1083,7 @@ export function LainLainView({
       missing.push('Keterangan / Rencana Mencapai Target');
     }
 
-    if (missing.length > 0) {
+    if (missing.length > 0 || !chosenWeekSlot || !chosenDateValid) {
       setFieldErrors(nextErrors);
       setMissingFieldLabels(missing);
       onValidationError?.(
@@ -902,6 +1094,19 @@ export function LainLainView({
 
     setFieldErrors({});
     setMissingFieldLabels([]);
+
+    const parsedDate = parseIsoDateToLocalDate(chosenDateIso);
+    const resolvedMonthKey = parsedDate
+      ? formatMonthKey(parsedDate)
+      : formatMonthKey(new Date());
+    const resolvedWorkweek = parsedDate
+      ? getWorkweeksForMonth(
+          parsedDate.getFullYear(),
+          parsedDate.getMonth(),
+          parsedDate
+        ).find((w) => w.slot === chosenWeekSlot)
+      : weeklyCalendarMeta.workweeks.find((w) => w.slot === chosenWeekSlot);
+    const resolvedDateLabel = formatIndonesianFullDate(chosenDateIso);
 
     const cleanNaikItems: ParEstimationEntry[] = parNaikRows
       .filter((row) => hasParEntryContent(row))
@@ -937,15 +1142,22 @@ export function LainLainView({
         parTurunItems: cleanTurunItems,
         netParAgt: String(liveNetParAgt),
         netParOs: String(liveNetParOs),
+        weekSlot: chosenWeekSlot,
+        weekMonthKey: resolvedMonthKey,
+        weekRangeLabel:
+          resolvedWorkweek?.rangeLabel || formatWeekSlotLabel(chosenWeekSlot),
+        targetDate: chosenDateIso,
+        targetDateLabel: resolvedDateLabel,
         rencanaTarget,
       });
+      setSelectedInputWeekSlot('');
+      setSelectedInputDate('');
       setAmInput('');
       setAkInput('');
       setMonitoringInput('');
       setTpkInput('');
       setTpkOsInput('');
-      setParNaikRows([createEmptyParEntry()]);
-      setParTurunRows([createEmptyParEntry()]);
+      setParRows([createEmptyUnifiedParRow('NAIK')]);
       setRencanaInput('');
       setFieldErrors({});
       setMissingFieldLabels([]);
@@ -1853,24 +2065,120 @@ export function LainLainView({
               {profile.name}
               {profile.nik && profile.nik !== '-' ? ` · ${profile.nik}` : ''}
             </span>
-            {myTargets.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => setTargetPageTab('laporan')}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-bold transition-colors cursor-pointer"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Terkirim · Lihat Laporan</span>
-              </button>
+            {selectedInputWeekSlot ? (
+              mySubmittedWeekSlots.has(selectedInputWeekSlot) ? (
+                <button
+                  type="button"
+                  onClick={() => setTargetPageTab('laporan')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {formatWeekSlotLabel(selectedInputWeekSlot)} Terkirim ·
+                    Lihat Laporan
+                  </span>
+                </button>
+              ) : (
+                <span className="text-[11px] font-semibold text-amber-700 whitespace-nowrap">
+                  {formatWeekSlotLabel(selectedInputWeekSlot)} Belum Dikirim
+                </span>
+              )
             ) : (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold">
-                <span>Belum Dikirim</span>
+              <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                Pilih Pos Minggu &amp; Tanggal
               </span>
             )}
           </div>
         </div>
 
-        <form onSubmit={handleTargetSubmit} noValidate className="space-y-3">
+        <form onSubmit={handleTargetSubmit} noValidate className="space-y-3.5">
+          {/* Pilihan Manual Pos Minggu (Minggu ke-1 s.d. ke-5) & Tanggal Bebas */}
+          <div className="rounded-xl border border-slate-200/90 bg-slate-50/75 p-3 sm:p-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+              <div>
+                <label
+                  htmlFor="target-week-slot-select"
+                  className="block text-[11px] font-bold text-slate-700 mb-1"
+                >
+                  Pos Minggu Pelaporan <span className="text-rose-600">*</span>
+                </label>
+                <select
+                  id="target-week-slot-select"
+                  value={selectedInputWeekSlot}
+                  onChange={(e) => {
+                    clearFieldError('weekSlot');
+                    const parsed = parseValidWeekSlot(e.target.value);
+                    setSelectedInputWeekSlot(parsed ?? '');
+                  }}
+                  className={`w-full text-sm font-semibold px-3 py-2.5 rounded-xl border bg-white outline-none transition-colors min-h-[42px] ${
+                    fieldErrors.weekSlot
+                      ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                      : 'border-slate-200 focus:border-[#0f5c63]'
+                  }`}
+                >
+                  <option value="">-- Pilih Pos Minggu --</option>
+                  {TARGET_WEEK_SLOTS.map((slot) => {
+                    const alreadySent = mySubmittedWeekSlots.has(slot);
+                    return (
+                      <option key={slot} value={slot}>
+                        {formatWeekSlotLabel(slot)}
+                        {alreadySent ? ' (Sudah dikirim)' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+                <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+                  {selectedInputWeekSlot &&
+                  mySubmittedWeekSlots.has(selectedInputWeekSlot)
+                    ? `Laporan ${formatWeekSlotLabel(selectedInputWeekSlot)} sudah ada; kirim ulang untuk memperbarui pos minggu ini.`
+                    : 'Pilih langsung pos Minggu ke-1 sampai Minggu ke-5 sesuai periode laporan.'}
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="target-date-input"
+                  className="block text-[11px] font-bold text-slate-700 mb-1"
+                >
+                  Tanggal <span className="text-rose-600">*</span>
+                </label>
+                <input
+                  id="target-date-input"
+                  type="date"
+                  value={selectedInputDate}
+                  onChange={(e) => {
+                    clearFieldError('targetDate');
+                    setSelectedInputDate(e.target.value);
+                  }}
+                  className={`w-full text-sm font-mono font-semibold px-3 py-2.5 rounded-xl border bg-white outline-none transition-colors min-h-[42px] ${
+                    fieldErrors.targetDate
+                      ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                      : 'border-slate-200 focus:border-[#0f5c63]'
+                  }`}
+                />
+                <div className="mt-1 flex items-center gap-1.5 text-[11px] leading-snug">
+                  <Calendar
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      selectedInputDateFormatted
+                        ? 'text-[#0f5c63]'
+                        : 'text-slate-400'
+                    }`}
+                  />
+                  {selectedInputDateFormatted ? (
+                    <span className="font-bold text-[#0f5c63] tabular-nums">
+                      {selectedInputDateFormatted}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">
+                      Pilih tanggal bebas — hari tampil otomatis (contoh: Senin,
+                      07 Des 2026)
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
             <div>
               <label className="block text-[11px] font-bold text-slate-700 mb-1">
@@ -2005,116 +2313,196 @@ export function LainLainView({
             </div>
           </div>
 
-          {/* Estimasi Kenaikan & Penurunan PAR (grid-cols-2 ringkas di HP) */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-0.5">
-            {/* Estimasi Kenaikan PAR */}
-            <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-slate-800">
-                  Estimasi Naik PAR
-                </span>
-                <span className="text-[10px] font-semibold text-slate-500">
+          {/* Estimasi Naik / Turun PAR (1 Kartu Tunggal Terpadu) */}
+          <div className="pt-0.5">
+            <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3 sm:p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                  <span className="text-xs sm:text-[13px] font-extrabold text-slate-800">
+                    Estimasi Naik / Turun PAR
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold tabular-nums text-slate-500">
+                    <span
+                      className={
+                        liveParNaikSummary.totalOs > 0
+                          ? 'text-rose-600'
+                          : 'text-slate-500'
+                      }
+                    >
+                      Naik: {formatRupiah(liveParNaikSummary.totalOs)}
+                    </span>
+                    <span className="text-slate-300">·</span>
+                    <span
+                      className={
+                        liveParTurunSummary.totalOs > 0
+                          ? 'text-emerald-700'
+                          : 'text-slate-500'
+                      }
+                    >
+                      Turun: {formatRupiah(liveParTurunSummary.totalOs)}
+                    </span>
+                  </span>
+                </div>
+                <span className="text-[10px] sm:text-[11px] font-semibold text-slate-500">
                   Isi 0 / - jika nihil
                 </span>
               </div>
 
-              <div className="space-y-2.5">
-                {parNaikRows.map((row, idx) => (
+              <div className="space-y-2">
+                {parRows.map((row, idx) => (
                   <div
-                    key={`naik_${idx}`}
-                    className={
-                      parNaikRows.length > 1
-                        ? 'rounded-xl border border-slate-200 bg-white/80 p-2.5 space-y-2'
-                        : 'space-y-2'
-                    }
+                    key={row.id}
+                    className={`rounded-xl border p-2.5 transition-colors bg-white ${
+                      row.kind === 'NAIK'
+                        ? 'border-rose-200/75'
+                        : 'border-emerald-200/75'
+                    }`}
                   >
-                    {parNaikRows.length > 1 && (
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setParNaikRows((prev) =>
-                              prev.filter((_, i) => i !== idx)
-                            );
-                            setFieldErrors((prev) => {
-                              const next: Record<string, boolean> = {};
-                              Object.keys(prev).forEach((k) => {
-                                if (!k.startsWith('parNaik_')) next[k] = prev[k];
-                              });
-                              return next;
-                            });
-                          }}
-                          className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:text-rose-800 px-2 py-0.5 rounded-md hover:bg-rose-50 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Hapus</span>
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Nama Anggota <span className="text-rose-600">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={row.namaAnggota}
-                          onChange={(e) =>
-                            updateParNaikRow(idx, 'namaAnggota', e.target.value)
-                          }
-                          maxLength={200}
-                          placeholder="Nama / -"
-                          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
-                            fieldErrors[`parNaik_${idx}_namaAnggota`]
-                              ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
-                              : 'border-slate-200 focus:border-[#0f5c63]'
-                          }`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Center <span className="text-rose-600">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={row.center}
-                          onChange={(e) =>
-                            updateParNaikRow(idx, 'center', e.target.value)
-                          }
-                          maxLength={64}
-                          placeholder="Ctr / -"
-                          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
-                            fieldErrors[`parNaik_${idx}_center`]
-                              ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
-                              : 'border-slate-200 focus:border-[#0f5c63]'
-                          }`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Outstanding <span className="text-rose-600">*</span>
-                        </label>
-                        <div className="relative">
-                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
-                            Rp
+                    <div className="flex flex-col xl:flex-row xl:items-end gap-2">
+                      {/* Pilihan Jenis (Segmented Toggle Pill) + Tombol Hapus Mobile/Tablet */}
+                      <div className="flex items-center justify-between gap-2 xl:w-[228px] xl:shrink-0">
+                        <div className="flex-1 md:flex-none xl:flex-1">
+                          <span className="hidden xl:block text-[11px] font-bold text-slate-600 mb-1">
+                            Jenis Estimasi
                           </span>
+                          <div
+                            role="group"
+                            aria-label={`Jenis Estimasi PAR baris ${idx + 1}`}
+                            className="grid grid-cols-2 gap-1 p-1 xl:p-0.5 xl:h-[38px] rounded-xl bg-slate-100/90 border border-slate-200/80"
+                          >
+                            <button
+                              type="button"
+                              aria-pressed={row.kind === 'NAIK'}
+                              onClick={() => updateParRowKind(row.id, 'NAIK')}
+                              className={`px-2.5 xl:px-2 py-1.5 xl:py-0 rounded-lg text-xs xl:text-[11px] leading-tight whitespace-nowrap transition-all cursor-pointer flex items-center justify-center ${
+                                row.kind === 'NAIK'
+                                  ? 'bg-rose-50 text-rose-700 border border-rose-200 font-extrabold shadow-2xs'
+                                  : 'text-slate-500 hover:text-slate-700 border border-transparent font-semibold'
+                              }`}
+                            >
+                              Estimasi Naik
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={row.kind === 'TURUN'}
+                              onClick={() => updateParRowKind(row.id, 'TURUN')}
+                              className={`px-2.5 xl:px-2 py-1.5 xl:py-0 rounded-lg text-xs xl:text-[11px] leading-tight whitespace-nowrap transition-all cursor-pointer flex items-center justify-center ${
+                                row.kind === 'TURUN'
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 font-extrabold shadow-2xs'
+                                  : 'text-slate-500 hover:text-slate-700 border border-transparent font-semibold'
+                              }`}
+                            >
+                              Estimasi Turun
+                            </button>
+                          </div>
+                        </div>
+
+                        {parRows.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => removeParRow(row.id)}
+                            title="Hapus baris anggota"
+                            aria-label={`Hapus baris anggota ${idx + 1}`}
+                            className="xl:hidden w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* 4 Kolom Input Anggota */}
+                      <div className="flex-1 grid grid-cols-2 md:grid-cols-12 gap-2">
+                        <div className="md:col-span-4">
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            Nama Anggota <span className="text-rose-600">*</span>
+                          </label>
                           <input
                             type="text"
-                            inputMode="numeric"
-                            value={row.outstanding}
+                            value={row.namaAnggota}
                             onChange={(e) =>
-                              updateParNaikRow(
-                                idx,
-                                'outstanding',
+                              updateParRowField(
+                                row.id,
+                                'namaAnggota',
                                 e.target.value
                               )
                             }
-                            placeholder="0"
-                            className={`w-full text-sm font-mono font-bold pl-8 pr-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
-                              fieldErrors[`parNaik_${idx}_outstanding`]
+                            maxLength={200}
+                            placeholder="Nama / -"
+                            className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
+                              fieldErrors[`par_${row.id}_namaAnggota`]
+                                ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                                : 'border-slate-200 focus:border-[#0f5c63]'
+                            }`}
+                          />
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            Center <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={row.center}
+                            onChange={(e) =>
+                              updateParRowField(row.id, 'center', e.target.value)
+                            }
+                            maxLength={64}
+                            placeholder="Ctr / -"
+                            className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
+                              fieldErrors[`par_${row.id}_center`]
+                                ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                                : 'border-slate-200 focus:border-[#0f5c63]'
+                            }`}
+                          />
+                        </div>
+
+                        <div className="md:col-span-3">
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            Outstanding <span className="text-rose-600">*</span>
+                          </label>
+                          <div className="relative">
+                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
+                              Rp
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={row.outstanding}
+                              onChange={(e) =>
+                                updateParRowField(
+                                  row.id,
+                                  'outstanding',
+                                  e.target.value
+                                )
+                              }
+                              placeholder="0"
+                              className={`w-full text-sm font-mono font-bold pl-8 pr-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
+                                fieldErrors[`par_${row.id}_outstanding`]
+                                  ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                                  : 'border-slate-200 focus:border-[#0f5c63]'
+                              }`}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="md:col-span-3">
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                            Keterangan <span className="text-rose-600">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={row.keterangan}
+                            onChange={(e) =>
+                              updateParRowField(
+                                row.id,
+                                'keterangan',
+                                e.target.value
+                              )
+                            }
+                            maxLength={300}
+                            placeholder="Alasan / -"
+                            className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
+                              fieldErrors[`par_${row.id}_keterangan`]
                                 ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
                                 : 'border-slate-200 focus:border-[#0f5c63]'
                             }`}
@@ -2122,25 +2510,18 @@ export function LainLainView({
                         </div>
                       </div>
 
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Keterangan <span className="text-rose-600">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={row.keterangan}
-                          onChange={(e) =>
-                            updateParNaikRow(idx, 'keterangan', e.target.value)
-                          }
-                          maxLength={300}
-                          placeholder="Alasan / -"
-                          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
-                            fieldErrors[`parNaik_${idx}_keterangan`]
-                              ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
-                              : 'border-slate-200 focus:border-[#0f5c63]'
-                          }`}
-                        />
-                      </div>
+                      {/* Tombol Hapus Desktop Lebar */}
+                      {parRows.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeParRow(row.id)}
+                          title="Hapus baris anggota"
+                          aria-label={`Hapus baris anggota ${idx + 1}`}
+                          className="hidden xl:inline-flex w-[38px] h-[38px] rounded-xl border border-slate-200 bg-white text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 items-center justify-center transition-colors shrink-0 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -2149,167 +2530,15 @@ export function LainLainView({
               <button
                 type="button"
                 onClick={() =>
-                  setParNaikRows((prev) => [...prev, createEmptyParEntry()])
+                  setParRows((prev) => [
+                    ...prev,
+                    createEmptyUnifiedParRow('NAIK'),
+                  ])
                 }
-                className="w-full inline-flex items-center justify-center gap-1.5 text-xs font-bold py-2 px-3 rounded-xl border border-teal-200 bg-white hover:bg-teal-50 text-[#0f5c63] transition-colors cursor-pointer"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 text-xs font-bold py-2 px-3.5 rounded-xl border border-teal-200 bg-white hover:bg-teal-50 text-[#0f5c63] transition-colors cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Tambah Anggota Naik</span>
-              </button>
-            </div>
-
-            {/* Estimasi Penurunan PAR */}
-            <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-slate-800">
-                  Estimasi Turun PAR
-                </span>
-                <span className="text-[10px] font-semibold text-slate-500">
-                  Isi 0 / - jika nihil
-                </span>
-              </div>
-
-              <div className="space-y-2.5">
-                {parTurunRows.map((row, idx) => (
-                  <div
-                    key={`turun_${idx}`}
-                    className={
-                      parTurunRows.length > 1
-                        ? 'rounded-xl border border-slate-200 bg-white/80 p-2.5 space-y-2'
-                        : 'space-y-2'
-                    }
-                  >
-                    {parTurunRows.length > 1 && (
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setParTurunRows((prev) =>
-                              prev.filter((_, i) => i !== idx)
-                            );
-                            setFieldErrors((prev) => {
-                              const next: Record<string, boolean> = {};
-                              Object.keys(prev).forEach((k) => {
-                                if (!k.startsWith('parTurun_')) next[k] = prev[k];
-                              });
-                              return next;
-                            });
-                          }}
-                          className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-600 hover:text-rose-800 px-2 py-0.5 rounded-md hover:bg-rose-50 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Hapus</span>
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Nama Anggota <span className="text-rose-600">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={row.namaAnggota}
-                          onChange={(e) =>
-                            updateParTurunRow(
-                              idx,
-                              'namaAnggota',
-                              e.target.value
-                            )
-                          }
-                          maxLength={200}
-                          placeholder="Nama / -"
-                          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
-                            fieldErrors[`parTurun_${idx}_namaAnggota`]
-                              ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
-                              : 'border-slate-200 focus:border-[#0f5c63]'
-                          }`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Center <span className="text-rose-600">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={row.center}
-                          onChange={(e) =>
-                            updateParTurunRow(idx, 'center', e.target.value)
-                          }
-                          maxLength={64}
-                          placeholder="Ctr / -"
-                          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
-                            fieldErrors[`parTurun_${idx}_center`]
-                              ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
-                              : 'border-slate-200 focus:border-[#0f5c63]'
-                          }`}
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Outstanding <span className="text-rose-600">*</span>
-                        </label>
-                        <div className="relative">
-                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 pointer-events-none">
-                            Rp
-                          </span>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={row.outstanding}
-                            onChange={(e) =>
-                              updateParTurunRow(
-                                idx,
-                                'outstanding',
-                                e.target.value
-                              )
-                            }
-                            placeholder="0"
-                            className={`w-full text-sm font-mono font-bold pl-8 pr-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
-                              fieldErrors[`parTurun_${idx}_outstanding`]
-                                ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
-                                : 'border-slate-200 focus:border-[#0f5c63]'
-                            }`}
-                          />
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                          Keterangan <span className="text-rose-600">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={row.keterangan}
-                          onChange={(e) =>
-                            updateParTurunRow(idx, 'keterangan', e.target.value)
-                          }
-                          maxLength={300}
-                          placeholder="Alasan / -"
-                          className={`w-full text-sm px-3 py-2 rounded-xl border bg-white outline-none transition-colors ${
-                            fieldErrors[`parTurun_${idx}_keterangan`]
-                              ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
-                              : 'border-slate-200 focus:border-[#0f5c63]'
-                          }`}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                onClick={() =>
-                  setParTurunRows((prev) => [...prev, createEmptyParEntry()])
-                }
-                className="w-full inline-flex items-center justify-center gap-1.5 text-xs font-bold py-2 px-3 rounded-xl border border-teal-200 bg-white hover:bg-teal-50 text-[#0f5c63] transition-colors cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Tambah Anggota Turun</span>
+                <span>Tambah Anggota PAR</span>
               </button>
             </div>
           </div>
@@ -2403,7 +2632,8 @@ export function LainLainView({
                 Rekapitulasi Inputan Staf ({myTargets.length})
               </h2>
               <p className="text-[11px] text-slate-500">
-                Laporan target operasional terbaru yang telah Anda kirim
+                Laporan target operasional Anda per pos minggu (Minggu ke-1 s.d.
+                Minggu ke-5)
               </p>
             </div>
             <button
@@ -2412,7 +2642,7 @@ export function LainLainView({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0f5c63] text-xs font-bold transition-colors cursor-pointer"
             >
               <Target className="w-3.5 h-3.5" />
-              <span>{myTargets.length > 0 ? 'Perbarui Target' : 'Isi Target'}</span>
+              <span>{myTargets.length > 0 ? 'Input / Perbarui Target' : 'Isi Target'}</span>
             </button>
           </div>
 
@@ -2449,6 +2679,8 @@ export function LainLainView({
                 );
                 const netParAgt = parSigned.netParAgt;
                 const netParOs = parSigned.netParOs;
+                const itemWeekSlot = getEffectiveWeekSlot(item);
+                const itemDateDisplay = getEffectiveTargetDateDisplay(item);
                 const isConfirmingThis = confirmDeleteId === `my_${item.id}`;
 
                 return (
@@ -2464,16 +2696,22 @@ export function LainLainView({
                             · NIK: {item.staffNik || '-'}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 text-xs font-bold">
-                          <span className="inline-flex items-center gap-1.5 text-[#0f5c63]">
-                            <CheckCircle2 className="w-4 h-4 shrink-0" />
-                            <span>Terkirim ke Manajer</span>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-bold">
+                          <span className="text-[#0f5c63]">
+                            {formatWeekSlotLabel(itemWeekSlot)}
                           </span>
                           <span className="text-slate-400" aria-hidden="true">
                             ·
                           </span>
-                          <span className="text-slate-600 font-medium">
-                            {item.sentAtLabel || item.createdAtLabel || '-'}
+                          <span className="text-slate-700 font-semibold tabular-nums">
+                            {itemDateDisplay}
+                          </span>
+                          <span className="text-slate-400" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[#0f5c63]">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Terkirim</span>
                           </span>
                         </div>
                       </div>
@@ -2611,11 +2849,8 @@ export function LainLainView({
                                       {formatSignedRupiah(entrySignedOs)}
                                     </span>
                                   </div>
-                                  <div className="text-slate-600">
-                                    Center:{' '}
-                                    <strong className="text-slate-800">
-                                      {entry.center || '-'}
-                                    </strong>
+                                  <div className="text-[11px] font-mono font-medium text-slate-500">
+                                    {formatCtrLabel(entry.center)}
                                   </div>
                                   {entry.keterangan && (
                                     <div className="text-slate-600">
@@ -2675,11 +2910,8 @@ export function LainLainView({
                                       {formatSignedRupiah(entrySignedOs)}
                                     </span>
                                   </div>
-                                  <div className="text-slate-600">
-                                    Center:{' '}
-                                    <strong className="text-slate-800">
-                                      {entry.center || '-'}
-                                    </strong>
+                                  <div className="text-[11px] font-mono font-medium text-slate-500">
+                                    {formatCtrLabel(entry.center)}
                                   </div>
                                   {entry.keterangan && (
                                     <div className="text-slate-600">
@@ -2754,81 +2986,271 @@ export function LainLainView({
 
       {/* TABEL LAPORAN TARGET KESELURUHAN (MANAJER / MSA / FSA & READ-ONLY TAMU) */}
       {targetPageTab === 'laporan' && (effectiveIsManager || effectiveReadOnly) && (
-        <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-[#eaf6f7] text-[#0f5c63] flex items-center justify-center shrink-0">
-                <Users className="w-4 h-4" />
+        <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 space-y-4">
+          <div className="space-y-3">
+            {/* Baris 1: Judul, Kotak Pencarian & Tombol Aksi */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#eaf6f7] text-[#0f5c63] flex items-center justify-center shrink-0">
+                  <Users className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug">
+                    Laporan Target Staf —{' '}
+                    {effectiveReadOnly ? 'Mode Hanya Lihat' : 'Akun Manajer'} (
+                    {managerSentTargets.length})
+                  </h2>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                    {activeFilterSummaryLabel}
+                  </p>
+                </div>
               </div>
-              <div>
-                <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-                  Laporan Target Staf —{' '}
-                  {effectiveReadOnly ? 'Mode Hanya Lihat' : 'Akun Manajer'} (
-                  {managerSentTargets.length})
-                </h2>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={managerSearch}
+                    onChange={(e) => {
+                      setManagerSearch(e.target.value);
+                      setExpandedTargetIds({});
+                    }}
+                    placeholder="Cari nama staf / anggota / center..."
+                    className="w-full text-xs pl-9 pr-8 py-2 rounded-xl border border-slate-200 focus:border-[#0f5c63] outline-none min-h-[38px]"
+                  />
+                  {managerSearch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManagerSearch('');
+                        setExpandedTargetIds({});
+                      }}
+                      aria-label="Hapus pencarian"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {managerSentTargets.length > 0 && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const allOpen: Record<string, boolean> = {};
+                        managerSentTargets.forEach((t) => {
+                          allOpen[t.id] = true;
+                        });
+                        setExpandedTargetIds(allOpen);
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#0f5c63] border border-teal-200 transition-colors cursor-pointer min-h-[38px] whitespace-nowrap"
+                      title="Buka rincian semua baris staf"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Buka Semua</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const allClosed: Record<string, boolean> = {};
+                        managerSentTargets.forEach((t) => {
+                          allClosed[t.id] = false;
+                        });
+                        setExpandedTargetIds(allClosed);
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 transition-colors cursor-pointer min-h-[38px] whitespace-nowrap"
+                      title="Tutup rincian semua baris staf"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                      <span>Tutup Semua</span>
+                    </button>
+                  </div>
+                )}
+
+                {!readOnly && staffTargets.length > 0 && !confirmClearAll && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(true)}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-colors cursor-pointer min-h-[38px] whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus Data Target</span>
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-full sm:w-64">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={managerSearch}
-                  onChange={(e) => {
-                    setManagerSearch(e.target.value);
-                    setExpandedTargetIds({});
-                  }}
-                  placeholder="Cari nama staf / anggota / center..."
-                  className="w-full text-xs pl-9 pr-3 py-2 rounded-xl border border-slate-200 focus:border-[#0f5c63] outline-none min-h-[38px]"
-                />
-              </div>
-
-              {managerSentTargets.length > 0 && (
-                <div className="inline-flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const allOpen: Record<string, boolean> = {};
-                      managerSentTargets.forEach((t) => {
-                        allOpen[t.id] = true;
-                      });
-                      setExpandedTargetIds(allOpen);
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#0f5c63] border border-teal-200 transition-colors cursor-pointer min-h-[38px]"
-                    title="Buka rincian semua baris staf"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Buka Semua</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const allClosed: Record<string, boolean> = {};
-                      managerSentTargets.forEach((t) => {
-                        allClosed[t.id] = false;
-                      });
-                      setExpandedTargetIds(allClosed);
-                    }}
-                    className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 transition-colors cursor-pointer min-h-[38px]"
-                    title="Tutup rincian semua baris staf"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                    <span>Tutup Semua</span>
-                  </button>
-                </div>
-              )}
-
-              {!readOnly && staffTargets.length > 0 && !confirmClearAll && (
+            {/* Baris 2: Pilihan Pos Minggu (Minggu ke-1 s.d. ke-5 + Semua Minggu) & Filter Hari Kerja Senin–Jumat */}
+            <div className="pt-3 border-t border-slate-100 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+              {/* Pilihan Pos Minggu */}
+              <div
+                role="tablist"
+                aria-label="Filter Pos Minggu Laporan Target"
+                className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80 overflow-x-auto max-w-full"
+              >
                 <button
                   type="button"
-                  onClick={() => setConfirmClearAll(true)}
-                  className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 transition-colors cursor-pointer min-h-[38px]"
+                  role="tab"
+                  aria-selected={
+                    selectedWeekFilter === 'ALL' && datePresetFilter === 'ALL'
+                  }
+                  onClick={() => {
+                    setSelectedWeekFilter('ALL');
+                    setDatePresetFilter('ALL');
+                    setCustomFilterDate('');
+                    setExpandedTargetIds({});
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[36px] ${
+                    selectedWeekFilter === 'ALL' && datePresetFilter === 'ALL'
+                      ? 'bg-[#0f5c63] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                  }`}
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Hapus Data Target</span>
+                  <span>Semua Minggu</span>
+                  <span
+                    className={`ml-1 font-mono tabular-nums text-[10px] ${
+                      selectedWeekFilter === 'ALL' && datePresetFilter === 'ALL'
+                        ? 'text-teal-200'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    ({allWeeklySentTargets.length})
+                  </span>
                 </button>
-              )}
+
+                {TARGET_WEEK_SLOTS.map((slot) => {
+                  const isActive =
+                    selectedWeekFilter === slot && datePresetFilter === 'ALL';
+                  const count = weekSlotCounts[slot] || 0;
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      title={formatWeekSlotLabel(slot)}
+                      onClick={() => {
+                        setSelectedWeekFilter(slot);
+                        setDatePresetFilter('ALL');
+                        setCustomFilterDate('');
+                        setExpandedTargetIds({});
+                      }}
+                      className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[36px] ${
+                        isActive
+                          ? 'bg-[#0f5c63] text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                      }`}
+                    >
+                      <span className="sm:hidden">Mgg {slot}</span>
+                      <span className="hidden sm:inline">Minggu ke-{slot}</span>
+                      {count > 0 && (
+                        <span
+                          className={`ml-1 font-mono tabular-nums text-[10px] ${
+                            isActive ? 'text-teal-200' : 'text-slate-400'
+                          }`}
+                        >
+                          ({count})
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Filter Rentang Hari Kerja Senin–Jumat (Minggu Ini, Minggu Lalu, atau Tanggal Bebas) */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  role="group"
+                  aria-label="Filter rentang hari kerja Senin sampai Jumat"
+                  className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80 overflow-x-auto max-w-full"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={datePresetFilter === 'THIS_WEEK'}
+                    title={`Minggu Ini (Senin–Jumat): ${weeklyCalendarMeta.thisWeekRange.rangeLabel}`}
+                    onClick={() => {
+                      const next =
+                        datePresetFilter === 'THIS_WEEK' ? 'ALL' : 'THIS_WEEK';
+                      setDatePresetFilter(next);
+                      setCustomFilterDate('');
+                      if (next !== 'ALL') setSelectedWeekFilter('ALL');
+                      setExpandedTargetIds({});
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[36px] ${
+                      datePresetFilter === 'THIS_WEEK'
+                        ? 'bg-[#0f5c63] text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                    }`}
+                  >
+                    <Calendar className="w-3.5 h-3.5 shrink-0" />
+                    <span>Minggu Ini (Sen–Jum)</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={datePresetFilter === 'LAST_WEEK'}
+                    title={`Minggu Lalu (Senin–Jumat): ${weeklyCalendarMeta.lastWeekRange.rangeLabel}`}
+                    onClick={() => {
+                      const next =
+                        datePresetFilter === 'LAST_WEEK' ? 'ALL' : 'LAST_WEEK';
+                      setDatePresetFilter(next);
+                      setCustomFilterDate('');
+                      if (next !== 'ALL') setSelectedWeekFilter('ALL');
+                      setExpandedTargetIds({});
+                    }}
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[36px] ${
+                      datePresetFilter === 'LAST_WEEK'
+                        ? 'bg-[#0f5c63] text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                    }`}
+                  >
+                    Minggu Lalu (Sen–Jum)
+                  </button>
+                </div>
+
+                {/* Filter Rentang Minggu Senin–Jumat Berdasarkan Tanggal */}
+                <div className="inline-flex items-center gap-1.5">
+                  <input
+                    type="date"
+                    aria-label="Filter rentang minggu Senin sampai Jumat berdasarkan tanggal"
+                    title="Pilih tanggal untuk menyaring rentang hari kerja Senin–Jumat pada minggu tersebut"
+                    value={customFilterDate}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCustomFilterDate(val);
+                      if (isValidIsoDateString(val)) {
+                        setDatePresetFilter('CUSTOM_DATE');
+                        setSelectedWeekFilter('ALL');
+                      } else if (datePresetFilter === 'CUSTOM_DATE') {
+                        setDatePresetFilter('ALL');
+                      }
+                      setExpandedTargetIds({});
+                    }}
+                    className={`text-[11px] font-mono font-semibold px-2.5 py-1.5 rounded-xl border bg-white outline-none transition-colors min-h-[38px] ${
+                      datePresetFilter === 'CUSTOM_DATE' && customFilterRange
+                        ? 'border-[#0f5c63] text-[#0f5c63] ring-1 ring-teal-600/20'
+                        : 'border-slate-200 text-slate-600 hover:border-slate-300 focus:border-[#0f5c63]'
+                    }`}
+                  />
+                </div>
+
+                {(selectedWeekFilter !== 'ALL' ||
+                  datePresetFilter !== 'ALL') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedWeekFilter('ALL');
+                      setDatePresetFilter('ALL');
+                      setCustomFilterDate('');
+                      setExpandedTargetIds({});
+                    }}
+                    className="text-[11px] font-bold text-[#0f5c63] hover:text-[#0b474d] underline underline-offset-2 whitespace-nowrap cursor-pointer"
+                  >
+                    Reset Filter
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -2879,7 +3301,7 @@ export function LainLainView({
               { key: 'keterangan', defaultLabel: 'Keterangan / Rencana' },
             ]}
             title="Rekap Inputan Rencana & Target Staf"
-            subtitle={`${managerSentTargets.length} staf · Kolom Nama Staf & judul terkunci`}
+            subtitle={`${managerSentTargets.length} laporan · ${activeFilterSummaryLabel}`}
             maxHeightClass="max-h-[560px]"
           >
             <table className="w-full min-w-[1320px] text-left border-collapse text-xs">
@@ -2934,9 +3356,42 @@ export function LainLainView({
                   <tr>
                     <td
                       colSpan={readOnly ? 12 : 13}
-                      className="py-10 text-center text-slate-400"
+                      className="py-10 px-4 text-center text-slate-500"
                     >
-                      Belum ada data target yang masuk dari staf.
+                      <div className="space-y-2">
+                        <div>
+                          {allWeeklySentTargets.length === 0
+                            ? 'Belum ada data target yang masuk dari staf.'
+                            : selectedWeekFilter !== 'ALL'
+                            ? `Belum ada data target staf pada ${formatWeekSlotLabel(selectedWeekFilter)}.`
+                            : datePresetFilter === 'THIS_WEEK'
+                            ? `Belum ada data target staf pada Minggu Ini (${weeklyCalendarMeta.thisWeekRange.rangeLabel}).`
+                            : datePresetFilter === 'LAST_WEEK'
+                            ? `Belum ada data target staf pada Minggu Lalu (${weeklyCalendarMeta.lastWeekRange.rangeLabel}).`
+                            : datePresetFilter === 'CUSTOM_DATE' &&
+                              customFilterRange
+                            ? `Belum ada data target staf pada rentang Senin–Jumat (${customFilterRange.rangeLabel}).`
+                            : 'Tidak ada data target staf yang cocok dengan pencarian.'}
+                        </div>
+                        {allWeeklySentTargets.length > 0 &&
+                          (selectedWeekFilter !== 'ALL' ||
+                            datePresetFilter !== 'ALL' ||
+                            managerSearch.trim() !== '') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedWeekFilter('ALL');
+                                setDatePresetFilter('ALL');
+                                setCustomFilterDate('');
+                                setManagerSearch('');
+                                setExpandedTargetIds({});
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0f5c63] text-xs font-bold cursor-pointer transition-colors"
+                            >
+                              Tampilkan Semua Minggu ({allWeeklySentTargets.length})
+                            </button>
+                          )}
+                      </div>
                     </td>
                   </tr>
                 ) : (
@@ -2973,12 +3428,14 @@ export function LainLainView({
                         (e) =>
                           (e.namaAnggota || '').toLowerCase().includes(q) ||
                           (e.center || '').toLowerCase().includes(q) ||
+                          formatCtrLabel(e.center).toLowerCase().includes(q) ||
                           (e.keterangan || '').toLowerCase().includes(q)
                       ) ||
                         (item.parTurunItems || []).some(
                           (e) =>
                             (e.namaAnggota || '').toLowerCase().includes(q) ||
                             (e.center || '').toLowerCase().includes(q) ||
+                            formatCtrLabel(e.center).toLowerCase().includes(q) ||
                             (e.keterangan || '').toLowerCase().includes(q)
                         ));
 
@@ -3047,11 +3504,18 @@ export function LainLainView({
                               <span className="font-extrabold text-slate-900">
                                 {item.staffName}
                               </span>
+                              <span className="text-[10px] font-bold text-[#0f5c63] mt-0.5">
+                                {formatWeekSlotLabel(getEffectiveWeekSlot(item))}
+                              </span>
                               <TwoLineDateCell
-                                value={item.createdAtMs || item.sentAtLabel}
+                                value={
+                                  item.targetDate ||
+                                  item.sentAtLabel ||
+                                  item.createdAtMs
+                                }
                                 align="left"
                                 className="mt-0.5"
-                                dayClassName="text-[10px] font-bold text-slate-500"
+                                dayClassName="text-[10px] font-semibold text-slate-500"
                                 dateClassName="text-[10px] text-slate-400"
                               />
                             </div>
@@ -3218,11 +3682,8 @@ export function LainLainView({
                                                   )}
                                                 </span>
                                               </div>
-                                              <div className="text-slate-600">
-                                                Center:{' '}
-                                                <strong className="font-mono text-slate-800">
-                                                  {entry.center || '-'}
-                                                </strong>
+                                              <div className="text-[11px] font-mono font-medium text-slate-500">
+                                                {formatCtrLabel(entry.center)}
                                               </div>
                                               {entry.keterangan && (
                                                 <div className="text-slate-600 leading-snug pt-0.5">
@@ -3293,11 +3754,8 @@ export function LainLainView({
                                                   )}
                                                 </span>
                                               </div>
-                                              <div className="text-slate-600">
-                                                Center:{' '}
-                                                <strong className="font-mono text-slate-800">
-                                                  {entry.center || '-'}
-                                                </strong>
+                                              <div className="text-[11px] font-mono font-medium text-slate-500">
+                                                {formatCtrLabel(entry.center)}
                                               </div>
                                               {entry.keterangan && (
                                                 <div className="text-slate-600 leading-snug pt-0.5">
@@ -3344,8 +3802,18 @@ export function LainLainView({
                                       {item.rencanaTarget || '-'}
                                     </div>
                                   </div>
-                                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-                                    <span>Dikirim: {item.sentAtLabel || '-'}</span>
+                                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                                    <span>
+                                      <strong className="text-[#0f5c63]">
+                                        {formatWeekSlotLabel(
+                                          getEffectiveWeekSlot(item)
+                                        )}
+                                      </strong>{' '}
+                                      · Tanggal:{' '}
+                                      <strong className="text-slate-700 font-semibold">
+                                        {getEffectiveTargetDateDisplay(item)}
+                                      </strong>
+                                    </span>
                                     <span
                                       className={`font-mono font-extrabold ${getParColorClass(
                                         netParOs
@@ -3372,7 +3840,16 @@ export function LainLainView({
                       colSpan={2}
                       className="py-2.5 px-2.5 text-left whitespace-nowrap sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark"
                     >
-                      TOTAL ({managerSentTargets.length})
+                      {selectedWeekFilter !== 'ALL'
+                        ? `TOTAL Mgg ${selectedWeekFilter} (${managerSentTargets.length})`
+                        : datePresetFilter === 'THIS_WEEK'
+                        ? `TOTAL Minggu Ini (${managerSentTargets.length})`
+                        : datePresetFilter === 'LAST_WEEK'
+                        ? `TOTAL Minggu Lalu (${managerSentTargets.length})`
+                        : datePresetFilter === 'CUSTOM_DATE' &&
+                          customFilterRange
+                        ? `TOTAL Sen–Jum (${managerSentTargets.length})`
+                        : `TOTAL (${managerSentTargets.length})`}
                     </td>
                     <td className="py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums">
                       {formatNumberID(managerTotals.am)}
@@ -3480,18 +3957,44 @@ export function LainLainView({
             </table>
           </TableFullscreenWrapper>
 
-          {/* Ringkasan Total Keseluruhan Khusus Manajer */}
-          <div className="rounded-xl border border-teal-200 bg-[#eaf6f7] p-4 space-y-2.5">
-            <div className="text-xs font-extrabold text-[#0f5c63]">
-              Jumlah &amp; Total Hasil Keseluruhan Cabang
+          {/* Ringkasan Total Keseluruhan Khusus Manajer (Akumulasi Utuh Minggu ke-1 s.d. Minggu ke-5) */}
+          <div className="rounded-xl border border-teal-200 bg-[#eaf6f7] p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1">
+              <div className="text-xs sm:text-sm font-extrabold text-[#0f5c63]">
+                Jumlah &amp; Total Hasil Keseluruhan Cabang
+              </div>
+              <div className="text-[11px] text-slate-600 font-medium tabular-nums">
+                Akumulasi Minggu ke-1 s.d. Minggu ke-5 ·{' '}
+                {allWeeklySentTargets.length} laporan ·{' '}
+                {uniqueOverallStaffCount} staf
+              </div>
             </div>
+
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-600 tabular-nums border-b border-teal-200/70 pb-2.5">
+              {TARGET_WEEK_SLOTS.map((slot, idx) => (
+                <Fragment key={`overall_w_${slot}`}>
+                  {idx > 0 && (
+                    <span className="text-teal-300" aria-hidden="true">
+                      ·
+                    </span>
+                  )}
+                  <span>
+                    Mgg {slot}:{' '}
+                    <strong className="font-mono text-[#0f5c63]">
+                      {weekSlotCounts[slot] || 0}
+                    </strong>
+                  </span>
+                </Fragment>
+              ))}
+            </div>
+
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
               <div className="bg-white rounded-lg p-3 border border-teal-200/70">
                 <div className="text-[11px] font-semibold text-slate-500">
                   Total Anggota Masuk
                 </div>
                 <div className="text-base font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
-                  {formatNumberID(managerTotals.am)}
+                  {formatNumberID(branchOverallTotals.am)}
                 </div>
               </div>
               <div className="bg-white rounded-lg p-3 border border-teal-200/70">
@@ -3499,7 +4002,7 @@ export function LainLainView({
                   Total Anggota Keluar
                 </div>
                 <div className="text-base font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
-                  {formatNumberID(managerTotals.ak)}
+                  {formatNumberID(branchOverallTotals.ak)}
                 </div>
               </div>
               <div className="bg-white rounded-lg p-3 border border-teal-200/70">
@@ -3508,16 +4011,16 @@ export function LainLainView({
                 </div>
                 <div
                   className={`text-base font-extrabold font-mono tabular-nums mt-0.5 ${
-                    managerTotals.net > 0
+                    branchOverallTotals.net > 0
                       ? 'text-teal-700'
-                      : managerTotals.net < 0
+                      : branchOverallTotals.net < 0
                       ? 'text-rose-600'
                       : 'text-slate-900'
                   }`}
                 >
-                  {managerTotals.net > 0
-                    ? `+${formatNumberID(managerTotals.net)}`
-                    : formatNumberID(managerTotals.net)}
+                  {branchOverallTotals.net > 0
+                    ? `+${formatNumberID(branchOverallTotals.net)}`
+                    : formatNumberID(branchOverallTotals.net)}
                 </div>
               </div>
               <div className="bg-white rounded-lg p-3 border border-teal-200/70">
@@ -3525,7 +4028,7 @@ export function LainLainView({
                   Total Monitoring
                 </div>
                 <div className="text-base font-extrabold font-mono tabular-nums text-slate-900 mt-0.5">
-                  {formatNumberID(managerTotals.monitoring)}
+                  {formatNumberID(branchOverallTotals.monitoring)}
                 </div>
               </div>
               <div className="bg-white rounded-lg p-3 border border-teal-200/70">
@@ -3533,7 +4036,7 @@ export function LainLainView({
                   Total Jumlah TPK
                 </div>
                 <div className="text-base font-extrabold font-mono tabular-nums text-[#0f5c63] mt-0.5">
-                  {formatNumberID(managerTotals.tpk)}
+                  {formatNumberID(branchOverallTotals.tpk)}
                 </div>
               </div>
               <div className="bg-white rounded-lg p-3 border border-teal-200/70">
@@ -3541,7 +4044,7 @@ export function LainLainView({
                   Total Nominal TPK
                 </div>
                 <div className="text-base font-extrabold font-mono tabular-nums text-[#0f5c63] mt-0.5">
-                  {formatRupiah(managerTotals.tpkOs)}
+                  {formatRupiah(branchOverallTotals.tpkOs)}
                 </div>
               </div>
             </div>
@@ -3552,12 +4055,16 @@ export function LainLainView({
                   Total Estimasi Naik PAR
                 </div>
                 <div className="text-sm font-extrabold font-mono tabular-nums mt-0.5">
-                  <span className={getParColorClass(managerTotals.parNaikAgt)}>
-                    {formatSignedCount(managerTotals.parNaikAgt)} Agt
+                  <span
+                    className={getParColorClass(branchOverallTotals.parNaikAgt)}
+                  >
+                    {formatSignedCount(branchOverallTotals.parNaikAgt)} Agt
                   </span>
                   <span className="text-slate-400"> · </span>
-                  <span className={getParColorClass(managerTotals.parNaikOs)}>
-                    {formatSignedRupiah(managerTotals.parNaikOs)}
+                  <span
+                    className={getParColorClass(branchOverallTotals.parNaikOs)}
+                  >
+                    {formatSignedRupiah(branchOverallTotals.parNaikOs)}
                   </span>
                 </div>
               </div>
@@ -3566,12 +4073,16 @@ export function LainLainView({
                   Total Estimasi Turun PAR
                 </div>
                 <div className="text-sm font-extrabold font-mono tabular-nums mt-0.5">
-                  <span className={getParColorClass(managerTotals.parTurunAgt)}>
-                    {formatSignedCount(managerTotals.parTurunAgt)} Agt
+                  <span
+                    className={getParColorClass(branchOverallTotals.parTurunAgt)}
+                  >
+                    {formatSignedCount(branchOverallTotals.parTurunAgt)} Agt
                   </span>
                   <span className="text-slate-400"> · </span>
-                  <span className={getParColorClass(managerTotals.parTurunOs)}>
-                    {formatSignedRupiah(managerTotals.parTurunOs)}
+                  <span
+                    className={getParColorClass(branchOverallTotals.parTurunOs)}
+                  >
+                    {formatSignedRupiah(branchOverallTotals.parTurunOs)}
                   </span>
                 </div>
               </div>
@@ -3581,10 +4092,10 @@ export function LainLainView({
                 </div>
                 <div
                   className={`text-base font-extrabold font-mono tabular-nums mt-0.5 ${getParColorClass(
-                    managerTotals.netParAgt
+                    branchOverallTotals.netParAgt
                   )}`}
                 >
-                  {formatSignedCount(managerTotals.netParAgt)}
+                  {formatSignedCount(branchOverallTotals.netParAgt)}
                 </div>
               </div>
               <div className="bg-white rounded-lg p-3 border border-teal-200/70">
@@ -3593,10 +4104,10 @@ export function LainLainView({
                 </div>
                 <div
                   className={`text-base font-extrabold font-mono tabular-nums mt-0.5 ${getParColorClass(
-                    managerTotals.netParOs
+                    branchOverallTotals.netParOs
                   )}`}
                 >
-                  {formatSignedRupiah(managerTotals.netParOs)}
+                  {formatSignedRupiah(branchOverallTotals.netParOs)}
                 </div>
               </div>
             </div>

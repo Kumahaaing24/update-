@@ -512,30 +512,30 @@ export function DetailParBulananSection({
 
         {/* 3 Ringkasan Cepat PAR */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="rounded-xl bg-white/10 border border-white/15 p-3.5">
+          <div className="min-w-0 rounded-xl bg-white/10 border border-white/15 p-3.5">
             <div className="text-[11px] font-semibold text-teal-100">
               Rekening &amp; Anggota PAR
             </div>
-            <div className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-white mt-1">
+            <div className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-white mt-1 break-words">
               {formatNumberID(chartTotals.jmlRekeningPar)} Rek ·{' '}
               {formatNumberID(chartTotals.jmlAnggotaPar)} Agt
             </div>
           </div>
 
-          <div className="rounded-xl bg-white/10 border border-orange-400/40 p-3.5">
+          <div className="min-w-0 rounded-xl bg-white/10 border border-orange-400/40 p-3.5">
             <div className="text-[11px] font-semibold text-orange-200">
               Total Status PAR Klien ({formatNumberID(chartTotals.totalStatusClient)} Client)
             </div>
-            <div className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-orange-300 mt-1 truncate">
+            <div className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-orange-300 mt-1 break-words">
               {formatRupiah(chartTotals.totalStatusOs)}
             </div>
           </div>
 
-          <div className="rounded-xl bg-white/10 border border-white/15 p-3.5">
+          <div className="min-w-0 rounded-xl bg-white/10 border border-white/15 p-3.5">
             <div className="text-[11px] font-semibold text-teal-100">
               Efektivitas Minggu Ke-1 s/d 5
             </div>
-            <div className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-white mt-1">
+            <div className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-white mt-1 break-words">
               {formatNumberID(chartTotals.totalSetor)} Setor ·{' '}
               <span className="text-orange-300">
                 {formatNumberID(chartTotals.totalTab)} Tab

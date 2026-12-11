@@ -323,6 +323,8 @@ interface TableFullscreenWrapperProps {
   containerClassName?: string;
   borderClassName?: string;
   headerExtra?: ReactNode;
+  toolbarLeftExtra?: ReactNode;
+  toolbarExtra?: ReactNode;
   /** Unique table identifier for Branch Manager "Atur Tabel" customization */
   tableId?: string;
   defaultSheet?: string;
@@ -351,6 +353,8 @@ export function TableFullscreenWrapper({
   containerClassName = '',
   borderClassName = 'border-slate-200',
   headerExtra,
+  toolbarLeftExtra,
+  toolbarExtra,
   tableId,
   defaultSheet = 'BULANAN',
   defaultStartCol = 'A',
@@ -392,13 +396,21 @@ export function TableFullscreenWrapper({
       <div
         className={`rounded-xl border ${borderClassName} overflow-hidden bg-white ${containerClassName}`}
       >
-        <div className="flex items-center justify-between gap-2 px-2.5 sm:px-3 py-1.5 bg-slate-50/90 border-b border-slate-200/80">
-          <span className="text-[10px] sm:text-[11px] font-semibold text-slate-500 truncate">
-            {isCustomRangeOverride && activeCustomEntry
-              ? `Rentang ${activeCustomEntry.sheet} (${activeCustomEntry.startCol}–${activeCustomEntry.endCol}) · Kolom pertama & judul terkunci`
-              : 'Geser ke samping · Kolom pertama & judul terkunci'}
-          </span>
-          <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 py-1.5 bg-slate-50/90 border-b border-slate-200/80">
+          <div className="flex items-center gap-2 min-w-0">
+            {toolbarLeftExtra}
+            <span
+              className={`text-[10px] sm:text-[11px] font-semibold text-slate-500 truncate min-w-0 ${
+                toolbarLeftExtra ? 'hidden md:inline' : ''
+              }`}
+            >
+              {isCustomRangeOverride && activeCustomEntry
+                ? `Rentang ${activeCustomEntry.sheet} (${activeCustomEntry.startCol}–${activeCustomEntry.endCol}) · Kolom pertama & judul terkunci`
+                : 'Geser ke samping · Kolom pertama & judul terkunci'}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0 ml-auto">
+            {toolbarExtra}
             {canCustomizeTables && tableId && (
               <button
                 type="button"

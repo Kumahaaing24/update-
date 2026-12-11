@@ -182,6 +182,16 @@ service cloud.firestore {
       && data.updatedAt == request.time;
     }
 
+    function isValidMonitoringCompleted(data) {
+      return data is map
+      && data.keys().hasAll(['items', 'updatedByUid', 'updatedAt'])
+      && data.keys().hasOnly(['items', 'updatedByUid', 'updatedAt'])
+      && data.items is map
+      && data.items.size() <= 5000
+      && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+      && data.updatedAt == request.time;
+    }
+
     function isValidApprovedMember(data) {
       return data.keys().hasAll([
         'uid', 'email', 'name', 'nik', 'position', 'accessMode',
@@ -309,6 +319,7 @@ service cloud.firestore {
         'parNaikAgt', 'parNaikOs', 'parNaikItems',
         'parTurunAgt', 'parTurunOs', 'parTurunItems',
         'netParAgt', 'netParOs', 'hiddenFromStaff',
+        'weekSlot', 'weekMonthKey', 'weekRangeLabel', 'targetDate',
         'rencanaTarget', 'status', 'sentAtLabel', 'sentToAdminEmail', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.id)
@@ -329,6 +340,10 @@ service cloud.firestore {
       && (!('netParAgt' in data) || (data.netParAgt is string && data.netParAgt.size() <= 64))
       && (!('netParOs' in data) || (data.netParOs is string && data.netParOs.size() <= 64))
       && (!('hiddenFromStaff' in data) || data.hiddenFromStaff is bool)
+      && (!('weekSlot' in data) || (data.weekSlot is int && data.weekSlot >= 1 && data.weekSlot <= 5))
+      && (!('weekMonthKey' in data) || (data.weekMonthKey is string && data.weekMonthKey.size() <= 16))
+      && (!('weekRangeLabel' in data) || (data.weekRangeLabel is string && data.weekRangeLabel.size() <= 64))
+      && (!('targetDate' in data) || (data.targetDate is string && data.targetDate.size() <= 16 && (data.targetDate == '' || data.targetDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))))
       && data.rencanaTarget is string && data.rencanaTarget.size() >= 1 && data.rencanaTarget.size() <= 1000
       && data.status in ['DRAFT', 'SENT']
       && data.sentAtLabel is string && data.sentAtLabel.size() <= 64
@@ -467,6 +482,21 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isValidId(stateId) && isAuthenticated() && isValidAdmState(incoming());
       allow update: if isValidId(stateId) && isAuthenticated() && isValidAdmState(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedByUid', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /monitoring_completed/{branchId} {
+      allow get: if isValidId(branchId) && isAuthenticated();
+      allow list: if false;
+      allow create: if isValidId(branchId)
+        && isAuthenticated()
+        && !isTamuMember()
+        && isValidMonitoringCompleted(incoming());
+      allow update: if isValidId(branchId)
+        && isAuthenticated()
+        && !isTamuMember()
+        && isValidMonitoringCompleted(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedByUid', 'updatedAt']);
       allow delete: if false;
     }
@@ -653,6 +683,7 @@ service cloud.firestore {
                   'parNaikAgt', 'parNaikOs', 'parNaikItems',
                   'parTurunAgt', 'parTurunOs', 'parTurunItems',
                   'netParAgt', 'netParOs',
+                  'weekSlot', 'weekMonthKey', 'weekRangeLabel', 'targetDate',
                   'rencanaTarget', 'updatedAt'
                 ])
               ) ||

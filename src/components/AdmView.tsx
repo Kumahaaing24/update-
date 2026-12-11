@@ -1,12 +1,18 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowLeft,
   CalendarDays,
   CheckCircle2,
+  ChevronRight,
   Clock,
   Download,
+  FileSpreadsheet,
   FileWarning,
   RefreshCw,
+  RotateCcw,
   Search,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -18,6 +24,7 @@ import type {
   UserProfile,
 } from '../types/branch';
 import {
+  buildMonitoringCarryoverKey,
   buildStableAdmChecklistKey,
   createGlobalStaffSessionFilter,
   DEFAULT_MONITORING_COLUMNS,
@@ -30,11 +37,14 @@ import {
   isMonitoringItemCompleted,
   isSummaryRow,
   matchesStaffFilter,
+  type MonitoringSyncResetMode,
   normalizeStaffName,
   sanitizeExcelColLetter,
   sanitizeMonitoringColumns,
 } from '../utils/excelParser';
 import {
+  extractExcelYearMonth,
+  formatCtrLabel,
   formatNumberID,
   formatTwoLineDateSearchText,
   getTodayIndonesianWeekday,
@@ -73,7 +83,9 @@ interface AdmViewProps {
     staffName: string,
     systemNote: string,
     manualNote?: string,
-    legacyKey?: string
+    legacyKey?: string,
+    monitoringKey?: string,
+    adminNote?: string
   ) => void;
   onUpdateManualNote: (rowKey: string, note: string) => void;
   onUploadDrafts?: () => Promise<void> | void;
@@ -85,6 +97,10 @@ interface AdmViewProps {
     center: string,
     staffName: string
   ) => void;
+  canSyncOrResetMonitoring?: boolean;
+  onSyncOrResetMonitoring?: (mode: MonitoringSyncResetMode) => Promise<void> | void;
+  isSyncingOrResettingMonitoring?: boolean;
+  savedMonitoringHistoryCount?: number;
   onSyncNow?: () => Promise<void> | void;
   isSyncing?: boolean;
   pendingSyncCount?: number;
@@ -121,6 +137,10 @@ export function AdmView({
   onUploadDrafts,
   isUploadingDrafts = false,
   onVerifyReturnMonitoring,
+  canSyncOrResetMonitoring = false,
+  onSyncOrResetMonitoring,
+  isSyncingOrResettingMonitoring = false,
+  savedMonitoringHistoryCount = 0,
   onSyncNow,
   isSyncing = false,
   pendingSyncCount = 0,
@@ -129,6 +149,10 @@ export function AdmView({
   const [searchMon, setSearchMon] = useState<string>('');
   const [searchCompletedMon, setSearchCompletedMon] = useState<string>('');
   const [filterTodayOnly, setFilterTodayOnly] = useState<boolean>(false);
+  const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
+  const [showSyncResetModal, setShowSyncResetModal] = useState<boolean>(false);
+  const [pendingSyncResetMode, setPendingSyncResetMode] =
+    useState<MonitoringSyncResetMode | null>(null);
   const todayWeekday = useMemo(() => getTodayIndonesianWeekday(), []);
   const normTodayWeekday = useMemo(
     () => normalizeIndonesianWeekday(todayWeekday).trim().toLowerCase(),
@@ -182,6 +206,8 @@ export function AdmView({
     canVerifyMonitoring &&
     sessionFilter.canEditBranchConfig &&
     !effectiveReadOnly;
+  const effectiveCanSyncOrReset =
+    canSyncOrResetMonitoring && effectiveCanVerify && Boolean(onSyncOrResetMonitoring);
 
   const effectiveMonCols = useMemo(
     () => sanitizeMonitoringColumns(monitoringColumns),
@@ -258,6 +284,7 @@ export function AdmView({
         const scheduleDay =
           parseAndFormatDateParts(rawTgl)?.dayName ||
           normalizeIndonesianWeekday(rawTgl);
+        const admYearMonth = extractExcelYearMonth(rawTgl);
         const manualNote = draftEntry
           ? String(draftEntry.manualNote || '')
           : String(admChecklist[stableKey]?.note ?? checkState.note ?? '');
@@ -268,6 +295,9 @@ export function AdmView({
           namaAnggota,
           center,
           rawTgl,
+          monthKey: admYearMonth?.key || '',
+          monthLabel: admYearMonth?.label || '',
+          monthSort: admYearMonth?.sortValue || 0,
           scheduleDay,
           isTodaySchedule:
             Boolean(normTodayWeekday) &&
@@ -291,24 +321,6 @@ export function AdmView({
           sessionFilter.matches(item.namaStaf)
       );
   }, [sheets, admChecklist, admLocalDrafts, sessionFilter, normTodayWeekday]);
-
-  const filteredAdm = useMemo(() => {
-    const base = filterTodayOnly
-      ? validAdm.filter((item) => item.isTodaySchedule)
-      : validAdm;
-    const q = admSearchQuery.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
-      (item) =>
-        item.namaAnggota.toLowerCase().includes(q) ||
-        item.center.toLowerCase().includes(q) ||
-        item.keterangan.toLowerCase().includes(q) ||
-        item.namaStaf.toLowerCase().includes(q) ||
-        item.hariTglSearch.toLowerCase().includes(q) ||
-        item.completedAtSearch.toLowerCase().includes(q) ||
-        item.manualNote.toLowerCase().includes(q)
-    );
-  }, [validAdm, admSearchQuery, filterTodayOnly]);
 
   const {
     scopedMonTotal,
@@ -339,6 +351,7 @@ export function AdmView({
           namaAnggota,
           center
         );
+        const monitoringKey = buildMonitoringCarryoverKey(r, effectiveMonCols);
         const checkState = getAdmChecklistEntry(
           admChecklist,
           stableKey,
@@ -385,16 +398,21 @@ export function AdmView({
           normalizeIndonesianWeekday(hari) ||
           parseAndFormatDateParts(rawTglCair)?.dayName ||
           '';
+        const monYearMonth = extractExcelYearMonth(rawTglCair);
 
         return {
           rawRow: r,
           rowKey: stableKey,
           legacyKey,
+          monitoringKey,
           activeChecklistKey,
           center,
           namaAnggota,
           jenisPinjaman,
           rawTglCair,
+          monthKey: monYearMonth?.key || '',
+          monthLabel: monYearMonth?.label || '',
+          monthSort: monYearMonth?.sortValue || 0,
           hari,
           scheduleDay,
           isTodaySchedule:
@@ -447,10 +465,67 @@ export function AdmView({
     normTodayWeekday,
   ]);
 
+  const monthOptions = useMemo(() => {
+    const map = new Map<
+      string,
+      { key: string; label: string; sortValue: number }
+    >();
+    const collect = (
+      item: { monthKey: string; monthLabel: string; monthSort: number }
+    ) => {
+      if (!item.monthKey || !item.monthLabel) return;
+      if (!map.has(item.monthKey)) {
+        map.set(item.monthKey, {
+          key: item.monthKey,
+          label: item.monthLabel,
+          sortValue: item.monthSort,
+        });
+      }
+    };
+    allMonItems.forEach(collect);
+    validAdm.forEach(collect);
+    return Array.from(map.values()).sort((a, b) => a.sortValue - b.sortValue);
+  }, [allMonItems, validAdm]);
+
+  const activeMonth = useMemo(() => {
+    if (selectedMonth === 'ALL') return 'ALL';
+    return monthOptions.some((opt) => opt.key === selectedMonth)
+      ? selectedMonth
+      : 'ALL';
+  }, [selectedMonth, monthOptions]);
+
+  const activeMonthLabel = useMemo(() => {
+    if (activeMonth === 'ALL') return '';
+    return monthOptions.find((opt) => opt.key === activeMonth)?.label || '';
+  }, [activeMonth, monthOptions]);
+
+  const filteredAdm = useMemo(() => {
+    const base = validAdm.filter(
+      (item) =>
+        (!filterTodayOnly || item.isTodaySchedule) &&
+        (activeMonth === 'ALL' || item.monthKey === activeMonth)
+    );
+    const q = admSearchQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      (item) =>
+        item.namaAnggota.toLowerCase().includes(q) ||
+        item.center.toLowerCase().includes(q) ||
+        formatCtrLabel(item.center).toLowerCase().includes(q) ||
+        item.keterangan.toLowerCase().includes(q) ||
+        item.namaStaf.toLowerCase().includes(q) ||
+        item.hariTglSearch.toLowerCase().includes(q) ||
+        item.completedAtSearch.toLowerCase().includes(q) ||
+        item.manualNote.toLowerCase().includes(q)
+    );
+  }, [validAdm, admSearchQuery, filterTodayOnly, activeMonth]);
+
   const filteredMon = useMemo(() => {
-    const base = filterTodayOnly
-      ? activeMonItems.filter((item) => item.isTodaySchedule)
-      : activeMonItems;
+    const base = activeMonItems.filter(
+      (item) =>
+        (!filterTodayOnly || item.isTodaySchedule) &&
+        (activeMonth === 'ALL' || item.monthKey === activeMonth)
+    );
     const q = searchMon.trim().toLowerCase();
     if (!q) return base;
     return base.filter(
@@ -458,22 +533,28 @@ export function AdmView({
         item.namaAnggota.toLowerCase().includes(q) ||
         item.jenisPinjaman.toLowerCase().includes(q) ||
         item.center.toLowerCase().includes(q) ||
+        formatCtrLabel(item.center).toLowerCase().includes(q) ||
         item.tglCairSearch.toLowerCase().includes(q) ||
         item.namaStaf.toLowerCase().includes(q) ||
         item.poin.toLowerCase().includes(q) ||
         item.manualNote.toLowerCase().includes(q) ||
         item.displayAdminNote.toLowerCase().includes(q)
     );
-  }, [activeMonItems, searchMon, filterTodayOnly]);
+  }, [activeMonItems, searchMon, filterTodayOnly, activeMonth]);
 
   const filteredCompletedMon = useMemo(() => {
+    const base =
+      activeMonth === 'ALL'
+        ? completedMonItems
+        : completedMonItems.filter((item) => item.monthKey === activeMonth);
     const q = searchCompletedMon.trim().toLowerCase();
-    if (!q) return completedMonItems;
-    return completedMonItems.filter(
+    if (!q) return base;
+    return base.filter(
       (item) =>
         item.namaAnggota.toLowerCase().includes(q) ||
         item.jenisPinjaman.toLowerCase().includes(q) ||
         item.center.toLowerCase().includes(q) ||
+        formatCtrLabel(item.center).toLowerCase().includes(q) ||
         item.tglCairSearch.toLowerCase().includes(q) ||
         item.namaStaf.toLowerCase().includes(q) ||
         item.displayCompletedKeterangan.toLowerCase().includes(q) ||
@@ -481,7 +562,17 @@ export function AdmView({
         item.completedAtSearch.toLowerCase().includes(q) ||
         item.displayAdminNote.toLowerCase().includes(q)
     );
-  }, [completedMonItems, searchCompletedMon]);
+  }, [completedMonItems, searchCompletedMon, activeMonth]);
+
+  const exportableMonItems = useMemo(
+    () =>
+      allMonItems.filter(
+        (item) =>
+          (!filterTodayOnly || item.isTodaySchedule) &&
+          (activeMonth === 'ALL' || item.monthKey === activeMonth)
+      ),
+    [allMonItems, filterTodayOnly, activeMonth]
+  );
 
   const staffProgressSummary = useMemo(() => {
     let scopedStaff: LoggedInFieldStaffInfo[] = sessionFilter.isStaffRestricted
@@ -511,11 +602,16 @@ export function AdmView({
       }
     }
 
-    const monPool = filterTodayOnly
-      ? allMonItems.filter((item) => item.isTodaySchedule)
-      : allMonItems;
+    const monPool = allMonItems.filter(
+      (item) =>
+        (!filterTodayOnly || item.isTodaySchedule) &&
+        (activeMonth === 'ALL' || item.monthKey === activeMonth)
+    );
     const pendingAdmPool = validAdm.filter(
-      (item) => !item.done && (!filterTodayOnly || item.isTodaySchedule)
+      (item) =>
+        !item.done &&
+        (!filterTodayOnly || item.isTodaySchedule) &&
+        (activeMonth === 'ALL' || item.monthKey === activeMonth)
     );
 
     const findStaffBucketIndex = (
@@ -619,6 +715,7 @@ export function AdmView({
     allMonItems,
     validAdm,
     filterTodayOnly,
+    activeMonth,
     sessionFilter,
     staffFilterName,
     profile,
@@ -666,9 +763,9 @@ export function AdmView({
   };
 
   const handleDownloadMonitoringExcel = () => {
-    if (allMonItems.length === 0) return;
+    if (exportableMonItems.length === 0) return;
     exportDetailMonitoringExcel(
-      allMonItems.map((item) => ({
+      exportableMonItems.map((item) => ({
         rawRow: item.rawRow,
         isCompleted: item.isCompleted,
         manualNote: item.manualNote,
@@ -679,54 +776,150 @@ export function AdmView({
     );
   };
 
+  const renderMonthFilterDropdown = (
+    variant: 'topbar' | 'fullscreen',
+    ariaLabel: string
+  ) => {
+    if (variant === 'fullscreen') {
+      return (
+        <label
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#0f5c63] hover:bg-[#157078] border border-cyan-600 text-white text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          title="Filter bulan pencairan untuk seluruh halaman Administrasi"
+        >
+          <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+          <select
+            value={activeMonth}
+            onChange={(e) => setSelectedMonth(e.target.value)}
+            aria-label={ariaLabel}
+            className="bg-transparent outline-none cursor-pointer font-bold text-[11px] sm:text-xs pr-0.5 text-white"
+          >
+            <option value="ALL" className="text-slate-800 bg-white">
+              Semua Bulan
+            </option>
+            {monthOptions.map((opt) => (
+              <option
+                key={opt.key}
+                value={opt.key}
+                className="text-slate-800 bg-white"
+              >
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      );
+    }
+
+    return (
+      <label
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[34px] ${
+          activeMonth !== 'ALL'
+            ? 'bg-teal-50 border-teal-300 text-[#0f5c63]'
+            : 'bg-white border-slate-200 text-slate-700 hover:border-teal-300 hover:text-[#0f5c63]'
+        }`}
+        title="Filter bulan pencairan untuk seluruh kartu dan tabel Administrasi"
+      >
+        <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+        <select
+          value={activeMonth}
+          onChange={(e) => setSelectedMonth(e.target.value)}
+          aria-label={ariaLabel}
+          className="bg-transparent outline-none cursor-pointer font-bold text-xs pr-0.5 max-w-[108px] sm:max-w-none"
+        >
+          <option value="ALL" className="text-slate-800 bg-white">
+            Semua Bulan
+          </option>
+          {monthOptions.map((opt) => (
+            <option
+              key={opt.key}
+              value={opt.key}
+              className="text-slate-800 bg-white"
+            >
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  };
+
+  const monthFilteredAdm = useMemo(
+    () =>
+      activeMonth === 'ALL'
+        ? validAdm
+        : validAdm.filter((item) => item.monthKey === activeMonth),
+    [validAdm, activeMonth]
+  );
+  const monthFilteredActiveMon = useMemo(
+    () =>
+      activeMonth === 'ALL'
+        ? activeMonItems
+        : activeMonItems.filter((item) => item.monthKey === activeMonth),
+    [activeMonItems, activeMonth]
+  );
+  const monthFilteredCompletedMon = useMemo(
+    () =>
+      activeMonth === 'ALL'
+        ? completedMonItems
+        : completedMonItems.filter((item) => item.monthKey === activeMonth),
+    [completedMonItems, activeMonth]
+  );
+
   const doneAdmCount = filteredAdm.filter((i) => i.done).length;
   const pendingFilteredAdmCount = filteredAdm.filter((i) => !i.done).length;
   const pendingAdmTotalCount = useMemo(
-    () => validAdm.filter((item) => !item.done).length,
-    [validAdm]
+    () => monthFilteredAdm.filter((item) => !item.done).length,
+    [monthFilteredAdm]
   );
-  const pendingMonTotalCount = activeMonItems.length;
-  const completedMonTotalCount = completedMonItems.length;
+  const pendingMonTotalCount = monthFilteredActiveMon.length;
+  const completedMonTotalCount = monthFilteredCompletedMon.length;
   const todayPendingMonCount = useMemo(
-    () => activeMonItems.filter((item) => item.isTodaySchedule).length,
-    [activeMonItems]
+    () => monthFilteredActiveMon.filter((item) => item.isTodaySchedule).length,
+    [monthFilteredActiveMon]
   );
   const todayPendingAdmCount = useMemo(
-    () => validAdm.filter((item) => !item.done && item.isTodaySchedule).length,
-    [validAdm]
+    () =>
+      monthFilteredAdm.filter((item) => !item.done && item.isTodaySchedule)
+        .length,
+    [monthFilteredAdm]
   );
   const todayAllAdmCount = useMemo(
-    () => validAdm.filter((item) => item.isTodaySchedule).length,
-    [validAdm]
+    () => monthFilteredAdm.filter((item) => item.isTodaySchedule).length,
+    [monthFilteredAdm]
   );
 
   return (
     <section className="animate-view space-y-4 sm:space-y-5">
-      {/* Header 1 Baris Ringkas: Status Draf Lokal + Tombol Upload Batch & Segarkan */}
-      <div className="flex items-center justify-between gap-2 flex-nowrap">
-        <div className="min-w-0 flex items-center">
+      {/* Baris Atas Ringkas: Judul ADM & Monitoring + Status Draf | Filter Bulan + Upload + Segarkan */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+          <h1 className="text-lg sm:text-xl font-bold text-slate-900 leading-tight whitespace-nowrap">
+            ADM &amp; Monitoring
+          </h1>
           {draftCount > 0 ? (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-100 border border-orange-300 text-orange-800 text-xs font-bold whitespace-nowrap truncate">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-orange-100 border border-orange-300 text-orange-800 text-xs font-bold whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-orange-500 shrink-0" />
-              <span className="truncate">{draftCount} draf siap upload</span>
+              <span>{draftCount} draf</span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 whitespace-nowrap truncate">
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 whitespace-nowrap">
               <span>Draf: 0</span>
-              <span className="hidden sm:inline text-slate-400">
-                · Semua tersinkron
-              </span>
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-nowrap">
+        <div className="flex items-center gap-1.5 sm:gap-2 flex-nowrap shrink-0">
+          {renderMonthFilterDropdown(
+            'topbar',
+            'Filter bulan pencairan untuk halaman Administrasi'
+          )}
+
           {!effectiveReadOnly && onUploadDrafts && (
             <button
               type="button"
               onClick={() => void onUploadDrafts()}
               disabled={draftCount === 0 || isUploadingDrafts}
-              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
                 draftCount > 0
                   ? 'bg-orange-500 hover:bg-orange-600 text-white shadow-sm cursor-pointer disabled:opacity-70 disabled:cursor-wait'
                   : 'bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed'
@@ -778,7 +971,7 @@ export function AdmView({
         </div>
       </div>
 
-      {/* 4 Kartu Ringkasan Administrasi & Monitoring (Sinkron Real-Time, Role-Based & Responsive 2x2 Mobile / 4-Kolom Desktop) */}
+      {/* 4 Kartu Ringkasan Administrasi & Monitoring (Sinkron Real-Time, Filter Bulan, Role-Based & Responsive 2x2 Mobile / 4-Kolom Desktop) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
         {/* Kartu 1: Monitoring Belum Selesai */}
         <div className="bg-white p-3 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-amber-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2 min-w-0">
@@ -796,6 +989,7 @@ export function AdmView({
             </div>
             <div className="text-[10px] sm:text-[11px] text-slate-400 font-medium mt-1 leading-snug">
               Perlu tindak lanjut staf
+              {activeMonthLabel ? ` · ${activeMonthLabel}` : ''}
             </div>
           </div>
         </div>
@@ -816,6 +1010,7 @@ export function AdmView({
             </div>
             <div className="text-[10px] sm:text-[11px] text-slate-400 font-medium mt-1 leading-snug">
               Berkas ADM belum lengkap
+              {activeMonthLabel ? ` · ${activeMonthLabel}` : ''}
             </div>
           </div>
         </div>
@@ -836,6 +1031,7 @@ export function AdmView({
             </div>
             <div className="text-[10px] sm:text-[11px] text-slate-400 font-medium mt-1 leading-snug">
               Status OKE / terverifikasi
+              {activeMonthLabel ? ` · ${activeMonthLabel}` : ''}
             </div>
           </div>
         </div>
@@ -942,6 +1138,18 @@ export function AdmView({
                 <X className="w-3 h-3 shrink-0" />
               </button>
             )}
+            {activeMonth !== 'ALL' && activeMonthLabel && (
+              <button
+                type="button"
+                onClick={() => setSelectedMonth('ALL')}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 hover:bg-teal-100 border border-teal-300 text-[11px] font-bold text-[#0f5c63] cursor-pointer transition-colors"
+                title="Klik untuk tampilkan semua bulan"
+              >
+                <CalendarDays className="w-3 h-3 shrink-0" />
+                <span>Bulan: {activeMonthLabel}</span>
+                <X className="w-3 h-3 shrink-0" />
+              </button>
+            )}
           </div>
           <div className="relative w-full sm:w-64 shrink-0">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -950,7 +1158,7 @@ export function AdmView({
               type="text"
               value={admSearchQuery}
               onChange={(e) => setAdmSearchQuery(e.target.value)}
-              placeholder="Cari anggota / center / keterangan..."
+              placeholder="Cari anggota / CTR / keterangan..."
               className="w-full text-xs pl-8 pr-3 py-2 rounded-xl border border-slate-200 focus:border-teal-700 outline-none min-h-[38px]"
             />
           </div>
@@ -958,7 +1166,11 @@ export function AdmView({
 
         <TableFullscreenWrapper
           title="Detail Kekurangan ADM"
-          subtitle={`${pendingFilteredAdmCount} berkas perlu dilengkapi · Kolom pertama & judul terkunci`}
+          subtitle={`${pendingFilteredAdmCount} berkas perlu dilengkapi${
+            activeMonthLabel ? ` · Bulan ${activeMonthLabel}` : ''
+          }${
+            filterTodayOnly ? ` · Jadwal Hari Ini: ${todayWeekday}` : ''
+          } · Kolom pertama & judul terkunci`}
           maxHeightClass="max-h-[420px]"
           tableId="adm_kekurangan"
           defaultSheet="ADM"
@@ -966,7 +1178,6 @@ export function AdmView({
           defaultEndCol="G"
           builtinColumns={[
             { key: 'namaAnggota', defaultLabel: 'Nama Anggota', lockMapping: true },
-            { key: 'center', defaultLabel: 'Center', lockMapping: true },
             { key: 'hariTgl', defaultLabel: 'Hari / Tgl', lockMapping: true },
             { key: 'keterangan', defaultLabel: 'Keterangan', lockMapping: true },
             { key: 'namaStaf', defaultLabel: 'Nama Staf', lockMapping: true },
@@ -978,11 +1189,8 @@ export function AdmView({
           <table className="w-full text-left border-collapse text-xs">
             <thead className="bg-amber-600 text-white sticky top-0 z-20">
               <tr>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-0 z-30 bg-amber-600 border-r border-white/15 sticky-col-shadow-dark">
+                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-0 z-30 bg-amber-600 border-r border-white/15 sticky-col-shadow-dark min-w-[150px] max-w-[240px]">
                   {getCustomHeader('adm_kekurangan', 'namaAnggota', 'Nama Anggota')}
-                </th>
-                <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
-                  {getCustomHeader('adm_kekurangan', 'center', 'Center')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_kekurangan', 'hariTgl', 'Hari / Tgl')}
@@ -1007,9 +1215,11 @@ export function AdmView({
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {filteredAdm.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400">
+                  <td colSpan={7} className="py-8 text-center text-slate-400">
                     {filterTodayOnly && todayAllAdmCount === 0
                       ? 'Tidak ada jadwal untuk hari ini'
+                      : activeMonth !== 'ALL' && activeMonthLabel && monthFilteredAdm.length === 0
+                      ? `Tidak ada kekurangan ADM untuk bulan ${activeMonthLabel}.`
                       : validAdm.length === 0
                       ? 'Tidak ada kekurangan administrasi tercatat.'
                       : 'Tidak ada data kekurangan ADM yang sesuai filter.'}
@@ -1031,25 +1241,39 @@ export function AdmView({
                       }
                     >
                       <td
-                        className={`py-2 px-2.5 font-bold whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top sticky left-0 z-10 border-r border-slate-200/80 sticky-col-shadow ${
+                        className={`py-2 px-2.5 whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top sticky left-0 z-10 border-r border-slate-200/80 sticky-col-shadow ${
                           item.isDraft
-                            ? 'text-slate-900 bg-orange-50'
+                            ? 'bg-orange-50'
                             : item.done
-                            ? 'line-through text-slate-400 bg-teal-50'
-                            : 'text-slate-900 bg-white group-hover:bg-amber-50'
+                            ? 'bg-teal-50'
+                            : 'bg-white group-hover:bg-amber-50'
                         }`}
                       >
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span>{item.namaAnggota}</span>
+                          <span
+                            className={`font-bold ${
+                              item.done && !item.isDraft
+                                ? 'line-through text-slate-400'
+                                : 'text-slate-900'
+                            }`}
+                          >
+                            {item.namaAnggota}
+                          </span>
                           {item.isDraft && (
                             <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-[10px] font-extrabold text-orange-800 leading-none">
                               Draf
                             </span>
                           )}
                         </div>
-                      </td>
-                      <td className="py-2 px-2.5 text-center font-mono tabular-nums whitespace-nowrap align-top">
-                        {item.center}
+                        <div
+                          className={`text-[11px] font-mono font-medium mt-0.5 ${
+                            item.done && !item.isDraft
+                              ? 'text-slate-400'
+                              : 'text-slate-500'
+                          }`}
+                        >
+                          {formatCtrLabel(item.center)}
+                        </div>
                       </td>
                       <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
                         <TwoLineDateCell value={item.rawTgl} />
@@ -1211,6 +1435,18 @@ export function AdmView({
                 <X className="w-3 h-3 shrink-0" />
               </button>
             )}
+            {activeMonth !== 'ALL' && activeMonthLabel && (
+              <button
+                type="button"
+                onClick={() => setSelectedMonth('ALL')}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 hover:bg-teal-100 border border-teal-300 text-[11px] font-bold text-[#0f5c63] cursor-pointer transition-colors"
+                title="Klik untuk tampilkan semua bulan"
+              >
+                <CalendarDays className="w-3 h-3 shrink-0" />
+                <span>Bulan: {activeMonthLabel}</span>
+                <X className="w-3 h-3 shrink-0" />
+              </button>
+            )}
           </div>
           <div className="flex flex-wrap sm:flex-nowrap items-stretch sm:items-center gap-2 w-full sm:w-auto min-w-0">
             <div className="relative flex-1 min-w-[180px] sm:flex-initial sm:w-64">
@@ -1219,20 +1455,48 @@ export function AdmView({
                 type="text"
                 value={searchMon}
                 onChange={(e) => setSearchMon(e.target.value)}
-                placeholder="Cari anggota / pinjaman / center / staf..."
+                placeholder="Cari anggota / CTR / pinjaman / staf..."
                 className="w-full text-xs pl-8 pr-3 py-2 rounded-xl border border-slate-200 focus:border-teal-700 outline-none min-h-[38px]"
               />
             </div>
+            {effectiveCanSyncOrReset && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingSyncResetMode(null);
+                  setShowSyncResetModal(true);
+                }}
+                disabled={
+                  isSyncingOrResettingMonitoring ||
+                  (allMonItems.length === 0 && savedMonitoringHistoryCount === 0)
+                }
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300/90 text-amber-900 disabled:bg-slate-100 disabled:border-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[38px] w-full sm:w-auto"
+                title="Sinkronkan daftar aktif ke Excel mentah atau reset riwayat monitoring tersimpan"
+              >
+                <RotateCcw
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isSyncingOrResettingMonitoring ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>
+                  {isSyncingOrResettingMonitoring
+                    ? 'Memproses...'
+                    : 'Sinkron / Reset'}
+                </span>
+              </button>
+            )}
             {!sessionFilter.isReadOnlyGuest && (
               <button
                 type="button"
                 onClick={handleDownloadMonitoringExcel}
-                disabled={allMonItems.length === 0}
+                disabled={exportableMonItems.length === 0}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-bold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[38px] w-full sm:w-auto"
                 title={
-                  allMonItems.length === 0
-                    ? 'Belum ada data monitoring untuk diunduh'
-                    : `Unduh ${allMonItems.length} baris data monitoring (Belum Selesai & Terselesaikan) ke format Excel (.xlsx)`
+                  exportableMonItems.length === 0
+                    ? 'Belum ada data monitoring yang sesuai filter untuk diunduh'
+                    : `Unduh ${exportableMonItems.length} baris data monitoring${
+                        activeMonthLabel ? ` (${activeMonthLabel})` : ''
+                      } ke format Excel (.xlsx)`
                 }
               >
                 <Download className="w-3.5 h-3.5 shrink-0" />
@@ -1244,15 +1508,23 @@ export function AdmView({
 
         <TableFullscreenWrapper
           title="Rincian Monitoring"
-          subtitle={`${filteredMon.length} perlu dilengkapi · Kolom Center & Nama Anggota terkunci`}
+          subtitle={`${filteredMon.length} perlu dilengkapi${
+            activeMonthLabel ? ` · Bulan ${activeMonthLabel}` : ''
+          }${
+            filterTodayOnly ? ` · Jadwal Hari Ini: ${todayWeekday}` : ''
+          } · Kolom pertama & judul terkunci`}
           maxHeightClass="max-h-[440px]"
           tableId="adm_monitoring_pending"
           defaultSheet="DETAIL MONITORING"
           defaultStartCol="A"
           defaultEndCol="W"
+          headerExtra={renderMonthFilterDropdown(
+            'fullscreen',
+            'Filter bulan pencairan (Rincian Monitoring Layar Penuh)'
+          )}
           builtinColumns={[
-            { key: 'center', defaultLabel: 'Center', colLetter: effectiveMonCols.center },
             { key: 'namaAnggota', defaultLabel: 'Nama Anggota', colLetter: effectiveMonCols.namaAnggota },
+            { key: 'center', defaultLabel: 'Center (Kolom Excel)', colLetter: effectiveMonCols.center },
             { key: 'jenisPinjaman', defaultLabel: 'Jenis Pinjaman', colLetter: effectiveMonCols.jenisPinjaman },
             { key: 'tanggalPencairan', defaultLabel: 'Tanggal Cair', colLetter: effectiveMonCols.tanggalPencairan },
             { key: 'namaStaf', defaultLabel: 'Nama Staf', colLetter: effectiveMonCols.namaStaf },
@@ -1294,10 +1566,7 @@ export function AdmView({
           <table className="w-full text-left border-collapse text-xs">
             <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
               <tr>
-                <th className="py-2.5 px-2 font-bold text-center whitespace-nowrap w-[54px] min-w-[54px] max-w-[54px] sticky left-0 z-30 bg-[#0f5c63] border-r border-white/10">
-                  {getCustomHeader('adm_monitoring_pending', 'center', 'Center')}
-                </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-[54px] z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[130px] max-w-[210px]">
+                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[140px] max-w-[220px]">
                   {getCustomHeader('adm_monitoring_pending', 'namaAnggota', 'Nama Anggota')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
@@ -1326,9 +1595,11 @@ export function AdmView({
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {filteredMon.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-400">
+                  <td colSpan={8} className="py-8 text-center text-slate-400">
                     {filterTodayOnly && todayPendingMonCount === 0
                       ? 'Tidak ada jadwal untuk hari ini'
+                      : activeMonth !== 'ALL' && activeMonthLabel
+                      ? `Tidak ada data monitoring belum selesai untuk bulan ${activeMonthLabel}.`
                       : scopedMonTotal > 0 && activeMonItems.length === 0
                       ? 'Seluruh berkas monitoring sudah selesai dilengkapi.'
                       : searchMon.trim()
@@ -1353,18 +1624,7 @@ export function AdmView({
                       }
                     >
                       <td
-                        className={`py-2 px-2 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap align-top w-[54px] min-w-[54px] max-w-[54px] sticky left-0 z-10 border-r border-slate-100 ${
-                          item.isDraft
-                            ? 'bg-orange-50'
-                            : isReturned
-                            ? 'bg-rose-50'
-                            : 'bg-white group-hover:bg-teal-50'
-                        }`}
-                      >
-                        {item.center}
-                      </td>
-                      <td
-                        className={`py-2 px-2.5 font-bold text-slate-900 whitespace-normal break-words min-w-[130px] max-w-[210px] leading-snug align-top sticky left-[54px] z-10 border-r border-slate-200/80 sticky-col-shadow ${
+                        className={`py-2 px-2.5 whitespace-normal break-words min-w-[140px] max-w-[220px] leading-snug align-top sticky left-0 z-10 border-r border-slate-200/80 sticky-col-shadow ${
                           item.isDraft
                             ? 'bg-orange-50'
                             : isReturned
@@ -1373,12 +1633,17 @@ export function AdmView({
                         }`}
                       >
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span>{item.namaAnggota}</span>
+                          <span className="font-bold text-slate-900">
+                            {item.namaAnggota}
+                          </span>
                           {item.isDraft && (
                             <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-orange-100 border border-orange-300 text-[10px] font-extrabold text-orange-800 leading-none">
                               Draf
                             </span>
                           )}
+                        </div>
+                        <div className="text-[11px] font-mono font-medium text-slate-500 mt-0.5">
+                          {formatCtrLabel(item.center)}
                         </div>
                       </td>
                       <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap align-top">
@@ -1467,7 +1732,9 @@ export function AdmView({
                                   item.namaStaf,
                                   `Tgl Cair ${item.tglCairSearch || '-'}`,
                                   item.manualNote,
-                                  item.legacyKey
+                                  item.legacyKey,
+                                  item.monitoringKey,
+                                  item.displayAdminNote
                                 );
                               }}
                               className={`w-4 h-4 rounded cursor-pointer ${
@@ -1516,6 +1783,18 @@ export function AdmView({
             <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-xs font-mono font-bold tabular-nums text-emerald-700">
               {filteredCompletedMon.length} terselesaikan
             </span>
+            {activeMonth !== 'ALL' && activeMonthLabel && (
+              <button
+                type="button"
+                onClick={() => setSelectedMonth('ALL')}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-50 hover:bg-teal-100 border border-teal-300 text-[11px] font-bold text-[#0f5c63] cursor-pointer transition-colors"
+                title="Klik untuk tampilkan semua bulan"
+              >
+                <CalendarDays className="w-3 h-3 shrink-0" />
+                <span>Bulan: {activeMonthLabel}</span>
+                <X className="w-3 h-3 shrink-0" />
+              </button>
+            )}
           </div>
           <div className="relative w-full sm:w-64">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1523,7 +1802,7 @@ export function AdmView({
               type="text"
               value={searchCompletedMon}
               onChange={(e) => setSearchCompletedMon(e.target.value)}
-              placeholder="Cari anggota / pinjaman / center / staf..."
+              placeholder="Cari anggota / CTR / pinjaman / staf..."
               className="w-full text-xs pl-8 pr-3 py-2 rounded-xl border border-slate-200 focus:border-emerald-700 outline-none min-h-[38px]"
             />
           </div>
@@ -1531,15 +1810,17 @@ export function AdmView({
 
         <TableFullscreenWrapper
           title="Laporan Monitoring Terselesaikan"
-          subtitle={`${filteredCompletedMon.length} terselesaikan · Kolom Center & Nama Anggota terkunci`}
+          subtitle={`${filteredCompletedMon.length} terselesaikan${
+            activeMonthLabel ? ` · Bulan ${activeMonthLabel}` : ''
+          } · Kolom pertama & judul terkunci`}
           maxHeightClass="max-h-[380px]"
           tableId="adm_monitoring_done"
           defaultSheet="DETAIL MONITORING"
           defaultStartCol="A"
           defaultEndCol="W"
           builtinColumns={[
-            { key: 'center', defaultLabel: 'Center', colLetter: effectiveMonCols.center },
             { key: 'namaAnggota', defaultLabel: 'Nama Anggota', colLetter: effectiveMonCols.namaAnggota },
+            { key: 'center', defaultLabel: 'Center (Kolom Excel)', colLetter: effectiveMonCols.center },
             { key: 'jenisPinjaman', defaultLabel: 'Jenis Pinjaman', colLetter: effectiveMonCols.jenisPinjaman },
             { key: 'tanggalPencairan', defaultLabel: 'Tanggal Cair', colLetter: effectiveMonCols.tanggalPencairan },
             { key: 'namaStaf', defaultLabel: 'Nama Staf', colLetter: effectiveMonCols.namaStaf },
@@ -1581,10 +1862,7 @@ export function AdmView({
           <table className="w-full text-left border-collapse text-xs">
             <thead className="bg-emerald-700 text-white sticky top-0 z-20">
               <tr>
-                <th className="py-2.5 px-2 font-bold text-center whitespace-nowrap w-[54px] min-w-[54px] max-w-[54px] sticky left-0 z-30 bg-emerald-700 border-r border-white/10">
-                  {getCustomHeader('adm_monitoring_done', 'center', 'Center')}
-                </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-[54px] z-30 bg-emerald-700 border-r border-white/15 sticky-col-shadow-dark min-w-[130px] max-w-[210px]">
+                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-0 z-30 bg-emerald-700 border-r border-white/15 sticky-col-shadow-dark min-w-[140px] max-w-[220px]">
                   {getCustomHeader('adm_monitoring_done', 'namaAnggota', 'Nama Anggota')}
                 </th>
                 <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
@@ -1618,7 +1896,7 @@ export function AdmView({
               {filteredCompletedMon.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={effectiveCanVerify ? 9 : 7}
+                    colSpan={effectiveCanVerify ? 8 : 6}
                     className="py-8 text-center text-slate-400"
                   >
                     {searchCompletedMon.trim()
@@ -1636,11 +1914,13 @@ export function AdmView({
                       key={item.legacyKey}
                       className="group hover:bg-emerald-50/40 transition-colors"
                     >
-                      <td className="py-2 px-2 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap align-top w-[54px] min-w-[54px] max-w-[54px] sticky left-0 z-10 bg-white group-hover:bg-emerald-50 border-r border-slate-100">
-                        {item.center}
-                      </td>
-                      <td className="py-2 px-2.5 font-bold text-slate-900 whitespace-normal break-words min-w-[130px] max-w-[210px] leading-snug align-top sticky left-[54px] z-10 bg-white group-hover:bg-emerald-50 border-r border-slate-200/80 sticky-col-shadow">
-                        {item.namaAnggota}
+                      <td className="py-2 px-2.5 whitespace-normal break-words min-w-[140px] max-w-[220px] leading-snug align-top sticky left-0 z-10 bg-white group-hover:bg-emerald-50 border-r border-slate-200/80 sticky-col-shadow">
+                        <div className="font-bold text-slate-900">
+                          {item.namaAnggota}
+                        </div>
+                        <div className="text-[11px] font-mono font-medium text-slate-500 mt-0.5">
+                          {formatCtrLabel(item.center)}
+                        </div>
                       </td>
                       <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap align-top">
                         {item.jenisPinjaman}
@@ -1755,12 +2035,26 @@ export function AdmView({
                 <X className="w-3 h-3 shrink-0" />
               </button>
             )}
+            {activeMonth !== 'ALL' && activeMonthLabel && (
+              <button
+                type="button"
+                onClick={() => setSelectedMonth('ALL')}
+                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-teal-50 hover:bg-teal-100 border border-teal-300 text-[11px] font-bold text-[#0f5c63] cursor-pointer transition-colors"
+                title="Klik untuk tampilkan semua bulan"
+              >
+                <CalendarDays className="w-3 h-3 shrink-0" />
+                <span>Bulan: {activeMonthLabel}</span>
+                <X className="w-3 h-3 shrink-0" />
+              </button>
+            )}
           </div>
         </div>
 
         <TableFullscreenWrapper
           title="Rekap Progres Monitoring Staf"
           subtitle={`${staffProgressSummary.rows.length} Staf Lapang aktif${
+            activeMonthLabel ? ` · Bulan ${activeMonthLabel}` : ''
+          }${
             filterTodayOnly ? ` · Jadwal Hari Ini: ${todayWeekday}` : ''
           } · Kolom pertama & judul terkunci`}
           maxHeightClass="max-h-[420px]"
@@ -1768,31 +2062,35 @@ export function AdmView({
           defaultSheet="DETAIL MONITORING"
           defaultStartCol="A"
           defaultEndCol="N"
+          headerExtra={renderMonthFilterDropdown(
+            'fullscreen',
+            'Filter bulan pencairan (Rekap Progres Monitoring Staf Layar Penuh)'
+          )}
           builtinColumns={[
             { key: 'namaStaf', defaultLabel: 'Nama Staf', lockMapping: true },
+            { key: 'sisaKekuranganAdm', defaultLabel: 'Sisa Kekurangan ADM', lockMapping: true },
             { key: 'jumlahMonitoring', defaultLabel: 'Jumlah Monitoring', lockMapping: true },
             { key: 'capaianBulanIni', defaultLabel: 'Capaian Bulan Ini', lockMapping: true },
             { key: 'sisaBelum', defaultLabel: 'Sisa / Belum Termonitoring', lockMapping: true },
-            { key: 'sisaKekuranganAdm', defaultLabel: 'Sisa Kekurangan ADM', lockMapping: true },
           ]}
         >
           <table className="w-full text-left border-collapse text-xs">
             <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
               <tr>
-                <th className="py-2.5 px-3 font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark">
+                <th className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark">
                   {getCustomHeader('adm_rekap_monitoring', 'namaStaf', 'Nama Staf')}
                 </th>
-                <th className="py-2.5 px-3 font-bold text-center whitespace-nowrap">
+                <th className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-bold text-center whitespace-nowrap">
+                  {getCustomHeader('adm_rekap_monitoring', 'sisaKekuranganAdm', 'Sisa Kekurangan ADM')}
+                </th>
+                <th className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_rekap_monitoring', 'jumlahMonitoring', 'Jumlah Monitoring')}
                 </th>
-                <th className="py-2.5 px-3 font-bold text-center whitespace-nowrap">
+                <th className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_rekap_monitoring', 'capaianBulanIni', 'Capaian Bulan Ini')}
                 </th>
-                <th className="py-2.5 px-3 font-bold text-center whitespace-nowrap">
+                <th className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_rekap_monitoring', 'sisaBelum', 'Sisa / Belum Termonitoring')}
-                </th>
-                <th className="py-2.5 px-3 font-bold text-center whitespace-nowrap">
-                  {getCustomHeader('adm_rekap_monitoring', 'sisaKekuranganAdm', 'Sisa Kekurangan ADM')}
                 </th>
               </tr>
             </thead>
@@ -1809,32 +2107,44 @@ export function AdmView({
                     key={`${row.nik}_${row.namaStaf}`}
                     className="group hover:bg-slate-50/80 transition-colors"
                   >
-                    <td className="py-2.5 px-3 font-bold text-slate-900 whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-200/80 sticky-col-shadow">
+                    <td className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-bold text-slate-900 whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-200/80 sticky-col-shadow">
                       {row.namaStaf}
                     </td>
-                    <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums text-slate-800">
-                      {row.jumlahMonitoring}
-                    </td>
-                    <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums text-emerald-700">
-                      {row.capaianBulanIni}
-                    </td>
                     <td
-                      className={`py-2.5 px-3 text-center font-mono font-bold tabular-nums ${
-                        row.sisaBelumTermonitoring > 0
-                          ? 'text-amber-700'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      {row.sisaBelumTermonitoring}
-                    </td>
-                    <td
-                      className={`py-2.5 px-3 text-center font-mono tabular-nums ${
+                      className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
                         row.sisaKekuranganAdm > 0
-                          ? 'text-rose-600 font-semibold'
+                          ? 'text-rose-600'
                           : 'text-slate-400'
                       }`}
                     >
                       {row.sisaKekuranganAdm}
+                    </td>
+                    <td
+                      className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                        row.jumlahMonitoring > 0
+                          ? 'text-slate-900'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {row.jumlahMonitoring}
+                    </td>
+                    <td
+                      className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                        row.capaianBulanIni > 0
+                          ? 'text-emerald-600'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {row.capaianBulanIni}
+                    </td>
+                    <td
+                      className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                        row.sisaBelumTermonitoring > 0
+                          ? 'text-orange-600'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {row.sisaBelumTermonitoring}
                     </td>
                   </tr>
                 ))
@@ -1843,20 +2153,11 @@ export function AdmView({
             {staffProgressSummary.rows.length > 0 && (
               <tfoot className="bg-slate-100 border-t-2 border-slate-200 text-slate-900 sticky bottom-0 z-20">
                 <tr>
-                  <td className="py-2.5 px-3 font-extrabold whitespace-nowrap sticky left-0 z-30 bg-slate-100 border-r border-slate-200 sticky-col-shadow">
+                  <td className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-extrabold whitespace-nowrap sticky left-0 z-30 bg-slate-100 border-r border-slate-200 sticky-col-shadow">
                     {sessionFilter.isStaffRestricted ? 'TOTAL' : 'TOTAL CABANG'}
                   </td>
-                  <td className="py-2.5 px-3 text-center font-mono font-extrabold tabular-nums">
-                    {staffProgressSummary.totals.jumlahMonitoring}
-                  </td>
-                  <td className="py-2.5 px-3 text-center font-mono font-extrabold tabular-nums text-emerald-800">
-                    {staffProgressSummary.totals.capaianBulanIni}
-                  </td>
-                  <td className="py-2.5 px-3 text-center font-mono font-extrabold tabular-nums text-amber-800">
-                    {staffProgressSummary.totals.sisaBelumTermonitoring}
-                  </td>
                   <td
-                    className={`py-2.5 px-3 text-center font-mono font-extrabold tabular-nums ${
+                    className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
                       staffProgressSummary.totals.sisaKekuranganAdm > 0
                         ? 'text-rose-600'
                         : 'text-slate-400'
@@ -1864,12 +2165,237 @@ export function AdmView({
                   >
                     {staffProgressSummary.totals.sisaKekuranganAdm}
                   </td>
+                  <td
+                    className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                      staffProgressSummary.totals.jumlahMonitoring > 0
+                        ? 'text-slate-900'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {staffProgressSummary.totals.jumlahMonitoring}
+                  </td>
+                  <td
+                    className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                      staffProgressSummary.totals.capaianBulanIni > 0
+                        ? 'text-emerald-600'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {staffProgressSummary.totals.capaianBulanIni}
+                  </td>
+                  <td
+                    className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                      staffProgressSummary.totals.sisaBelumTermonitoring > 0
+                        ? 'text-orange-600'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {staffProgressSummary.totals.sisaBelumTermonitoring}
+                  </td>
                 </tr>
               </tfoot>
             )}
           </table>
         </TableFullscreenWrapper>
       </div>
+
+      {/* Modal Ringkas: Sinkron / Reset Rincian Monitoring */}
+      {showSyncResetModal && effectiveCanSyncOrReset && onSyncOrResetMonitoring && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="sync-reset-mon-title"
+          onClick={() => {
+            if (!isSyncingOrResettingMonitoring) {
+              setShowSyncResetModal(false);
+              setPendingSyncResetMode(null);
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-[390px] rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header Modal */}
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-100">
+              <h3
+                id="sync-reset-mon-title"
+                className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug"
+              >
+                {pendingSyncResetMode === null
+                  ? 'Sinkron / Reset Rincian Monitoring'
+                  : pendingSyncResetMode === 'follow_excel'
+                  ? 'Konfirmasi Sinkron Excel'
+                  : 'Konfirmasi Reset Data'}
+              </h3>
+              <button
+                type="button"
+                disabled={isSyncingOrResettingMonitoring}
+                onClick={() => {
+                  setShowSyncResetModal(false);
+                  setPendingSyncResetMode(null);
+                }}
+                aria-label="Tutup dialog"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {pendingSyncResetMode === null ? (
+              /* Langkah 1: 2 Pilihan Ringkas */
+              <div className="p-4 sm:p-5 space-y-2.5">
+                <button
+                  type="button"
+                  disabled={allMonItems.length === 0 || isSyncingOrResettingMonitoring}
+                  onClick={() => setPendingSyncResetMode('follow_excel')}
+                  className="w-full text-left p-3.5 rounded-xl border border-teal-200 bg-teal-50/50 hover:bg-teal-50 hover:border-teal-400 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed group"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-lg bg-teal-100 text-[#0f5c63] flex items-center justify-center shrink-0">
+                      <FileSpreadsheet className="w-4.5 h-4.5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-extrabold text-slate-900 leading-tight">
+                        Sinkron Excel
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5 leading-snug">
+                        Ikuti status OKE / belum OKE pada file Excel aktif.
+                      </p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-teal-700 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isSyncingOrResettingMonitoring}
+                  onClick={() => setPendingSyncResetMode('reset_saved')}
+                  className="w-full text-left p-3.5 rounded-xl border border-rose-200 bg-rose-50/50 hover:bg-rose-50 hover:border-rose-400 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed group"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-lg bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                      <Trash2 className="w-4.5 h-4.5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-sm font-extrabold text-rose-950 leading-tight">
+                          Reset Data
+                        </span>
+                        {savedMonitoringHistoryCount > 0 && (
+                          <span className="text-[10px] font-mono font-bold tabular-nums px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 leading-none">
+                            {formatNumberID(savedMonitoringHistoryCount)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-600 mt-0.5 leading-snug">
+                        Hapus riwayat tersimpan di Firebase &amp; samakan ke Excel.
+                      </p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-rose-600 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+                  </div>
+                </button>
+
+                <div className="flex justify-end pt-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSyncResetModal(false);
+                      setPendingSyncResetMode(null);
+                    }}
+                    className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* Langkah 2: Konfirmasi Ringkas */
+              <div className="p-4 sm:p-5 space-y-4">
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      pendingSyncResetMode === 'reset_saved'
+                        ? 'bg-rose-100 text-rose-700'
+                        : 'bg-teal-100 text-[#0f5c63]'
+                    }`}
+                  >
+                    {pendingSyncResetMode === 'reset_saved' ? (
+                      <AlertTriangle className="w-4.5 h-4.5" />
+                    ) : (
+                      <FileSpreadsheet className="w-4.5 h-4.5" />
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-700 leading-relaxed pt-0.5">
+                    {pendingSyncResetMode === 'follow_excel'
+                      ? 'Status item monitoring aktif akan disamakan mengikuti file Excel saat ini (yang belum OKE di Excel kembali menjadi belum selesai).'
+                      : `Data penyelesaian monitoring tersimpan di Firebase${
+                          savedMonitoringHistoryCount > 0
+                            ? ` (${formatNumberID(savedMonitoringHistoryCount)} riwayat)`
+                            : ''
+                        } akan dihapus dan status aktif disamakan mengikuti file Excel saat ini.`}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isSyncingOrResettingMonitoring}
+                    onClick={() => setPendingSyncResetMode(null)}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Kembali</span>
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isSyncingOrResettingMonitoring}
+                      onClick={() => {
+                        setShowSyncResetModal(false);
+                        setPendingSyncResetMode(null);
+                      }}
+                      className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSyncingOrResettingMonitoring}
+                      onClick={async () => {
+                        const modeToRun = pendingSyncResetMode;
+                        await onSyncOrResetMonitoring(modeToRun);
+                        setShowSyncResetModal(false);
+                        setPendingSyncResetMode(null);
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-white text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-70 disabled:cursor-wait ${
+                        pendingSyncResetMode === 'reset_saved'
+                          ? 'bg-rose-600 hover:bg-rose-700'
+                          : 'bg-[#0f5c63] hover:bg-[#0c4b51]'
+                      }`}
+                    >
+                      <RotateCcw
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isSyncingOrResettingMonitoring ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>
+                        {isSyncingOrResettingMonitoring
+                          ? 'Memproses...'
+                          : pendingSyncResetMode === 'reset_saved'
+                          ? 'Ya, Reset Data'
+                          : 'Ya, Sinkron Excel'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 }
