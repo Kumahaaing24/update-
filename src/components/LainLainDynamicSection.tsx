@@ -44,6 +44,29 @@ interface LainLainDynamicSectionProps {
   onResetRange?: () => void | Promise<void>;
 }
 
+const LAIN_PERCENT_DOMAIN: [number, number] = [0, 100];
+const LAIN_AUTO_DOMAIN: [number, 'auto'] = [0, 'auto'];
+const LAIN_X_TICK = {
+  fontSize: 11,
+  fill: '#334155',
+  fontWeight: 600,
+  fontFamily: 'Plus Jakarta Sans',
+};
+const LAIN_Y_TICK = {
+  fontSize: 11,
+  fill: '#64748b',
+  fontFamily: 'Plus Jakarta Sans',
+};
+const LAIN_AXIS_LINE = { stroke: '#cbd5e1' };
+
+function formatLainPercentTick(v: number | string): string {
+  return `${formatNumberID(Math.round(Number(v)))}%`;
+}
+
+function formatLainIntegerTick(v: number | string): string {
+  return formatNumberID(Number(v));
+}
+
 type CellPrimitive = string | number;
 
 type ColumnThemeGroup =
@@ -1475,28 +1498,23 @@ export function LainLainDynamicSection({
                       <XAxis
                         dataKey="name"
                         interval={0}
-                        tick={{
-                          fontSize: 11,
-                          fill: '#334155',
-                          fontWeight: 600,
-                          fontFamily: 'Plus Jakarta Sans',
-                        }}
-                        axisLine={{ stroke: '#cbd5e1' }}
+                        tick={LAIN_X_TICK}
+                        axisLine={LAIN_AXIS_LINE}
                         tickLine={false}
                       />
                       <YAxis
                         width={50}
-                        domain={activeChartMode.isPercentScale ? [0, 100] : [0, 'auto']}
-                        tickFormatter={(v: number) =>
+                        domain={
                           activeChartMode.isPercentScale
-                            ? `${formatNumberID(Math.round(v))}%`
-                            : formatNumberID(v)
+                            ? LAIN_PERCENT_DOMAIN
+                            : LAIN_AUTO_DOMAIN
                         }
-                        tick={{
-                          fontSize: 11,
-                          fill: '#64748b',
-                          fontFamily: 'Plus Jakarta Sans',
-                        }}
+                        tickFormatter={
+                          activeChartMode.isPercentScale
+                            ? formatLainPercentTick
+                            : formatLainIntegerTick
+                        }
+                        tick={LAIN_Y_TICK}
                         axisLine={false}
                         tickLine={false}
                       />
@@ -1605,7 +1623,7 @@ export function LainLainDynamicSection({
               maxHeightClass="max-h-[540px]"
               borderClassName="border-slate-300"
             >
-              <table className="w-full text-left text-xs border-collapse">
+              <table className="w-full text-left text-xs sm:text-[13px] border-collapse">
                 <thead className="sticky top-0 z-20 shadow-[0_1px_0_#cbd5e1]">
                   <tr>
                     {parsedTable.columns.map((col, cIdx) => {
@@ -1615,21 +1633,21 @@ export function LainLainDynamicSection({
                           : '';
                       const headerBgCls = getHeaderCellClasses(col.group);
                       const alignCls = col.isCenterListCol
-                        ? 'min-w-[250px] max-w-[360px] whitespace-normal text-left leading-snug'
+                        ? 'min-w-[250px] max-w-[360px] whitespace-normal text-center leading-snug'
                         : col.isDateCol
                         ? 'min-w-[116px] text-center whitespace-nowrap'
                         : col.isPercent
-                        ? 'min-w-[92px] max-w-[110px] whitespace-normal text-center leading-tight'
+                        ? 'min-w-[126px] max-w-[152px] whitespace-normal text-center leading-tight'
                         : col.isNumeric
-                        ? 'min-w-[68px] max-w-[88px] whitespace-normal text-center leading-tight'
+                        ? 'min-w-[98px] max-w-[144px] whitespace-normal text-center leading-tight'
                         : col.isLongText
-                        ? 'min-w-[180px] max-w-[280px] whitespace-normal text-left leading-snug'
-                        : 'min-w-[110px] text-left whitespace-nowrap';
+                        ? 'min-w-[180px] max-w-[280px] whitespace-normal text-center leading-snug'
+                        : 'min-w-[118px] text-center whitespace-nowrap';
 
                       return (
                         <th
                           key={col.index}
-                          className={`py-2.5 px-2.5 align-middle border-b border-r border-slate-300/80 last:border-r-0 ${headerBgCls} ${alignCls} ${stickyHeaderCls}`}
+                          className={`py-3 px-3 align-middle border-b border-r border-slate-300/80 last:border-r-0 ${headerBgCls} ${alignCls} ${stickyHeaderCls}`}
                         >
                           {col.label}
                         </th>
@@ -1667,7 +1685,7 @@ export function LainLainDynamicSection({
                           return (
                             <td
                               key={col.index}
-                              className={`py-2.5 px-3 align-middle text-center whitespace-nowrap ${cellThemeCls} ${cellBorderCls} ${stickyCellCls}`}
+                              className={`py-3 px-3.5 align-middle text-center whitespace-nowrap ${cellThemeCls} ${cellBorderCls} ${stickyCellCls}`}
                             >
                               {row.isSummary ? (
                                 textVal || '-'
@@ -1685,7 +1703,7 @@ export function LainLainDynamicSection({
                             return (
                               <td
                                 key={col.index}
-                                className={`py-3 px-3 align-middle text-right font-mono tabular-nums whitespace-nowrap text-slate-400 ${cellThemeCls} ${cellBorderCls} ${stickyCellCls}`}
+                                className={`py-3 px-3.5 align-middle text-center text-[15px] sm:text-base font-bold tabular-nums tracking-[-0.015em] whitespace-nowrap text-slate-400 ${cellThemeCls} ${cellBorderCls} ${stickyCellCls}`}
                               >
                                 {textVal || '-'}
                               </td>
@@ -1695,14 +1713,14 @@ export function LainLainDynamicSection({
                           return (
                             <td
                               key={col.index}
-                              className={`py-3 px-3 align-middle whitespace-nowrap min-w-[104px] ${cellThemeCls} ${cellBorderCls} ${stickyCellCls}`}
+                              className={`py-3 px-3.5 align-middle text-center whitespace-nowrap min-w-[126px] ${cellThemeCls} ${cellBorderCls} ${stickyCellCls}`}
                             >
-                              <div className="relative flex items-center justify-end min-w-[78px] h-6 px-2 rounded border border-teal-200/80 bg-white/85 overflow-hidden">
+                              <div className="relative flex items-center justify-center min-w-[96px] h-8 px-2.5 rounded border border-teal-200/80 bg-white/85 overflow-hidden">
                                 <div
                                   className="absolute inset-y-0 left-0 bg-gradient-to-r from-emerald-300/75 via-teal-300/80 to-teal-400/80 transition-all duration-300"
                                   style={{ width: `${barPct}%` }}
                                 />
-                                <span className="relative z-10 font-mono tabular-nums font-bold text-slate-900 text-xs">
+                                <span className="relative z-10 tabular-nums tracking-[-0.015em] font-extrabold text-slate-900 text-[14.5px] sm:text-[15.5px]">
                                   {formatWholePercent(pct)}
                                 </span>
                               </div>
@@ -1710,13 +1728,22 @@ export function LainLainDynamicSection({
                           );
                         }
 
-                        // Numeric columns (center / member counts)
+                        // Numeric columns (center / member counts; keep right-align if Rupiah)
                         if (col.isNumeric) {
                           const parsed = parseGenericNumericCell(rawVal);
+                          const isRupiahCell =
+                            /^[-+]?\s*Rp\.?/i.test(textVal) ||
+                            /\b(RP|RUPIAH|NOMINAL|OUTSTANDING|OS|DISBURSE|SIMPANAN|SALDO|POKOK)\b/i.test(
+                              col.label
+                            );
                           return (
                             <td
                               key={col.index}
-                              className={`py-3 px-3 align-middle text-right font-mono tabular-nums whitespace-nowrap ${cellThemeCls} ${cellBorderCls} ${stickyCellCls}`}
+                              className={`py-3 px-3.5 sm:px-4 align-middle ${
+                                isRupiahCell ? 'text-right' : 'text-center'
+                              } text-[15px] sm:text-base ${
+                                row.isSummary ? 'font-extrabold' : 'font-bold'
+                              } tabular-nums tracking-[-0.015em] whitespace-nowrap ${cellThemeCls} ${cellBorderCls} ${stickyCellCls}`}
                             >
                               {parsed.valid
                                 ? formatNumberID(
@@ -1736,7 +1763,7 @@ export function LainLainDynamicSection({
                           return (
                             <td
                               key={col.index}
-                              className={`py-3 px-3 align-middle text-xs font-medium text-slate-800 leading-relaxed whitespace-normal break-words ${
+                              className={`py-3 px-3 align-middle text-center text-xs font-medium text-slate-800 leading-relaxed whitespace-normal break-words ${
                                 col.isCenterListCol
                                   ? 'min-w-[260px] max-w-[380px]'
                                   : 'min-w-[180px] max-w-[280px]'
@@ -1751,7 +1778,7 @@ export function LainLainDynamicSection({
                         return (
                           <td
                             key={col.index}
-                            className={`py-3 px-3 align-middle whitespace-nowrap ${
+                            className={`py-3 px-3 align-middle text-center whitespace-nowrap ${
                               col.isStaffCol ? 'font-bold text-slate-900' : ''
                             } ${cellThemeCls} ${cellBorderCls} ${stickyCellCls}`}
                           >

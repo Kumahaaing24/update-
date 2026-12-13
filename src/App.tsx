@@ -21,7 +21,12 @@ import { ArrowLeft, Eye, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AdmView } from './components/AdmView';
 import { AnalisaView } from './components/AnalisaView';
-import { AuthView, type AccessLoginPayload } from './components/AuthView';
+import {
+  AuthView,
+  type AccessLoginPayload,
+  type BranchRegisterPayload,
+  type ConnectGoogleResult,
+} from './components/AuthView';
 import { CalculatorView } from './components/CalculatorView';
 import { FloatingNotificationBar } from './components/FloatingNotificationBar';
 import { HomeView } from './components/HomeView';
@@ -31,6 +36,7 @@ import { PencairanView } from './components/PencairanView';
 import { ProgresView } from './components/ProgresView';
 import {
   AppUpdateBanner,
+  OfflineDataStatusBanner,
   OfflineIndicator,
 } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
@@ -44,18 +50,20 @@ import {
   DEFAULT_NOTIFICATION_SETTINGS,
   DEFAULT_OWNER,
   DEFAULT_PROFILE,
-  DEFAULT_STAFF_LIST,
   EMPTY_SHEETS,
 } from './constants/loanMargins';
 import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
+  classifyFirebaseAuthError,
   db,
   ensureFirebaseAuth,
   extractFirebaseErrorDetails,
+  firebaseConfigIssue,
   formatFirebaseErrorForDisplay,
   googleProvider,
   handleFirestoreError,
+  isFirebaseConfigured,
   OperationType,
 } from './firebase';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -90,8 +98,11 @@ import {
   removeMonitoringCompletedKeyFromCloud,
   replaceMonitoringCompletedRegistryInCloud,
   resetStaffEmailBindingInCloud,
+  ANNUAL_PROGRESS_DOC_ID,
+  deleteAnnualProgressInCloud,
   saveAccessCodeToCloud,
   saveAdmChecklistToCloud,
+  saveAnnualProgressToCloud,
   type RebuildLoginIndexesResult,
   saveBranchConfigToCloud,
   saveBranchSheetsToCloud,
@@ -104,6 +115,7 @@ import {
   submitStaffTargetInCloud,
   syncAdmCompletionAndNotifWithRetry,
   syncCustomObrolanScriptsWithRetry,
+  transferBranchOwnershipInCloud,
   updateApprovedMemberInCloud,
   updateStaffDirectoryEmailByAdmin,
   updateStaffMissionCompletionInCloud,
@@ -118,6 +130,7 @@ import type {
   AdmChecklistMap,
   AdmLocalDraftMap,
   AdminNotification,
+  AnnualProgressData,
   BulananColumnsConfig,
   CustomObrolanScriptsMap,
   EligibleTargetStaffOption,
@@ -151,6 +164,11 @@ import type {
   UserProfile,
   ViewId,
 } from './types/branch';
+import {
+  createEmptyAnnualProgressData,
+  deserializeAnnualProgressFromCloudDoc,
+  parseAnnualProgressWorkbook,
+} from './utils/annualProgressParser';
 import {
   TableCustomizationContext,
   type TableCustomizationBranchOverrides,
@@ -219,8 +237,23 @@ import {
   showSystemDeviceNotification,
 } from './utils/notificationSound';
 import { getDailyMonitoringAndAdmAlert } from './utils/staffReminders';
+import {
+  clearSessionInVault,
+  countExcelDataRows,
+  formatOfflineTimestamp,
+  loadOfflineVaultSnapshot,
+  readOfflineMetaFromLocalStorage,
+  requestPersistentStorage,
+  safeRemoveLocalStorage,
+  safeWriteLocalStorage,
+  saveOfflineVaultBatch,
+  saveSingleVaultKey,
+  writeOfflineMetaToLocalStorage,
+  type OfflineStorageMeta,
+} from './utils/offlinePersistence';
 
 const APP_STORAGE_KEY = 'my_branch_app_state_v1';
+const BRANCH_REGISTERED_STORAGE_KEY = 'my_branch_registered_v1';
 const SESSION_STORAGE_KEY = 'my_branch_saved_session_v1';
 const TAB_SESSION_STORAGE_KEY = 'my_branch_active_tab_session_v1';
 const LOGGED_OUT_STORAGE_KEY = 'my_branch_logged_out_v1';
@@ -400,7 +433,21 @@ interface PersistedState {
   customObrolanScripts: CustomObrolanScriptsMap;
   staffAccessOverrides: StaffAccessOverridesMap;
   legacySeedStaffCleaned?: boolean;
+  branchRegistered?: boolean;
 }
+
+const EMPTY_LOGGED_OUT_PROFILE: UserProfile = {
+  ...DEFAULT_PROFILE,
+  name: '',
+  nik: '',
+  position: '',
+  idTitle: '',
+  role: '',
+  accessMode: 'SELECTED',
+  assignedStaff: '',
+  saveSession: false,
+  isLocalPreview: undefined,
+};
 
 const CUSTOM_OBROLAN_SCRIPTS_STORAGE_KEY =
   'mybranch_custom_obrolan_scripts_v1';
@@ -491,16 +538,16 @@ interface CloudCompletionLogEntry {
 
 function loadInitialState(): PersistedState {
   const fallback: PersistedState = {
-    profile: DEFAULT_PROFILE,
-    ownerConfig: DEFAULT_OWNER,
-    branchAccessCode: DEFAULT_ACCESS_CODE,
+    profile: { ...EMPTY_LOGGED_OUT_PROFILE },
+    ownerConfig: { nik: '', name: '', email: '' },
+    branchAccessCode: '',
     marginTables: JSON.parse(JSON.stringify(DEFAULT_MARGIN_TABLES)),
     excelData: {
       fileName: '',
       uploadedAt: '',
       sheets: JSON.parse(JSON.stringify(EMPTY_SHEETS)),
     },
-    staffList: DEFAULT_STAFF_LIST,
+    staffList: [],
     registeredAccounts: [],
     branchNotes: DEFAULT_BRANCH_NOTES,
     admChecklist: {},
@@ -517,32 +564,52 @@ function loadInitialState(): PersistedState {
     customObrolanScripts: {},
     staffAccessOverrides: {},
     legacySeedStaffCleaned: true,
+    branchRegistered: false,
   };
 
   try {
     let wasLegacySeedCleaned = false;
     const hasActiveSession = hasValidStoredSession();
     const saved = localStorage.getItem(APP_STORAGE_KEY);
+    const hasBranchRegFlag =
+      localStorage.getItem(BRANCH_REGISTERED_STORAGE_KEY) === '1';
+
     if (saved) {
       const parsed = JSON.parse(saved);
       wasLegacySeedCleaned = Boolean(parsed.legacySeedStaffCleaned);
+      const hasSavedOwner = Boolean(
+        parsed.ownerConfig?.nik && parsed.ownerConfig?.name
+      );
+      const isLegacyRegistered =
+        parsed.branchRegistered === true ||
+        (parsed.branchRegistered !== false &&
+          (hasSavedOwner || hasBranchRegFlag || hasActiveSession));
+      fallback.branchRegistered = isLegacyRegistered;
+
       if (hasActiveSession && parsed.profile) {
-        fallback.profile = { ...fallback.profile, ...parsed.profile };
+        fallback.profile = { ...DEFAULT_PROFILE, ...parsed.profile };
       }
-      if (parsed.ownerConfig?.nik && parsed.ownerConfig?.name) {
+      if (hasSavedOwner) {
         fallback.ownerConfig = {
           nik: String(parsed.ownerConfig.nik).trim(),
           name: String(parsed.ownerConfig.name).trim(),
           ...(parsed.ownerConfig.email
             ? { email: String(parsed.ownerConfig.email).trim().toLowerCase() }
             : {}),
+          ...(parsed.ownerConfig.branchName
+            ? { branchName: String(parsed.ownerConfig.branchName).trim().slice(0, 120) }
+            : {}),
         };
+      } else if (isLegacyRegistered) {
+        fallback.ownerConfig = { ...DEFAULT_OWNER };
       }
       if (
         typeof parsed.branchAccessCode === 'string' &&
         normalizeAccessCode(parsed.branchAccessCode).length >= 3
       ) {
         fallback.branchAccessCode = normalizeAccessCode(parsed.branchAccessCode);
+      } else if (isLegacyRegistered) {
+        fallback.branchAccessCode = DEFAULT_ACCESS_CODE;
       }
       if (parsed.marginTables) fallback.marginTables = parsed.marginTables;
       if (parsed.excelData) {
@@ -779,47 +846,56 @@ function loadInitialState(): PersistedState {
       });
     }
 
-    // Guarantee active Owner is stored inside Daftar Staf & Reset Sandi
+    // Guarantee active Owner is stored inside Daftar Staf & Reset Sandi (only when branch owner is configured)
     const ownerNorm = normalizeNikText(fallback.ownerConfig.nik);
-    const hasOwnerInStaff = fallback.staffList.some(
-      (st) => normalizeNikText(st.nik) === ownerNorm
-    );
-    if (hasOwnerInStaff) {
-      fallback.staffList = fallback.staffList.map((st) =>
-        normalizeNikText(st.nik) === ownerNorm
-          ? {
-              ...st,
-              nik: fallback.ownerConfig.nik,
-              name: fallback.ownerConfig.name.toUpperCase(),
-              position: 'MANAGER CABANG',
-              team: 'MANAGER CABANG',
-              isOwner: true,
-              accessMode: 'FULL',
-              assignedStaff: 'ALL',
-            }
-          : st.isOwner
-          ? { ...st, isOwner: false }
-          : st
+    if (ownerNorm && fallback.ownerConfig.name.trim()) {
+      const hasOwnerInStaff = fallback.staffList.some(
+        (st) => normalizeNikText(st.nik) === ownerNorm
       );
-    } else {
-      fallback.staffList = [
-        {
-          nik: fallback.ownerConfig.nik,
-          name: fallback.ownerConfig.name.toUpperCase(),
-          position: 'MANAGER CABANG',
-          team: 'MANAGER CABANG',
-          isOwner: true,
-          accessMode: 'FULL',
-          assignedStaff: 'ALL',
-          savedSession: true,
-          passwordResetAt: '-',
-          device: 'Perangkat Manajer / Cabang',
-          lastLogin: 'Terdaftar (Belum Login)',
-        },
-        ...fallback.staffList.map((st) =>
-          st.isOwner ? { ...st, isOwner: false } : st
-        ),
-      ];
+      if (hasOwnerInStaff) {
+        fallback.staffList = fallback.staffList.map((st) =>
+          normalizeNikText(st.nik) === ownerNorm
+            ? {
+                ...st,
+                nik: fallback.ownerConfig.nik,
+                name: fallback.ownerConfig.name.toUpperCase(),
+                position: 'MANAGER CABANG',
+                team: 'MANAGER CABANG',
+                isOwner: true,
+                accessMode: 'FULL',
+                assignedStaff: 'ALL',
+              }
+            : st.isOwner
+            ? { ...st, isOwner: false }
+            : st
+        );
+      } else {
+        fallback.staffList = [
+          {
+            nik: fallback.ownerConfig.nik,
+            name: fallback.ownerConfig.name.toUpperCase(),
+            position: 'MANAGER CABANG',
+            team: 'MANAGER CABANG',
+            isOwner: true,
+            accessMode: 'FULL',
+            assignedStaff: 'ALL',
+            savedSession: true,
+            passwordResetAt: '-',
+            device: 'Perangkat Manajer / Cabang',
+            lastLogin: 'Terdaftar (Belum Login)',
+            ...(fallback.ownerConfig.email
+              ? { email: fallback.ownerConfig.email }
+              : {}),
+          },
+          ...fallback.staffList.map((st) =>
+            st.isOwner ? { ...st, isOwner: false } : st
+          ),
+        ];
+      }
+    } else if (hasActiveSession && fallback.profile.nik) {
+      fallback.branchRegistered = true;
+    } else if (hasBranchRegFlag) {
+      fallback.branchRegistered = true;
     }
   } catch (err) {
     console.warn('Gagal memuat state dari localStorage:', err);
@@ -897,10 +973,43 @@ export default function App() {
   const [branchAccessCode, setBranchAccessCode] = useState<string>(
     initial.branchAccessCode
   );
+  const [isBranchRegistered, setIsBranchRegistered] = useState<boolean>(() =>
+    Boolean(
+      initial.branchRegistered ||
+        (initial.ownerConfig.nik.trim() && initial.ownerConfig.name.trim())
+    )
+  );
   const [marginTables, setMarginTables] = useState<MarginTables>(
     initial.marginTables
   );
   const [excelData, setExcelData] = useState<ExcelDataState>(initial.excelData);
+  const [annualProgressData, setAnnualProgressData] =
+    useState<AnnualProgressData>(() => {
+      try {
+        const raw = localStorage.getItem('mybranch_annual_progress_v1');
+        if (!raw) return createEmptyAnnualProgressData();
+        const parsed = JSON.parse(raw) as Partial<AnnualProgressData> | null;
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          Array.isArray(parsed.months)
+        ) {
+          return {
+            ...createEmptyAnnualProgressData(),
+            ...parsed,
+            populatedMonthKeys: Array.isArray(parsed.populatedMonthKeys)
+              ? parsed.populatedMonthKeys
+              : [],
+            rekapSheets: Array.isArray(parsed.rekapSheets)
+              ? parsed.rekapSheets
+              : [],
+          };
+        }
+      } catch {
+        // ignore parse errors
+      }
+      return createEmptyAnnualProgressData();
+    });
   const [staffList, setStaffList] = useState<StaffMember[]>(initial.staffList);
   const [registeredAccounts, setRegisteredAccounts] = useState<
     RegisteredAccount[]
@@ -953,6 +1062,20 @@ export default function App() {
     useState<boolean>(false);
   const admLocalDraftsRef = useRef<AdmLocalDraftMap>(admLocalDrafts);
   admLocalDraftsRef.current = admLocalDrafts;
+  const excelDataRef = useRef<ExcelDataState>(excelData);
+  excelDataRef.current = excelData;
+  const annualProgressDataRef = useRef<AnnualProgressData>(annualProgressData);
+  annualProgressDataRef.current = annualProgressData;
+  const admChecklistRef = useRef<AdmChecklistMap>(admChecklist);
+  admChecklistRef.current = admChecklist;
+  const offlineVaultHydratedRef = useRef<boolean>(false);
+  const userModifiedExcelInSessionRef = useRef<boolean>(false);
+  const userModifiedAnnualInSessionRef = useRef<boolean>(false);
+  const hasUnsharedAnnualDraftRef = useRef<boolean>(false);
+  const [offlineStorageMeta, setOfflineStorageMeta] =
+    useState<OfflineStorageMeta | null>(() => readOfflineMetaFromLocalStorage());
+  const [isHydratingOfflineVault, setIsHydratingOfflineVault] =
+    useState<boolean>(true);
 
   useEffect(() => {
     try {
@@ -966,6 +1089,12 @@ export default function App() {
       }
     } catch {
       // ignore localStorage quota errors
+    }
+    if (offlineVaultHydratedRef.current) {
+      void saveSingleVaultKey('admLocalDrafts', {
+        data: admLocalDrafts,
+        savedAtMs: Date.now(),
+      });
     }
   }, [admLocalDrafts]);
 
@@ -981,6 +1110,12 @@ export default function App() {
       }
     } catch {
       // ignore localStorage quota errors
+    }
+    if (offlineVaultHydratedRef.current) {
+      void saveSingleVaultKey('monitoringCompletedMap', {
+        data: monitoringCompletedMap,
+        savedAtMs: Date.now(),
+      });
     }
   }, [monitoringCompletedMap]);
   const [adminNotifications, setAdminNotifications] = useState<
@@ -1420,73 +1555,375 @@ export default function App() {
     };
   }, [notificationSettings.notifyAppUpdate, emitRichNotification]);
 
-  // Simpan otomatis ke localStorage
+  // Cold-start hydration dari IndexedDB vault agar data Excel besar, draf lokal, dan sesi tetap utuh
+  // saat aplikasi ditutup & dibersihkan dari latar belakang (recent apps) dalam kondisi offline.
   useEffect(() => {
-    try {
-      const persistedProfile: UserProfile = profile.isLocalPreview
-        ? {
-            ...(previewReturnProfileRef.current || profile),
-            isLocalPreview: undefined,
+    let cancelled = false;
+    void requestPersistentStorage();
+
+    void loadOfflineVaultSnapshot().then((snapshot) => {
+      if (cancelled) return;
+
+      if (snapshot.available) {
+        const explicitlyLoggedOut = (() => {
+          try {
+            return localStorage.getItem(LOGGED_OUT_STORAGE_KEY) === '1';
+          } catch {
+            return false;
           }
-        : { ...profile, isLocalPreview: undefined };
-      const payload: PersistedState = {
-        profile: persistedProfile,
-        ownerConfig,
-        branchAccessCode,
-        marginTables,
-        excelData,
-        staffList,
-        registeredAccounts,
-        branchNotes,
-        admChecklist,
-        adminNotifications,
-        notificationSettings,
-        lainLainRange,
-        monitoringColumns,
-        parColumns,
-        pencairanColumns,
-        bulananConfig,
-        tahunanConfig,
-        parThresholds,
-        tableCustomizations,
-        customObrolanScripts,
-        staffAccessOverrides,
-        legacySeedStaffCleaned: true,
-      };
-      localStorage.setItem(APP_STORAGE_KEY, JSON.stringify(payload));
-      try {
-        localStorage.setItem(
-          CUSTOM_OBROLAN_SCRIPTS_STORAGE_KEY,
-          JSON.stringify(customObrolanScripts)
-        );
-      } catch {
-        // ignore dedicated script backup storage error
-      }
-      try {
-        localStorage.setItem(
-          STAFF_ACCESS_OVERRIDES_STORAGE_KEY,
-          JSON.stringify(staffAccessOverrides)
-        );
-      } catch {
-        // ignore dedicated staff access overrides backup storage error
-      }
-      if (isLoggedOut) {
-        localStorage.setItem(LOGGED_OUT_STORAGE_KEY, '1');
-        try {
-          sessionStorage.removeItem(TAB_SESSION_STORAGE_KEY);
-        } catch {
-          // ignore sessionStorage error
+        })();
+
+        // Pulihkan sesi login dari IndexedDB jika localStorage sesi sempat gagal simpan/terpotong kuota
+        if (
+          !explicitlyLoggedOut &&
+          !hasValidStoredSession() &&
+          snapshot.session &&
+          !snapshot.session.isLoggedOut &&
+          snapshot.session.profile &&
+          snapshot.session.profile.saveSession !== false
+        ) {
+          const vProf = snapshot.session.profile;
+          const vName = String(vProf.name || '').trim();
+          const vNik = String(vProf.nik || '').trim();
+          if (vName && vNik && vNik !== '-') {
+            const restoredProf: UserProfile = {
+              ...DEFAULT_PROFILE,
+              ...vProf,
+              saveSession: true,
+              isLocalPreview: undefined,
+            };
+            isLoggedOutRef.current = false;
+            setProfile(restoredProf);
+            setIsLoggedOut(false);
+            setIsCheckingSession(false);
+            safeWriteLocalStorage(
+              SESSION_STORAGE_KEY,
+              JSON.stringify({
+                profile: restoredProf,
+                savedAt: new Date(
+                  snapshot.session.savedAtMs || Date.now()
+                ).toISOString(),
+              })
+            );
+          }
         }
-      } else {
-        localStorage.removeItem(LOGGED_OUT_STORAGE_KEY);
-        try {
-          sessionStorage.setItem(TAB_SESSION_STORAGE_KEY, '1');
-        } catch {
-          // ignore sessionStorage error
+
+        // Pulihkan data Excel lengkap dari IndexedDB jika di RAM/localStorage kosong atau lebih lama
+        if (
+          !userModifiedExcelInSessionRef.current &&
+          snapshot.excelRecord?.data
+        ) {
+          const vaultExcel = snapshot.excelRecord.data;
+          const vaultRows = countExcelDataRows(vaultExcel);
+          const currentRows = countExcelDataRows(excelDataRef.current);
+          const vaultRev = Number(vaultExcel.shareRevision || 0);
+          const currentRev = Number(excelDataRef.current.shareRevision || 0);
+          const shouldHydrateExcel =
+            (currentRows === 0 &&
+              (vaultRows > 0 || Boolean(vaultExcel.fileName))) ||
+            (vaultRows > 0 && vaultRev > currentRev) ||
+            (vaultRows > 0 &&
+              Boolean(vaultExcel.uploadedAt) &&
+              !excelDataRef.current.uploadedAt);
+
+          if (shouldHydrateExcel) {
+            setExcelData({
+              fileName: vaultExcel.fileName || '',
+              uploadedAt: vaultExcel.uploadedAt || '',
+              shareRevision:
+                typeof vaultExcel.shareRevision === 'number'
+                  ? vaultExcel.shareRevision
+                  : undefined,
+              sharedAtLabel:
+                typeof vaultExcel.sharedAtLabel === 'string'
+                  ? vaultExcel.sharedAtLabel
+                  : undefined,
+              sharedByName:
+                typeof vaultExcel.sharedByName === 'string'
+                  ? vaultExcel.sharedByName
+                  : undefined,
+              sheets: {
+                ...JSON.parse(JSON.stringify(EMPTY_SHEETS)),
+                ...(vaultExcel.sheets || {}),
+              },
+            });
+          }
+        }
+
+        // Pulihkan data Progres Tahunan dari IndexedDB bila di RAM kosong atau lebih lama
+        if (
+          !userModifiedAnnualInSessionRef.current &&
+          snapshot.annualProgressRecord?.data
+        ) {
+          const vaultAnnual = snapshot.annualProgressRecord.data;
+          const currentAnnual = annualProgressDataRef.current;
+          const vaultPopulated = Array.isArray(vaultAnnual.populatedMonthKeys)
+            ? vaultAnnual.populatedMonthKeys.length
+            : 0;
+          const currentPopulated = Array.isArray(
+            currentAnnual.populatedMonthKeys
+          )
+            ? currentAnnual.populatedMonthKeys.length
+            : 0;
+          const vaultRev = Number(vaultAnnual.shareRevision || 0);
+          const currentRev = Number(currentAnnual.shareRevision || 0);
+          const shouldHydrateAnnual =
+            (currentPopulated === 0 &&
+              (vaultPopulated > 0 || Boolean(vaultAnnual.fileName))) ||
+            (vaultPopulated > 0 && vaultRev > currentRev);
+          if (shouldHydrateAnnual) {
+            setAnnualProgressData({
+              ...createEmptyAnnualProgressData(),
+              ...vaultAnnual,
+            });
+          }
+        }
+
+        // Pulihkan backup konfigurasi inti jika localStorage utama kosong
+        const hasLocalCore = (() => {
+          try {
+            return Boolean(localStorage.getItem(APP_STORAGE_KEY));
+          } catch {
+            return false;
+          }
+        })();
+        if (!hasLocalCore && snapshot.appCore?.data) {
+          const core = snapshot.appCore.data;
+          if (
+            core.ownerConfig &&
+            typeof core.ownerConfig === 'object' &&
+            (core.ownerConfig as OwnerConfig).nik &&
+            (core.ownerConfig as OwnerConfig).name
+          ) {
+            const restoredOwner = core.ownerConfig as OwnerConfig;
+            ownerConfigRef.current = restoredOwner;
+            setOwnerConfig(restoredOwner);
+            setIsBranchRegistered(true);
+            safeWriteLocalStorage(BRANCH_REGISTERED_STORAGE_KEY, '1');
+          }
+          if (
+            typeof core.branchAccessCode === 'string' &&
+            normalizeAccessCode(core.branchAccessCode).length >= 3
+          ) {
+            setBranchAccessCode(normalizeAccessCode(core.branchAccessCode));
+          }
+          if (Array.isArray(core.staffList) && core.staffList.length > 0) {
+            setStaffList(core.staffList as StaffMember[]);
+          }
+          if (Array.isArray(core.registeredAccounts)) {
+            setRegisteredAccounts(core.registeredAccounts as RegisteredAccount[]);
+          }
+          if (Array.isArray(core.branchNotes)) {
+            setBranchNotes(core.branchNotes as string[]);
+          }
+          if (core.marginTables && typeof core.marginTables === 'object') {
+            setMarginTables(core.marginTables as MarginTables);
+          }
+          if (Array.isArray(core.adminNotifications)) {
+            setAdminNotifications(core.adminNotifications as AdminNotification[]);
+          }
+          if (core.lainLainRange && typeof core.lainLainRange === 'object') {
+            setLainLainRange(
+              sanitizeLainLainRange(
+                core.lainLainRange as Partial<LainLainRangeConfig>
+              )
+            );
+          }
+          if (
+            core.monitoringColumns &&
+            typeof core.monitoringColumns === 'object'
+          ) {
+            setMonitoringColumns(
+              sanitizeMonitoringColumns(
+                core.monitoringColumns as Partial<MonitoringColumnsConfig>
+              )
+            );
+          }
+          if (core.parColumns && typeof core.parColumns === 'object') {
+            setParColumns(
+              sanitizeParColumns(core.parColumns as Partial<ParColumnsConfig>)
+            );
+          }
+          if (
+            core.pencairanColumns &&
+            typeof core.pencairanColumns === 'object'
+          ) {
+            setPencairanColumns(
+              sanitizePencairanColumns(
+                core.pencairanColumns as Partial<PencairanColumnsConfig>
+              )
+            );
+          }
+          if (core.bulananConfig && typeof core.bulananConfig === 'object') {
+            setBulananConfig(
+              sanitizeRekapSheetConfig(
+                core.bulananConfig as Partial<RekapSheetConfig>
+              )
+            );
+          }
+          if (core.tahunanConfig && typeof core.tahunanConfig === 'object') {
+            setTahunanConfig(
+              sanitizeRekapSheetConfig(
+                core.tahunanConfig as Partial<RekapSheetConfig>
+              )
+            );
+          }
+          if (core.parThresholds && typeof core.parThresholds === 'object') {
+            setParThresholds(
+              sanitizeParThresholds(
+                core.parThresholds as Partial<ParThresholdsConfig>
+              )
+            );
+          }
+          if (
+            core.tableCustomizations &&
+            typeof core.tableCustomizations === 'object'
+          ) {
+            setTableCustomizations(
+              sanitizeTableCustomizations(
+                core.tableCustomizations as Record<
+                  string,
+                  Partial<TableCustomizationEntry>
+                >
+              )
+            );
+          }
+          if (
+            core.customObrolanScripts &&
+            typeof core.customObrolanScripts === 'object'
+          ) {
+            setCustomObrolanScripts(
+              sanitizeCustomObrolanScripts(
+                core.customObrolanScripts as Record<string, unknown>
+              )
+            );
+          }
+          if (
+            core.staffAccessOverrides &&
+            typeof core.staffAccessOverrides === 'object'
+          ) {
+            setStaffAccessOverrides(
+              sanitizeStaffAccessOverrides(
+                core.staffAccessOverrides as Record<string, unknown>
+              )
+            );
+          }
+        }
+
+        // Gabungkan status ADM, draf lokal, dan riwayat monitoring Auto-Carryover secara non-destruktif
+        if (
+          snapshot.admChecklist?.data &&
+          Object.keys(snapshot.admChecklist.data).length > 0
+        ) {
+          const vaultAdm = snapshot.admChecklist.data;
+          setAdmChecklist((prev) => ({ ...vaultAdm, ...prev }));
+        }
+        if (
+          snapshot.admLocalDrafts?.data &&
+          Object.keys(snapshot.admLocalDrafts.data).length > 0
+        ) {
+          const vaultDrafts = snapshot.admLocalDrafts.data;
+          setAdmLocalDrafts((prev) => ({ ...vaultDrafts, ...prev }));
+        }
+        if (
+          snapshot.monitoringCompletedMap?.data &&
+          Object.keys(snapshot.monitoringCompletedMap.data).length > 0
+        ) {
+          const vaultMon = snapshot.monitoringCompletedMap.data;
+          setMonitoringCompletedMap((prev) => ({ ...vaultMon, ...prev }));
+        }
+        if (
+          Array.isArray(snapshot.staffTargets?.data) &&
+          snapshot.staffTargets.data.length > 0
+        ) {
+          const vaultTargets = snapshot.staffTargets.data;
+          setStaffTargets((prev) => {
+            const byId = new Map<string, StaffTargetReport>();
+            for (const item of vaultTargets) byId.set(item.id, item);
+            for (const item of prev) byId.set(item.id, item);
+            const merged = Array.from(byId.values());
+            merged.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+            return merged;
+          });
+        }
+        if (
+          Array.isArray(snapshot.managerAssignedTargets?.data) &&
+          snapshot.managerAssignedTargets.data.length > 0
+        ) {
+          const vaultAssigned = snapshot.managerAssignedTargets.data;
+          setManagerAssignedTargets((prev) => {
+            const byId = new Map<string, ManagerAssignedTarget>();
+            for (const item of vaultAssigned) byId.set(item.id, item);
+            for (const item of prev) byId.set(item.id, item);
+            const merged = Array.from(byId.values());
+            merged.sort((a, b) =>
+              a.staffName.localeCompare(b.staffName, 'id')
+            );
+            return merged;
+          });
+        }
+        if (
+          snapshot.staffMissions?.data &&
+          Object.keys(snapshot.staffMissions.data).length > 0
+        ) {
+          const vaultMissions = snapshot.staffMissions.data;
+          setStaffMissions((prev) => ({ ...vaultMissions, ...prev }));
+        }
+
+        if (snapshot.meta) {
+          setOfflineStorageMeta(snapshot.meta);
+          writeOfflineMetaToLocalStorage(snapshot.meta);
+        } else if (snapshot.excelRecord) {
+          const derivedMeta: OfflineStorageMeta = {
+            savedAtMs: snapshot.excelRecord.savedAtMs,
+            savedAtLabel: snapshot.excelRecord.savedAtLabel,
+            fileName: snapshot.excelRecord.data.fileName || '',
+            uploadedAt: snapshot.excelRecord.data.uploadedAt || '',
+            totalRows: snapshot.excelRecord.totalRows,
+            storageEngine: 'indexeddb',
+          };
+          setOfflineStorageMeta(derivedMeta);
+          writeOfflineMetaToLocalStorage(derivedMeta);
         }
       }
-      if (!isLoggedOut && persistedProfile.saveSession !== false) {
-        localStorage.setItem(
+
+      offlineVaultHydratedRef.current = true;
+      setIsHydratingOfflineVault(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Simpan otomatis ke penyimpanan lokal persisten (localStorage aman + IndexedDB berkapasitas besar)
+  useEffect(() => {
+    const persistedProfile: UserProfile = profile.isLocalPreview
+      ? {
+          ...(previewReturnProfileRef.current || profile),
+          isLocalPreview: undefined,
+        }
+      : { ...profile, isLocalPreview: undefined };
+
+    // 1. PRIORITAS UTAMA: Simpan status sesi login lebih dulu dalam blok terpisah
+    //    agar tidak pernah gagal meskipun data Excel berukuran besar.
+    if (isLoggedOut) {
+      safeWriteLocalStorage(LOGGED_OUT_STORAGE_KEY, '1');
+      try {
+        sessionStorage.removeItem(TAB_SESSION_STORAGE_KEY);
+      } catch {
+        // ignore sessionStorage error
+      }
+      safeRemoveLocalStorage(SESSION_STORAGE_KEY);
+    } else {
+      safeRemoveLocalStorage(LOGGED_OUT_STORAGE_KEY);
+      try {
+        sessionStorage.setItem(TAB_SESSION_STORAGE_KEY, '1');
+      } catch {
+        // ignore sessionStorage error
+      }
+      if (persistedProfile.saveSession !== false) {
+        safeWriteLocalStorage(
           SESSION_STORAGE_KEY,
           JSON.stringify({
             profile: persistedProfile,
@@ -1494,10 +1931,137 @@ export default function App() {
           })
         );
       } else {
-        localStorage.removeItem(SESSION_STORAGE_KEY);
+        safeRemoveLocalStorage(SESSION_STORAGE_KEY);
+      }
+    }
+
+    safeWriteLocalStorage(
+      CUSTOM_OBROLAN_SCRIPTS_STORAGE_KEY,
+      JSON.stringify(customObrolanScripts)
+    );
+    safeWriteLocalStorage(
+      STAFF_ACCESS_OVERRIDES_STORAGE_KEY,
+      JSON.stringify(staffAccessOverrides)
+    );
+
+    const corePayload: PersistedState = {
+      profile: persistedProfile,
+      ownerConfig,
+      branchAccessCode,
+      marginTables,
+      excelData: {
+        fileName: excelData.fileName,
+        uploadedAt: excelData.uploadedAt,
+        shareRevision: excelData.shareRevision,
+        sharedAtLabel: excelData.sharedAtLabel,
+        sharedByName: excelData.sharedByName,
+        sheets: JSON.parse(JSON.stringify(EMPTY_SHEETS)),
+      },
+      staffList,
+      registeredAccounts,
+      branchNotes,
+      admChecklist,
+      adminNotifications,
+      notificationSettings,
+      lainLainRange,
+      monitoringColumns,
+      parColumns,
+      pencairanColumns,
+      bulananConfig,
+      tahunanConfig,
+      parThresholds,
+      tableCustomizations,
+      customObrolanScripts,
+      staffAccessOverrides,
+      legacySeedStaffCleaned: true,
+      branchRegistered: isBranchRegistered,
+    };
+
+    const totalExcelRows = countExcelDataRows(excelData);
+    let savedFullToLocalStorage = false;
+
+    // 2. Simpan ke localStorage secara aman: hanya sertakan isi sheet jika ukurannya ringan
+    //    (< ~1,2 juta karakter), jika lebih besar simpan inti/metadata saja di localStorage
+    //    sementara workbook lengkap disimpan penuh di IndexedDB agar kuota localStorage tidak penuh.
+    try {
+      if (totalExcelRows <= 700) {
+        const fullPayload: PersistedState = {
+          ...corePayload,
+          excelData,
+        };
+        const fullSerialized = JSON.stringify(fullPayload);
+        if (fullSerialized.length <= 1_200_000) {
+          savedFullToLocalStorage = safeWriteLocalStorage(
+            APP_STORAGE_KEY,
+            fullSerialized
+          );
+        }
+      }
+      if (!savedFullToLocalStorage) {
+        safeWriteLocalStorage(APP_STORAGE_KEY, JSON.stringify(corePayload));
       }
     } catch (err) {
-      console.warn('Gagal menyimpan state ke localStorage:', err);
+      console.warn('Gagal menyimpan state inti ke localStorage:', err);
+      try {
+        safeWriteLocalStorage(APP_STORAGE_KEY, JSON.stringify(corePayload));
+      } catch {
+        // ignore fallback error — IndexedDB tetap menyimpan penuh
+      }
+    }
+
+    // 3. Simpan ke IndexedDB persisten setelah proses hidrasi awal selesai
+    //    agar tidak pernah menimpa data Excel tersimpan sebelumnya dengan state kosong saat boot.
+    if (offlineVaultHydratedRef.current) {
+      const nowMs = Date.now();
+      const savedAtLabel = formatOfflineTimestamp(nowMs);
+      const nextMeta: OfflineStorageMeta = {
+        savedAtMs: nowMs,
+        savedAtLabel,
+        fileName: excelData.fileName || '',
+        uploadedAt: excelData.uploadedAt || '',
+        totalRows: totalExcelRows,
+        storageEngine: 'indexeddb',
+      };
+
+      void saveOfflineVaultBatch({
+        excelData: {
+          data: excelData,
+          savedAtMs: nowMs,
+          savedAtLabel,
+          totalRows: totalExcelRows,
+        },
+        appCore: {
+          data: corePayload as unknown as Record<string, unknown>,
+          savedAtMs: nowMs,
+        },
+        admChecklist: {
+          data: admChecklist,
+          savedAtMs: nowMs,
+        },
+        session: {
+          profile: persistedProfile,
+          isLoggedOut,
+          savedAtMs: nowMs,
+        },
+        meta: nextMeta,
+      }).then((ok) => {
+        const resolvedMeta: OfflineStorageMeta = ok
+          ? nextMeta
+          : { ...nextMeta, storageEngine: 'localstorage' };
+        writeOfflineMetaToLocalStorage(resolvedMeta);
+        setOfflineStorageMeta((prev) => {
+          if (
+            prev &&
+            prev.fileName === resolvedMeta.fileName &&
+            prev.totalRows === resolvedMeta.totalRows &&
+            prev.savedAtLabel === resolvedMeta.savedAtLabel &&
+            prev.storageEngine === resolvedMeta.storageEngine
+          ) {
+            return prev;
+          }
+          return resolvedMeta;
+        });
+      });
     }
   }, [
     profile,
@@ -1522,7 +2086,90 @@ export default function App() {
     tableCustomizations,
     customObrolanScripts,
     staffAccessOverrides,
+    isBranchRegistered,
   ]);
+
+  // Flush terakhir saat aplikasi ditutup / dipindah ke background / dibersihkan dari recent apps
+  useEffect(() => {
+    const flushNow = () => {
+      if (!offlineVaultHydratedRef.current) return;
+      const nowMs = Date.now();
+      const currentExcel = excelDataRef.current;
+      const totalRows = countExcelDataRows(currentExcel);
+      const savedAtLabel = formatOfflineTimestamp(nowMs);
+      const curProf = profileRef.current;
+      const persistedProf: UserProfile = curProf.isLocalPreview
+        ? {
+            ...(previewReturnProfileRef.current || curProf),
+            isLocalPreview: undefined,
+          }
+        : { ...curProf, isLocalPreview: undefined };
+
+      if (!isLoggedOutRef.current && persistedProf.saveSession !== false) {
+        safeWriteLocalStorage(
+          SESSION_STORAGE_KEY,
+          JSON.stringify({
+            profile: persistedProf,
+            savedAt: new Date(nowMs).toISOString(),
+          })
+        );
+      }
+
+      const meta: OfflineStorageMeta = {
+        savedAtMs: nowMs,
+        savedAtLabel,
+        fileName: currentExcel.fileName || '',
+        uploadedAt: currentExcel.uploadedAt || '',
+        totalRows,
+        storageEngine: 'indexeddb',
+      };
+      writeOfflineMetaToLocalStorage(meta);
+      void saveOfflineVaultBatch({
+        excelData: {
+          data: currentExcel,
+          savedAtMs: nowMs,
+          savedAtLabel,
+          totalRows,
+        },
+        annualProgressData: {
+          data: annualProgressDataRef.current,
+          savedAtMs: nowMs,
+          savedAtLabel,
+        },
+        admChecklist: {
+          data: admChecklistRef.current,
+          savedAtMs: nowMs,
+        },
+        admLocalDrafts: {
+          data: admLocalDraftsRef.current,
+          savedAtMs: nowMs,
+        },
+        monitoringCompletedMap: {
+          data: monitoringCompletedMapRef.current,
+          savedAtMs: nowMs,
+        },
+        session: {
+          profile: persistedProf,
+          isLoggedOut: isLoggedOutRef.current,
+          savedAtMs: nowMs,
+        },
+        meta,
+      });
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushNow();
+      }
+    };
+
+    window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushNow);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -1532,6 +2179,12 @@ export default function App() {
       );
     } catch {
       // ignore storage quota errors
+    }
+    if (offlineVaultHydratedRef.current) {
+      void saveSingleVaultKey('staffTargets', {
+        data: staffTargets,
+        savedAtMs: Date.now(),
+      });
     }
   }, [staffTargets]);
 
@@ -1544,6 +2197,12 @@ export default function App() {
     } catch {
       // ignore storage quota errors
     }
+    if (offlineVaultHydratedRef.current) {
+      void saveSingleVaultKey('managerAssignedTargets', {
+        data: managerAssignedTargets,
+        savedAtMs: Date.now(),
+      });
+    }
   }, [managerAssignedTargets]);
 
   useEffect(() => {
@@ -1555,10 +2214,25 @@ export default function App() {
     } catch {
       // ignore storage quota errors
     }
+    if (offlineVaultHydratedRef.current) {
+      void saveSingleVaultKey('staffMissions', {
+        data: staffMissions,
+        savedAtMs: Date.now(),
+      });
+    }
   }, [staffMissions]);
 
   // 1. Firebase Auth Listener
   useEffect(() => {
+    if (!isFirebaseConfigured) {
+      setIsCheckingSession(false);
+      if (!hasValidStoredSession()) {
+        isLoggedOutRef.current = true;
+        setIsLoggedOut(true);
+      }
+      return;
+    }
+
     let active = true;
     let initialSettled = false;
 
@@ -1614,21 +2288,35 @@ export default function App() {
         user.emailVerified === true;
 
       if (isBootstrap) {
+        const currentOwner = ownerConfigRef.current;
+        const currentOwnerEmail = (currentOwner.email || '').trim().toLowerCase();
+        const ownerTransferredElsewhere =
+          Boolean(currentOwnerEmail) &&
+          currentOwnerEmail !== BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+
         setIsCloudAdmin(true);
         setIsMsaFsaCloudDelegate(false);
-        setIsBranchManagerCloudMember(true);
+        setIsBranchManagerCloudMember(!ownerTransferredElsewhere);
         setCloudAccessStatus('ADMIN');
-        if (appliedAuthUidRef.current !== user.uid) {
+        if (
+          !isLoggedOutRef.current &&
+          !ownerTransferredElsewhere &&
+          appliedAuthUidRef.current !== user.uid
+        ) {
           appliedAuthUidRef.current = user.uid;
+          const resolvedName = (
+            currentOwner.name || DEFAULT_PROFILE.name
+          ).toUpperCase();
+          const resolvedNik = currentOwner.nik || DEFAULT_PROFILE.nik;
           setProfile((prev) => ({
             ...prev,
-            name: DEFAULT_PROFILE.name,
-            nik: DEFAULT_PROFILE.nik,
+            name: resolvedName,
+            nik: resolvedNik,
             position: DEFAULT_PROFILE.position,
-            idTitle: `${DEFAULT_PROFILE.nik} · Manager Cabang`,
+            idTitle: `${resolvedNik} · Manager Cabang`,
             role: DEFAULT_PROFILE.role,
             accessMode: 'FULL',
-            assignedStaff: DEFAULT_PROFILE.name,
+            assignedStaff: 'ALL',
           }));
         }
         finishInitialCheck();
@@ -1691,6 +2379,18 @@ export default function App() {
       if (!active) return;
       if (!adminLookupFailedOffline) {
         setIsCloudAdmin(false);
+      }
+      const signedInEmail = (user.email || '').trim().toLowerCase();
+      const activeOwnerEmail = (ownerConfigRef.current.email || '')
+        .trim()
+        .toLowerCase();
+      if (
+        user.emailVerified === true &&
+        signedInEmail &&
+        activeOwnerEmail &&
+        signedInEmail === activeOwnerEmail
+      ) {
+        setIsBranchManagerCloudMember(true);
       }
       finishInitialCheck();
     });
@@ -2017,12 +2717,30 @@ export default function App() {
       cloudAccessStatus === 'APPROVED' &&
       isTamuProfile(profile)
   );
+  const activeCloudEmailNorm = (cloudUser?.email || '').trim().toLowerCase();
+  const activeOwnerEmailNorm = (ownerConfig.email || '').trim().toLowerCase();
+  const activeOwnerNikNorm = normalizeNikText(ownerConfig.nik);
+  const profileMatchesOwnerNik =
+    Boolean(activeOwnerNikNorm) &&
+    normalizeNikText(profile.nik) === activeOwnerNikNorm;
+  const isOwnerRoleProfile =
+    !isTamuProfile(profile) &&
+    !isMsaOrFsaProfile(profile) &&
+    !isAsmenProfile(profile) &&
+    (profileMatchesOwnerNik || isManagerTitlePosition(profile.position));
+
   const isPrimaryOwner = cloudUser
-    ? isPrimaryBootstrapAdmin
-    : !isTamuProfile(profile) &&
-      !isMsaOrFsaProfile(profile) &&
-      !isAsmenProfile(profile) &&
-      normalizeNikText(profile.nik) === normalizeNikText(ownerConfig.nik);
+    ? Boolean(
+        cloudUser.emailVerified !== false &&
+          ((isPrimaryBootstrapAdmin &&
+            (!activeOwnerEmailNorm ||
+              activeOwnerEmailNorm === BOOTSTRAP_ADMIN_EMAIL.toLowerCase())) ||
+            (Boolean(activeOwnerEmailNorm) &&
+              activeCloudEmailNorm === activeOwnerEmailNorm &&
+              isOwnerRoleProfile) ||
+            (isBranchManagerCloudMember && profileMatchesOwnerNik))
+      )
+    : isOwnerRoleProfile && profileMatchesOwnerNik;
 
   // 3. Branch Data Real-Time Sync (Admin, MSA/FSA Delegate & Approved Members)
   useEffect(() => {
@@ -2050,6 +2768,13 @@ export default function App() {
               return;
             }
             if (!snap.exists()) {
+              // Jangan pernah menghapus data lokal yang sudah tersimpan jika snapshot berasal dari cache/offline
+              if (
+                snap.metadata.fromCache ||
+                (typeof navigator !== 'undefined' && !navigator.onLine)
+              ) {
+                return;
+              }
               setExcelData((prev) => {
                 const nextSheets: ExcelSheetsMap = {
                   ...prev.sheets,
@@ -2106,6 +2831,68 @@ export default function App() {
         )
       );
     });
+
+    // b2. branchSheets/PROGRES_TAHUNAN (data rekap progres tahunan antar-bulan, terpisah dari Progres Berjalan)
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'branchSheets', ANNUAL_PROGRESS_DOC_ID),
+        (snap) => {
+          if (
+            hasUnsharedAnnualDraftRef.current &&
+            canKeepLocalDraftRef.current
+          ) {
+            return;
+          }
+          if (!snap.exists()) {
+            if (
+              snap.metadata.fromCache ||
+              (typeof navigator !== 'undefined' && !navigator.onLine)
+            ) {
+              return;
+            }
+            const emptyAnnual = createEmptyAnnualProgressData();
+            setAnnualProgressData(emptyAnnual);
+            try {
+              localStorage.removeItem('mybranch_annual_progress_v1');
+            } catch {
+              // ignore storage errors
+            }
+            return;
+          }
+          const parsed = deserializeAnnualProgressFromCloudDoc(
+            snap.data() as {
+              fileName?: unknown;
+              uploadedAtLabel?: unknown;
+              rows?: unknown;
+            }
+          );
+          if (parsed) {
+            setAnnualProgressData(parsed);
+            try {
+              localStorage.setItem(
+                'mybranch_annual_progress_v1',
+                JSON.stringify(parsed)
+              );
+            } catch {
+              // ignore storage quota errors
+            }
+            const nowMs = Date.now();
+            void saveSingleVaultKey('annualProgressData', {
+              data: parsed,
+              savedAtMs: nowMs,
+              savedAtLabel: formatOfflineTimestamp(nowMs),
+            });
+          }
+        },
+        (error) => {
+          handleFirestoreError(
+            error,
+            OperationType.GET,
+            `branchSheets/${ANNUAL_PROGRESS_DOC_ID}`
+          );
+        }
+      )
+    );
 
     // c. admState/checklist & d. completionLogs dikelola oleh listener real-time khusus di bawah (mendukung Google Auth + Kode Akses + auto-reconnect PWA)
 
@@ -2310,12 +3097,22 @@ export default function App() {
               }
               return;
             }
-            if (isPrimaryBootstrapAdmin && !accessCodeBootstrappedRef.current) {
+            if (
+              isPrimaryOwner &&
+              !accessCodeBootstrappedRef.current &&
+              branchAccessCodeRef.current.trim().length >= 3 &&
+              ownerConfigRef.current.nik.trim() !== ''
+            ) {
               accessCodeBootstrappedRef.current = true;
+              const activeEmailForCode =
+                ownerConfigRef.current.email ||
+                cloudUser.email ||
+                BOOTSTRAP_ADMIN_EMAIL;
               void saveAccessCodeToCloud({
                 uid: cloudUser.uid,
-                nextCode: branchAccessCodeRef.current || DEFAULT_ACCESS_CODE,
-                ownerEmail: BOOTSTRAP_ADMIN_EMAIL,
+                nextCode: branchAccessCodeRef.current,
+                ownerEmail: activeEmailForCode,
+                preserveExistingOwnerHash: true,
               }).catch((err) => console.error(err));
             }
           },
@@ -2325,10 +3122,17 @@ export default function App() {
         )
       );
 
-      // Ensure active Owner is indexed in staffDirectory & staffLoginIndex (Bootstrap Admin only)
-      if (isPrimaryBootstrapAdmin && !ownerDirectoryBootstrappedRef.current) {
+      // Ensure active Owner is indexed in staffDirectory & staffLoginIndex without overwriting transferred owners
+      if (
+        isPrimaryOwner &&
+        !ownerDirectoryBootstrappedRef.current &&
+        ownerConfigRef.current.nik.trim() !== '' &&
+        ownerConfigRef.current.name.trim() !== ''
+      ) {
         ownerDirectoryBootstrappedRef.current = true;
         const activeOwner = ownerConfigRef.current;
+        const resolvedOwnerMail =
+          activeOwner.email || cloudUser.email || BOOTSTRAP_ADMIN_EMAIL;
         void upsertStaffDirectoryInCloud({
           nik: activeOwner.nik,
           name: activeOwner.name,
@@ -2337,8 +3141,8 @@ export default function App() {
           assignedStaff: 'ALL',
           savedSession: true,
           isOwner: true,
-          email: BOOTSTRAP_ADMIN_EMAIL,
-          ownerEmail: BOOTSTRAP_ADMIN_EMAIL,
+          email: resolvedOwnerMail,
+          ownerEmail: resolvedOwnerMail,
         }).catch((err) => console.error(err));
       }
 
@@ -2490,6 +3294,13 @@ export default function App() {
           where('createdByUid', '==', cloudUser.uid)
         ),
         (snap) => {
+          if (
+            snap.empty &&
+            (snap.metadata.fromCache ||
+              (typeof navigator !== 'undefined' && !navigator.onLine))
+          ) {
+            return;
+          }
           ownTargetsCache = snap.docs.map(mapTargetDoc);
           mergeAndSetTargets();
         },
@@ -2507,6 +3318,13 @@ export default function App() {
             where('sentToAdminEmail', '==', BOOTSTRAP_ADMIN_EMAIL)
           ),
           (snap) => {
+            if (
+              snap.empty &&
+              (snap.metadata.fromCache ||
+                (typeof navigator !== 'undefined' && !navigator.onLine))
+            ) {
+              return;
+            }
             sentTargetsCache = snap.docs.map(mapTargetDoc);
             mergeAndSetTargets();
           },
@@ -2522,6 +3340,13 @@ export default function App() {
       onSnapshot(
         collection(db, 'staffMissions'),
         (snap) => {
+          if (
+            snap.empty &&
+            (snap.metadata.fromCache ||
+              (typeof navigator !== 'undefined' && !navigator.onLine))
+          ) {
+            return;
+          }
           const nextMap: Record<string, StaffMissionBoard> = {};
           snap.docs.forEach((d) => {
             const raw = d.data();
@@ -2601,6 +3426,53 @@ export default function App() {
 
   const applyBranchConfigData = useCallback(
     (data: Record<string, unknown>, currentUid?: string | null) => {
+      const cloudOwnerEmail =
+        typeof data.ownerEmail === 'string'
+          ? data.ownerEmail.trim().toLowerCase()
+          : '';
+      const cloudOwnerNik =
+        typeof data.ownerNik === 'string' ? data.ownerNik.trim() : '';
+      const cloudOwnerName =
+        typeof data.ownerName === 'string'
+          ? data.ownerName.trim().toUpperCase()
+          : '';
+      const hasCloudBranchName = typeof data.branchName === 'string';
+      const cloudBranchName = hasCloudBranchName
+        ? (data.branchName as string).trim().slice(0, 120)
+        : '';
+      if (cloudOwnerEmail && cloudOwnerNik && cloudOwnerName) {
+        const cur = ownerConfigRef.current;
+        const resolvedBranchName = hasCloudBranchName
+          ? cloudBranchName
+          : cur.branchName || '';
+        if (
+          cur.email?.trim().toLowerCase() !== cloudOwnerEmail ||
+          cur.nik.trim() !== cloudOwnerNik ||
+          cur.name.trim().toUpperCase() !== cloudOwnerName ||
+          (cur.branchName || '').trim() !== resolvedBranchName
+        ) {
+          const syncedOwner: OwnerConfig = {
+            nik: cloudOwnerNik,
+            name: cloudOwnerName,
+            email: cloudOwnerEmail,
+            ...(resolvedBranchName ? { branchName: resolvedBranchName } : {}),
+          };
+          ownerConfigRef.current = syncedOwner;
+          setOwnerConfig(syncedOwner);
+          setIsBranchRegistered(true);
+          safeWriteLocalStorage(BRANCH_REGISTERED_STORAGE_KEY, '1');
+        }
+      } else if (hasCloudBranchName) {
+        const cur = ownerConfigRef.current;
+        if ((cur.branchName || '').trim() !== cloudBranchName) {
+          const syncedOwner: OwnerConfig = {
+            ...cur,
+            branchName: cloudBranchName,
+          };
+          ownerConfigRef.current = syncedOwner;
+          setOwnerConfig(syncedOwner);
+        }
+      }
       if (Array.isArray(data.branchNotes)) {
         setBranchNotes(data.branchNotes as string[]);
       }
@@ -2935,6 +3807,12 @@ export default function App() {
     const unsubAdm = onSnapshot(
       doc(db, 'admState', 'checklist'),
       (snap) => {
+        const isOfflineCacheSnap =
+          snap.metadata.fromCache ||
+          (typeof navigator !== 'undefined' && !navigator.onLine);
+        if (!snap.exists() && isOfflineCacheSnap) {
+          return;
+        }
         const pendingLocal = getPendingAdmEntriesMap();
         const serverItems =
           snap.exists() &&
@@ -2943,6 +3821,13 @@ export default function App() {
             ? (snap.data().items as AdmChecklistMap)
             : {};
         setAdmChecklist((prev) => {
+          if (
+            isOfflineCacheSnap &&
+            Object.keys(serverItems).length === 0 &&
+            Object.keys(prev).length > 0
+          ) {
+            return { ...prev, ...pendingLocal };
+          }
           const merged: AdmChecklistMap = {
             ...serverItems,
             ...pendingLocal,
@@ -2980,6 +3865,13 @@ export default function App() {
     const unsubLogs = onSnapshot(
       logsQuery,
       (snap) => {
+        if (
+          snap.empty &&
+          (snap.metadata.fromCache ||
+            (typeof navigator !== 'undefined' && !navigator.onLine))
+        ) {
+          return;
+        }
         const parsed: CloudCompletionLogEntry[] = snap.docs.map((d, idx) => {
           const raw = d.data();
           const createdAtMs = timestampToMs(raw.createdAt);
@@ -3210,6 +4102,13 @@ export default function App() {
     const unsub = onSnapshot(
       targetsQuery,
       (snap) => {
+        if (
+          snap.empty &&
+          (snap.metadata.fromCache ||
+            (typeof navigator !== 'undefined' && !navigator.onLine))
+        ) {
+          return;
+        }
         const mapped: ManagerAssignedTarget[] = snap.docs.map((d) => {
           const raw = d.data();
           return {
@@ -3305,20 +4204,46 @@ export default function App() {
     }
   }, [staffList, staffAccessOverrides, isLoggedOut, ownerConfig.nik]);
 
-  const handleConnectGoogleForLogin = async () => {
+  const handleConnectGoogleForLogin = async (): Promise<ConnectGoogleResult> => {
+    if (!isFirebaseConfigured) {
+      const msg =
+        firebaseConfigIssue ||
+        'Konfigurasi Firebase belum aktif. Lanjutkan dengan Email terdaftar (Mode Lokal).';
+      showToast('Firebase Belum Terhubung', msg, 'warning');
+      return {
+        ok: false,
+        errorTitle: 'Firebase Belum Terhubung',
+        errorMessage: msg,
+        isConfigOrDomainIssue: true,
+      };
+    }
     try {
-      await signInWithPopup(auth, googleProvider);
+      const cred = await signInWithPopup(auth, googleProvider);
+      const email = (cred.user?.email || '').trim().toLowerCase();
       showToast(
         'Akun Google Terhubung',
         'Akun Google terverifikasi. Lengkapi data lainnya dan klik Masuk.'
       );
+      return { ok: true, email };
     } catch (err) {
       console.error('Google Sign-In error:', err);
+      const classified = classifyFirebaseAuthError(err);
       showToast(
-        'Gagal Menghubungkan Google',
-        'Pastikan popup login tidak diblokir browser dan coba lagi.',
-        'error'
+        classified.title,
+        classified.message,
+        classified.isCancelled
+          ? 'info'
+          : classified.isConfigOrDomainIssue
+          ? 'warning'
+          : 'error'
       );
+      return {
+        ok: false,
+        errorTitle: classified.title,
+        errorMessage: classified.message,
+        isConfigOrDomainIssue: classified.isConfigOrDomainIssue,
+        isCancelled: classified.isCancelled,
+      };
     }
   };
 
@@ -3334,7 +4259,7 @@ export default function App() {
           APP_STORAGE_KEY,
           JSON.stringify({
             ...parsedApp,
-            profile: { ...DEFAULT_PROFILE, saveSession: false },
+            profile: { ...EMPTY_LOGGED_OUT_PROFILE },
           })
         );
       }
@@ -3354,11 +4279,14 @@ export default function App() {
       console.error('Logout signOut error:', err);
     }
 
+    void clearSessionInVault(EMPTY_LOGGED_OUT_PROFILE);
     void clearBackgroundSyncConfig();
     reminderKeyShownRef.current = '';
     touchedLoginUidRef.current = null;
     appliedAuthUidRef.current = null;
     autoBoundDirUidRef.current = null;
+    accessCodeBootstrappedRef.current = false;
+    ownerDirectoryBootstrappedRef.current = false;
     setCloudUser(null);
     setFirebaseIdToken('');
     setIsCloudAdmin(false);
@@ -3368,7 +4296,7 @@ export default function App() {
     setPreviewReturnProfile(null);
     previewReturnProfileRef.current = null;
     setCloudAccessStatus('GUEST');
-    setProfile({ ...DEFAULT_PROFILE, saveSession: false, isLocalPreview: undefined });
+    setProfile({ ...EMPTY_LOGGED_OUT_PROFILE });
     const freshRoot: AppHistoryState = { ...ROOT_NAV_STATE };
     navStackRef.current = [freshRoot];
     window.history.replaceState(freshRoot, '');
@@ -3376,7 +4304,7 @@ export default function App() {
     setIsLoggedOut(true);
     showToast(
       'Logout Berhasil',
-      'Silakan login kembali untuk masuk ke aplikasi.',
+      'Sesi telah ditutup. Silakan login kembali untuk masuk ke aplikasi.',
       'info'
     );
   };
@@ -3464,6 +4392,7 @@ export default function App() {
       parThresholds?: ParThresholdsConfig;
       tableCustomizations?: TableCustomizationsMap;
       staffAccessOverrides?: StaffAccessOverridesMap;
+      branchName?: string;
     }): Promise<{ ok: boolean; localOnly?: boolean; errorSummary?: string }> => {
       if (!cloudUser || !isCloudManagerCapable) {
         return { ok: true, localOnly: true };
@@ -3525,6 +4454,22 @@ export default function App() {
           customObrolanScripts: customObrolanScriptsRef.current,
           staffAccessOverrides:
             overrides?.staffAccessOverrides ?? staffAccessOverridesRef.current,
+          ...(isPrimaryOwner && ownerConfig.email?.trim()
+            ? {
+                ownerEmail: ownerConfig.email.trim().toLowerCase(),
+                ownerNik: ownerConfig.nik.trim(),
+                ownerName: ownerConfig.name.trim().toUpperCase(),
+                ...(overrides?.branchName !== undefined ||
+                ownerConfigRef.current.branchName !== undefined
+                  ? {
+                      branchName:
+                        overrides?.branchName ??
+                        ownerConfigRef.current.branchName ??
+                        '',
+                    }
+                  : {}),
+              }
+            : {}),
         });
         return { ok: true };
       } catch (err) {
@@ -3960,11 +4905,39 @@ export default function App() {
           // ignore storage quota errors
         }
 
-        // Tahap 1: simpan hanya di localStorage perangkat Pemilik/Manajer (0 KB tulis ke Firebase)
+        // Tahap 1: simpan langsung ke penyimpanan lokal persisten (IndexedDB + localStorage) perangkat Pemilik/Manajer (0 KB tulis ke Firebase)
+        userModifiedExcelInSessionRef.current = true;
+        offlineVaultHydratedRef.current = true;
         setBroadcastError(null);
         setExcelData(nextExcel);
         setAdmChecklist(carryover.nextChecklist);
         setProfile(nextProfile);
+        const uploadedNowMs = Date.now();
+        const uploadedSavedLabel = formatOfflineTimestamp(uploadedNowMs);
+        const uploadedRowsCount = countExcelDataRows(nextExcel);
+        const uploadedMeta: OfflineStorageMeta = {
+          savedAtMs: uploadedNowMs,
+          savedAtLabel: uploadedSavedLabel,
+          fileName: nextExcel.fileName,
+          uploadedAt: nextExcel.uploadedAt,
+          totalRows: uploadedRowsCount,
+          storageEngine: 'indexeddb',
+        };
+        writeOfflineMetaToLocalStorage(uploadedMeta);
+        setOfflineStorageMeta(uploadedMeta);
+        void saveOfflineVaultBatch({
+          excelData: {
+            data: nextExcel,
+            savedAtMs: uploadedNowMs,
+            savedAtLabel: uploadedSavedLabel,
+            totalRows: uploadedRowsCount,
+          },
+          admChecklist: {
+            data: carryover.nextChecklist,
+            savedAtMs: uploadedNowMs,
+          },
+          meta: uploadedMeta,
+        });
 
         const carryoverInfo =
           carryover.carriedOverCount > 0
@@ -3991,12 +4964,117 @@ export default function App() {
     reader.readAsArrayBuffer(file);
   };
 
+  const handleUploadAnnualExcelFile = (file: File) => {
+    if (isTamuProfile(profile)) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const buffer = e.target?.result as ArrayBuffer;
+        if (!buffer) return;
+        const timeStr = formatUploadDateTime();
+        const parsed = parseAnnualProgressWorkbook(buffer, file.name, timeStr);
+        const detectedMonthSheets = parsed.months.filter((m) =>
+          Boolean(m.sheetName)
+        );
+        const hasAnyAnnualSource =
+          detectedMonthSheets.length > 0 ||
+          Boolean(parsed.rekapBulananSheetName) ||
+          Boolean(parsed.rekapStafSheetName);
+        if (!hasAnyAnnualSource) {
+          showToast(
+            'Sheet Bulanan Tidak Ditemukan',
+            'File tidak memuat sheet bulanan (JANUARI–DESEMBER), REKAP, atau REKAP STAF. Gunakan mode "Progres Berjalan" untuk file operasional harian/bulanan.',
+            'warning'
+          );
+          return;
+        }
+
+        userModifiedAnnualInSessionRef.current = true;
+        hasUnsharedAnnualDraftRef.current = true;
+        offlineVaultHydratedRef.current = true;
+        setBroadcastError(null);
+        setAnnualProgressData(parsed);
+
+        try {
+          localStorage.setItem(
+            'mybranch_annual_progress_v1',
+            JSON.stringify(parsed)
+          );
+        } catch {
+          // ignore storage quota errors; IndexedDB tetap menyimpan penuh
+        }
+        const nowMs = Date.now();
+        void saveSingleVaultKey('annualProgressData', {
+          data: parsed,
+          savedAtMs: nowMs,
+          savedAtLabel: formatOfflineTimestamp(nowMs),
+        });
+
+        const populatedLabels = parsed.months
+          .filter((m) => m.hasData)
+          .map((m) => m.monthLabel);
+        const summaryText =
+          populatedLabels.length > 0
+            ? `${populatedLabels.length} bulan terisi (${populatedLabels.join(', ')}).`
+            : 'Seluruh sheet bulan terdeteksi masih kosong (belum ada angka capaian).';
+
+        showToast(
+          'Progres Tahunan Terbaca',
+          `File "${file.name}" siap dianalisa tanpa menimpa Progres Berjalan. ${summaryText} Klik "Bagikan ke Staf" agar staf juga dapat melihatnya.`
+        );
+      } catch (err) {
+        console.error(err);
+        showToast(
+          'Gagal Membaca File Tahunan',
+          'Pastikan format file Progres Tahunan adalah .xlsx atau .xls yang valid.',
+          'error'
+        );
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  };
+
+  const handleClearAnnualProgressData = async () => {
+    if (isTamuProfile(profile)) return;
+    const emptyAnnual = createEmptyAnnualProgressData();
+    userModifiedAnnualInSessionRef.current = true;
+    hasUnsharedAnnualDraftRef.current = false;
+    setAnnualProgressData(emptyAnnual);
+    try {
+      localStorage.removeItem('mybranch_annual_progress_v1');
+    } catch {
+      // ignore storage errors
+    }
+    const nowMs = Date.now();
+    void saveSingleVaultKey('annualProgressData', {
+      data: emptyAnnual,
+      savedAtMs: nowMs,
+      savedAtLabel: formatOfflineTimestamp(nowMs),
+    });
+
+    if (cloudUser && isCloudManagerCapable && navigator.onLine) {
+      try {
+        await deleteAnnualProgressInCloud();
+      } catch (err) {
+        console.warn('Gagal menghapus PROGRES_TAHUNAN di cloud:', err);
+      }
+    }
+
+    showToast(
+      'Data Progres Tahunan Dihapus',
+      'Data rekap tahunan antar-bulan telah dikosongkan. Data Progres Berjalan dan pengaturan cabang lainnya tetap aman.',
+      'info'
+    );
+  };
+
   const handleBroadcastResultsToStaff = async () => {
     if (isTamuProfile(profile)) return;
-    if (!excelData.fileName) {
+    const hasOperationalData = Boolean(excelData.fileName);
+    const hasAnnualData = Boolean(annualProgressData.fileName);
+    if (!hasOperationalData && !hasAnnualData) {
       showToast(
         'Belum Ada Data Laporan',
-        'Unggah file Excel terlebih dahulu sebelum membagikan hasil ke staf.',
+        'Unggah file Progres Berjalan atau Progres Tahunan terlebih dahulu sebelum membagikan hasil ke staf.',
         'warning'
       );
       return;
@@ -4063,93 +5141,142 @@ export default function App() {
         monitoringColumns,
       });
 
-      const broadcastTasks: Promise<unknown>[] = [
-        saveBranchConfigToCloud({
-          uid: cloudUser.uid,
-          profile: cloudConfigProfile,
-          excelData: nextExcel,
-          branchNotes,
-          marginTables,
-          notificationSound: notificationSettings.sound,
-          lainLainRange,
-          monitoringColumns,
-          parColumns,
-          pencairanColumns,
-          bulananConfig,
-          tahunanConfig,
-          parThresholds,
-          tableCustomizations,
-          shareRevision,
-          sharedAtLabel,
-          sharedByName,
-        }),
-        saveBranchSheetsToCloud({
-          uid: cloudUser.uid,
-          excelData: nextExcel,
-        }),
-      ];
+      const nextAnnual: AnnualProgressData | null = hasAnnualData
+        ? {
+            ...annualProgressData,
+            shareRevision,
+            sharedAtLabel,
+            sharedByName,
+          }
+        : null;
 
-      if (
-        finalCarryover.carriedOverCount > 0 ||
-        finalCarryover.excelOkeCount > 0
-      ) {
+      const broadcastTasks: Promise<unknown>[] = [];
+
+      if (hasOperationalData) {
         broadcastTasks.push(
-          saveAdmChecklistToCloud({
+          saveBranchConfigToCloud({
             uid: cloudUser.uid,
-            items: finalCarryover.nextChecklist,
+            profile: cloudConfigProfile,
+            excelData: nextExcel,
+            branchNotes,
+            marginTables,
+            notificationSound: notificationSettings.sound,
+            lainLainRange,
+            monitoringColumns,
+            parColumns,
+            pencairanColumns,
+            bulananConfig,
+            tahunanConfig,
+            parThresholds,
+            tableCustomizations,
+            shareRevision,
+            sharedAtLabel,
+            sharedByName,
+          }),
+          saveBranchSheetsToCloud({
+            uid: cloudUser.uid,
+            excelData: nextExcel,
           })
         );
+
+        if (
+          finalCarryover.carriedOverCount > 0 ||
+          finalCarryover.excelOkeCount > 0
+        ) {
+          broadcastTasks.push(
+            saveAdmChecklistToCloud({
+              uid: cloudUser.uid,
+              items: finalCarryover.nextChecklist,
+            })
+          );
+        }
+        if (Object.keys(finalCarryover.registryUpserts).length > 0) {
+          broadcastTasks.push(
+            saveMonitoringCompletedUpsertsToCloud({
+              uid: cloudUser.uid,
+              upserts: finalCarryover.registryUpserts,
+            })
+          );
+        }
       }
-      if (Object.keys(finalCarryover.registryUpserts).length > 0) {
+
+      if (nextAnnual) {
         broadcastTasks.push(
-          saveMonitoringCompletedUpsertsToCloud({
+          saveAnnualProgressToCloud({
             uid: cloudUser.uid,
-            upserts: finalCarryover.registryUpserts,
+            annualData: nextAnnual,
           })
         );
       }
 
       await Promise.all(broadcastTasks);
 
-      hasUnsharedExcelDraftRef.current = false;
-      lastSeenShareRevisionRef.current = shareRevision;
-      lastPublishedExcelMetaRef.current = {
-        fileName: nextExcel.fileName,
-        uploadedAt: nextExcel.uploadedAt,
-        shareRevision,
-        sharedAtLabel,
-        sharedByName,
-        lastUpdate: nextProfile.lastUpdate,
-      };
-      try {
-        localStorage.removeItem(UNSHARED_EXCEL_DRAFT_STORAGE_KEY);
-        localStorage.setItem(LAST_SHARE_REV_STORAGE_KEY, String(shareRevision));
-      } catch {
-        // ignore storage quota errors
+      if (hasOperationalData) {
+        hasUnsharedExcelDraftRef.current = false;
+        lastSeenShareRevisionRef.current = shareRevision;
+        lastPublishedExcelMetaRef.current = {
+          fileName: nextExcel.fileName,
+          uploadedAt: nextExcel.uploadedAt,
+          shareRevision,
+          sharedAtLabel,
+          sharedByName,
+          lastUpdate: nextProfile.lastUpdate,
+        };
+        try {
+          localStorage.removeItem(UNSHARED_EXCEL_DRAFT_STORAGE_KEY);
+          localStorage.setItem(LAST_SHARE_REV_STORAGE_KEY, String(shareRevision));
+        } catch {
+          // ignore storage quota errors
+        }
+        setExcelData(nextExcel);
+        setAdmChecklist(finalCarryover.nextChecklist);
+        if (
+          Object.keys(remoteRegistry).length > 0 ||
+          Object.keys(finalCarryover.registryUpserts).length > 0
+        ) {
+          setMonitoringCompletedMap({
+            ...latestRegistry,
+            ...finalCarryover.registryUpserts,
+          });
+        }
+        setProfile(nextProfile);
+      }
+
+      if (nextAnnual) {
+        hasUnsharedAnnualDraftRef.current = false;
+        setAnnualProgressData(nextAnnual);
+        try {
+          localStorage.setItem(
+            'mybranch_annual_progress_v1',
+            JSON.stringify(nextAnnual)
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+        const nowMs = Date.now();
+        void saveSingleVaultKey('annualProgressData', {
+          data: nextAnnual,
+          savedAtMs: nowMs,
+          savedAtLabel: formatOfflineTimestamp(nowMs),
+        });
       }
 
       setBroadcastError(null);
-      setExcelData(nextExcel);
-      setAdmChecklist(finalCarryover.nextChecklist);
-      if (
-        Object.keys(remoteRegistry).length > 0 ||
-        Object.keys(finalCarryover.registryUpserts).length > 0
-      ) {
-        setMonitoringCompletedMap({
-          ...latestRegistry,
-          ...finalCarryover.registryUpserts,
-        });
-      }
-      setProfile(nextProfile);
 
       const carryoverMsg =
-        finalCarryover.carriedOverCount > 0
+        hasOperationalData && finalCarryover.carriedOverCount > 0
           ? ` ${finalCarryover.carriedOverCount} item monitoring OKE & catatannya otomatis dipertahankan.`
           : '';
+      const sharedNames = [
+        hasOperationalData ? `"${excelData.fileName}"` : '',
+        nextAnnual ? `Progres Tahunan "${nextAnnual.fileName}"` : '',
+      ]
+        .filter(Boolean)
+        .join(' & ');
 
       showToast(
         'Hasil Dibagikan ke Semua Staf',
-        `Pembaruan laporan "${excelData.fileName}" (${sharedAtLabel}) telah dikirim ke aplikasi seluruh staf.${carryoverMsg}`
+        `Pembaruan laporan ${sharedNames} (${sharedAtLabel}) telah dikirim ke aplikasi seluruh staf.${carryoverMsg}`
       );
     } catch (err) {
       console.error(err);
@@ -4280,6 +5407,8 @@ export default function App() {
       lastUpdate: '',
     };
 
+    userModifiedExcelInSessionRef.current = true;
+    offlineVaultHydratedRef.current = true;
     reminderKeyShownRef.current = '';
     lastSeenShareRevisionRef.current = 0;
     hasUnsharedExcelDraftRef.current = false;
@@ -4299,6 +5428,28 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
+    const resetNowMs = Date.now();
+    const resetMeta: OfflineStorageMeta = {
+      savedAtMs: resetNowMs,
+      savedAtLabel: formatOfflineTimestamp(resetNowMs),
+      fileName: '',
+      uploadedAt: '',
+      totalRows: 0,
+      storageEngine: 'indexeddb',
+    };
+    writeOfflineMetaToLocalStorage(resetMeta);
+    setOfflineStorageMeta(resetMeta);
+    void saveOfflineVaultBatch({
+      excelData: {
+        data: nextExcel,
+        savedAtMs: resetNowMs,
+        savedAtLabel: resetMeta.savedAtLabel,
+        totalRows: 0,
+      },
+      admChecklist: { data: {}, savedAtMs: resetNowMs },
+      admLocalDrafts: { data: {}, savedAtMs: resetNowMs },
+      meta: resetMeta,
+    });
 
     if (cloudUser && isCloudManagerCapable) {
       const cloudConfigProfile: UserProfile = isPrimaryBootstrapAdmin
@@ -5049,22 +6200,53 @@ export default function App() {
     }
   };
 
-  const handleUpdateOwner = ({
+  const handleUpdateOwner = async ({
     nik,
     name,
     email,
+    branchName,
+    accessCode,
+    mode = 'transfer',
   }: {
     nik: string;
     name: string;
     email?: string;
-  }): boolean => {
-    if (!isPrimaryOwner || (cloudUser && !isPrimaryBootstrapAdmin)) {
+    branchName?: string;
+    accessCode?: string;
+    mode?: 'email_only' | 'branch_only' | 'transfer';
+  }): Promise<boolean> => {
+    if (!isPrimaryOwner) {
       showToast(
         'Akses Pemilik Terkunci',
-        `Hak kepemilikan utama hanya dapat diubah oleh akun Google Manajer (${BOOTSTRAP_ADMIN_EMAIL}).`,
+        'Hak kepemilikan utama hanya dapat diubah oleh akun Manajer Cabang aktif.',
         'error'
       );
       return false;
+    }
+
+    const resolvedBranchName =
+      branchName !== undefined
+        ? branchName.trim().slice(0, 120)
+        : (ownerConfig.branchName || '').trim().slice(0, 120);
+
+    // Quick update for Nama Cabang only without altering credentials or ownership
+    if (mode === 'branch_only') {
+      const nextOwnerConfig: OwnerConfig = {
+        ...ownerConfig,
+        branchName: resolvedBranchName,
+      };
+      ownerConfigRef.current = nextOwnerConfig;
+      setOwnerConfig(nextOwnerConfig);
+      if (cloudUser && (isCloudManagerCapable || isPrimaryOwner)) {
+        await syncBranchConfigIfAdmin({ branchName: resolvedBranchName });
+      }
+      showToast(
+        'Nama Cabang Diperbarui',
+        resolvedBranchName
+          ? `Nama cabang aktif sekarang: ${resolvedBranchName}.`
+          : 'Nama cabang dikosongkan.'
+      );
+      return true;
     }
 
     const cleanNik = nik.trim();
@@ -5078,21 +6260,68 @@ export default function App() {
       );
       return false;
     }
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      showToast(
+        'Format Email Tidak Valid',
+        'Masukkan alamat email Google pemilik yang benar.',
+        'warning'
+      );
+      return false;
+    }
 
-    const prevOwnerNorm = normalizeNikText(ownerConfig.nik);
+    const normalizedNextAccessCode = accessCode
+      ? normalizeAccessCode(accessCode)
+      : '';
+    if (accessCode !== undefined && normalizedNextAccessCode.length < 3) {
+      showToast(
+        'Kode Akses Tidak Valid',
+        'Kode Akses Cabang minimal 3 karakter huruf atau angka.',
+        'warning'
+      );
+      return false;
+    }
+
+    const prevOwnerNik = ownerConfig.nik;
+    const prevOwnerName = ownerConfig.name;
+    const prevOwnerEmail = (
+      ownerConfig.email ||
+      cloudUser?.email ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    const prevOwnerNorm = normalizeNikText(prevOwnerNik);
     const nextOwnerNorm = normalizeNikText(cleanNik);
     const upperName = cleanName.toUpperCase();
     const resolvedOwnerEmail =
       cleanEmail ||
-      ownerConfig.email ||
-      cloudUser?.email?.toLowerCase() ||
-      BOOTSTRAP_ADMIN_EMAIL;
+      prevOwnerEmail ||
+      BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+    const activeSignedInEmail = (cloudUser?.email || '').trim().toLowerCase();
+    const emailTransferredToDifferentUser =
+      Boolean(activeSignedInEmail) &&
+      activeSignedInEmail !== resolvedOwnerEmail;
+    const effectiveAccessCode =
+      normalizedNextAccessCode.length >= 3
+        ? normalizedNextAccessCode
+        : branchAccessCode || DEFAULT_ACCESS_CODE;
+    const accessCodeChanged =
+      normalizedNextAccessCode.length >= 3 &&
+      normalizedNextAccessCode !== normalizeAccessCode(branchAccessCode);
 
-    setOwnerConfig({
+    const nextOwnerConfig: OwnerConfig = {
       nik: cleanNik,
-      name: cleanName,
+      name: upperName,
       email: resolvedOwnerEmail,
-    });
+      ...(resolvedBranchName ? { branchName: resolvedBranchName } : {}),
+    };
+    ownerConfigRef.current = nextOwnerConfig;
+    setOwnerConfig(nextOwnerConfig);
+    setIsBranchRegistered(true);
+    safeWriteLocalStorage(BRANCH_REGISTERED_STORAGE_KEY, '1');
+    if (accessCodeChanged) {
+      setBranchAccessCode(effectiveAccessCode);
+    }
 
     setStaffList((prev) => {
       const existingNewOwner = prev.find(
@@ -5122,13 +6351,20 @@ export default function App() {
             st.isOwner ||
             (prevOwnerNorm !== '' &&
               normalizeNikText(st.nik) === prevOwnerNorm);
-          if (!isPrevOwner) return st;
+          const hadConflictingEmail =
+            st.email?.trim().toLowerCase() === resolvedOwnerEmail;
+          if (!isPrevOwner && !hadConflictingEmail) return st;
           return {
             ...st,
             isOwner: false,
-            position:
-              st.position === 'MANAGER CABANG' ? 'ASMEN' : st.position,
-            team: st.team === 'MANAGER CABANG' ? 'ASMEN' : st.team,
+            ...(hadConflictingEmail ? { email: '' } : {}),
+            ...(isPrevOwner
+              ? {
+                  position:
+                    st.position === 'MANAGER CABANG' ? 'ASMEN' : st.position,
+                  team: st.team === 'MANAGER CABANG' ? 'ASMEN' : st.team,
+                }
+              : {}),
           };
         });
 
@@ -5159,46 +6395,98 @@ export default function App() {
     );
 
     const activeProfileNorm = normalizeNikText(profile.nik);
-    if (
-      activeProfileNorm === prevOwnerNorm ||
-      activeProfileNorm === nextOwnerNorm
+    if (!emailTransferredToDifferentUser) {
+      if (
+        activeProfileNorm === prevOwnerNorm ||
+        activeProfileNorm === nextOwnerNorm
+      ) {
+        const updatedSelfProfile: UserProfile = {
+          ...profile,
+          name: upperName,
+          nik: cleanNik,
+          position: 'MANAGER CABANG',
+          idTitle: `${cleanNik} · Manager Cabang`,
+          role: 'Manager Cabang',
+          accessMode: 'FULL',
+          assignedStaff: 'ALL',
+        };
+        setProfile(updatedSelfProfile);
+        if (updatedSelfProfile.saveSession !== false) {
+          safeWriteLocalStorage(
+            SESSION_STORAGE_KEY,
+            JSON.stringify({
+              profile: updatedSelfProfile,
+              savedAt: new Date().toISOString(),
+            })
+          );
+        }
+      }
+    } else if (
+      prevOwnerNorm !== nextOwnerNorm &&
+      activeProfileNorm === prevOwnerNorm
     ) {
-      setProfile((prev) => ({
-        ...prev,
-        name: upperName,
-        nik: cleanNik,
-        position: 'MANAGER CABANG',
-        idTitle: `${cleanNik} · Manager Cabang`,
-        role: 'Manager Cabang',
+      // Previous manager transferred ownership to another staff member -> demote active session cleanly to ASMEN
+      const demotedSelfProfile: UserProfile = {
+        ...profile,
+        position: 'ASMEN',
+        idTitle: `${profile.nik} · ASMEN`,
+        role: 'ASMEN (Akses Full)',
         accessMode: 'FULL',
         assignedStaff: 'ALL',
-      }));
+      };
+      setProfile(demotedSelfProfile);
+      setIsBranchManagerCloudMember(false);
+      if (demotedSelfProfile.saveSession !== false) {
+        safeWriteLocalStorage(
+          SESSION_STORAGE_KEY,
+          JSON.stringify({
+            profile: demotedSelfProfile,
+            savedAt: new Date().toISOString(),
+          })
+        );
+      }
     }
 
-    if (cloudUser && cloudAccessStatus === 'ADMIN') {
-      void upsertStaffDirectoryInCloud({
-        nik: cleanNik,
-        name: upperName,
-        position: 'MANAGER CABANG',
-        accessMode: 'FULL',
-        assignedStaff: 'ALL',
-        savedSession: true,
-        isOwner: true,
-        email: resolvedOwnerEmail,
-        ownerEmail: resolvedOwnerEmail,
-      }).catch((err) => console.error(err));
-
-      void saveAccessCodeToCloud({
-        uid: cloudUser.uid,
-        nextCode: branchAccessCode,
-        ownerEmail: resolvedOwnerEmail,
-      }).catch((err) => console.error(err));
+    let cloudSynced = false;
+    if (cloudUser && (isCloudManagerCapable || isPrimaryOwner)) {
+      const transferRes = await transferBranchOwnershipInCloud({
+        actorUid: cloudUser.uid,
+        prevNik: prevOwnerNik,
+        prevName: prevOwnerName,
+        prevEmail: prevOwnerEmail,
+        nextNik: cleanNik,
+        nextName: upperName,
+        nextEmail: resolvedOwnerEmail,
+        branchName: resolvedBranchName,
+        accessCode: effectiveAccessCode,
+        updateAccessCode: accessCodeChanged,
+      });
+      cloudSynced = transferRes.synced;
     }
 
-    showToast(
-      'Data Pemilik Diperbarui',
-      `Pemilik aktif sekarang: ${cleanName} (NIK: ${cleanNik}) sebagai Manager Cabang.`
-    );
+    if (mode === 'email_only') {
+      if (emailTransferredToDifferentUser) {
+        showToast(
+          'Email Pemilik Diperbarui',
+          `Email pemilik aktif sekarang: ${resolvedOwnerEmail}. Data cabang tetap aman. Silakan Logout lalu Login dengan email baru tersebut${cloudSynced ? '' : ' (tersimpan lokal)'}.`
+        );
+      } else {
+        showToast(
+          'Email Pemilik Diperbarui',
+          `Email pemilik aktif sekarang: ${resolvedOwnerEmail}${resolvedBranchName ? ` · ${resolvedBranchName}` : ''}.`
+        );
+      }
+    } else if (emailTransferredToDifferentUser) {
+      showToast(
+        'Kepemilikan Cabang Dipindahkan',
+        `Pemilik aktif sekarang: ${upperName} (${resolvedOwnerEmail})${accessCodeChanged ? ` · Kode Akses: ${effectiveAccessCode}` : ''}. Silakan Logout lalu Login dengan akun Pemilik baru${cloudSynced ? '' : ' (tersimpan lokal)'}.`
+      );
+    } else {
+      showToast(
+        'Data Pemilik Diperbarui',
+        `Pemilik aktif sekarang: ${upperName} (NIK: ${cleanNik})${accessCodeChanged ? ` · Kode Akses: ${effectiveAccessCode}` : ''}.`
+      );
+    }
     return true;
   };
 
@@ -5219,14 +6507,17 @@ export default function App() {
     const prevCode = branchAccessCode;
     setBranchAccessCode(cleanCode);
 
-    if (cloudUser && isCloudManagerCapable) {
+    if (cloudUser && (isCloudManagerCapable || isPrimaryOwner)) {
       try {
         await saveAccessCodeToCloud({
           uid: cloudUser.uid,
           nextCode: cleanCode,
           prevCode,
-          ownerEmail: BOOTSTRAP_ADMIN_EMAIL,
-          preserveExistingOwnerHash: !isPrimaryBootstrapAdmin,
+          ownerEmail:
+            ownerConfigRef.current.email ||
+            cloudUser.email ||
+            BOOTSTRAP_ADMIN_EMAIL,
+          preserveExistingOwnerHash: true,
         });
       } catch (err) {
         console.error(err);
@@ -5251,13 +6542,14 @@ export default function App() {
     const activeEmail = (cloudUser?.email || auth.currentUser?.email || '')
       .trim()
       .toLowerCase();
-    const isBootstrapConnected =
-      Boolean(activeUid) && activeEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+    const canRepairIndexes =
+      Boolean(activeUid) &&
+      (isPrimaryOwner || activeEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase());
 
-    if (!isBootstrapConnected) {
+    if (!canRepairIndexes) {
       showToast(
         'Khusus Akun Google Manajer Utama',
-        `Masuk dengan akun Google Admin Utama (${BOOTSTRAP_ADMIN_EMAIL}) untuk memperbaiki indeks login.`,
+        'Masuk dengan akun Google Manajer Cabang aktif untuk memperbaiki indeks login.',
         'warning'
       );
       return null;
@@ -5268,6 +6560,7 @@ export default function App() {
         uid: activeUid,
         ownerNikFallback: ownerConfig.nik,
         ownerNameFallback: ownerConfig.name,
+        ownerEmailFallback: ownerConfig.email || activeEmail,
         accessCodeFallback: branchAccessCode,
         localStaffList: staffList,
       });
@@ -5278,7 +6571,8 @@ export default function App() {
       const nextOwnerConfig: OwnerConfig = {
         nik: result.ownerNik || ownerConfig.nik,
         name: result.ownerName || ownerConfig.name,
-        email: result.ownerEmail || BOOTSTRAP_ADMIN_EMAIL,
+        email: result.ownerEmail || ownerConfig.email || activeEmail,
+        ...(ownerConfig.branchName ? { branchName: ownerConfig.branchName } : {}),
       };
       ownerConfigRef.current = nextOwnerConfig;
       setOwnerConfig(nextOwnerConfig);
@@ -5684,6 +6978,11 @@ export default function App() {
         : boundNikSet.has(normNik)
         ? 'Terhubung'
         : '-';
+      const activeOwnerEmailNorm = (
+        ownerConfig.email || BOOTSTRAP_ADMIN_EMAIL
+      )
+        .trim()
+        .toLowerCase();
       mergedByNik.set(normNik, {
         nik: prev?.nik || cleanNik,
         name: cleanName || prev?.name || '',
@@ -5692,17 +6991,24 @@ export default function App() {
         isOwner:
           Boolean(prev?.isOwner) ||
           normNik === ownerNorm ||
-          memberEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase(),
+          (Boolean(activeOwnerEmailNorm) &&
+            memberEmail === activeOwnerEmailNorm),
         hasLoggedIn: loggedIn,
         lastLogin: resolvedLogin,
       });
     });
 
+    const activeOwnerEmailGuard = (
+      ownerConfig.email || BOOTSTRAP_ADMIN_EMAIL
+    )
+      .trim()
+      .toLowerCase();
     const options: EligibleTargetStaffOption[] = [];
     mergedByNik.forEach((entry) => {
       if (
         entry.isOwner ||
-        entry.email === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+        (Boolean(activeOwnerEmailGuard) &&
+          entry.email === activeOwnerEmailGuard)
       ) {
         return;
       }
@@ -5781,6 +7087,30 @@ export default function App() {
     profile,
   ]);
 
+  // Daftar staf aktif & sudah login (termasuk alias assignedStaff) untuk filter Klasemen Tahunan
+  const activeLoggedInStaffForKlasemen = useMemo<
+    Array<{ nik: string; name: string; assignedStaff?: string; position: string }>
+  >(() => {
+    const activeEntries = eligibleTargetStaff.map((entry) => {
+      const matchedStaff = staffList.find(
+        (st) => normalizeNikText(st.nik) === normalizeNikText(entry.nik)
+      );
+      const matchedCloud = cloudMembers.find(
+        (m) => normalizeNikText(m.nik) === normalizeNikText(entry.nik)
+      );
+      const assigned =
+        matchedCloud?.assignedStaff || matchedStaff?.assignedStaff || '';
+      return {
+        nik: entry.nik,
+        name: entry.name,
+        assignedStaff: assigned,
+        position: entry.position,
+      };
+    });
+    activeEntries.sort((a, b) => a.name.localeCompare(b.name, 'id'));
+    return activeEntries;
+  }, [eligibleTargetStaff, staffList, cloudMembers]);
+
   const handleFloatingAction = (item: FloatingNotificationItem) => {
     setFloatingNotif(null);
     if (item.isUpdateAction) {
@@ -5834,7 +7164,7 @@ export default function App() {
             />
           </div>
         )}
-        <OfflineIndicator />
+        <OfflineIndicator savedAtLabel={offlineStorageMeta?.savedAtLabel} />
         <FloatingNotificationBar
           notification={floatingNotif}
           onDismiss={() => setFloatingNotif(null)}
@@ -5868,12 +7198,66 @@ export default function App() {
           cloudMembers={cloudMembers}
           registeredAccounts={registeredAccounts}
           branchAccessCode={branchAccessCode}
+          isBranchRegistered={isBranchRegistered}
+          firebaseConfigured={isFirebaseConfigured}
+          firebaseConfigIssue={firebaseConfigIssue}
           cloudUserEmail={cloudUser?.email || null}
           onConnectGoogle={handleConnectGoogleForLogin}
+          onBranchRegisterSuccess={(reg: BranchRegisterPayload) => {
+            const upperRegName = reg.name.trim().toUpperCase();
+            const cleanRegNik = reg.nik.trim();
+            const cleanRegEmail = reg.email.trim().toLowerCase();
+            const cleanRegBranchName = (reg.branchName || '').trim().slice(0, 120);
+            const cleanRegCode = normalizeAccessCode(reg.accessCode);
+
+            const nextOwner: OwnerConfig = {
+              nik: cleanRegNik,
+              name: upperRegName,
+              email: cleanRegEmail,
+              ...(cleanRegBranchName ? { branchName: cleanRegBranchName } : {}),
+            };
+            ownerConfigRef.current = nextOwner;
+            setOwnerConfig(nextOwner);
+            branchAccessCodeRef.current = cleanRegCode;
+            setBranchAccessCode(cleanRegCode);
+            setIsBranchRegistered(true);
+            safeWriteLocalStorage(BRANCH_REGISTERED_STORAGE_KEY, '1');
+
+            const normRegNik = normalizeNikText(cleanRegNik);
+            setStaffList((prev) => {
+              const others = prev
+                .filter((st) => normalizeNikText(st.nik) !== normRegNik)
+                .map((st) => (st.isOwner ? { ...st, isOwner: false } : st));
+              return [
+                {
+                  nik: cleanRegNik,
+                  name: upperRegName,
+                  position: 'MANAGER CABANG',
+                  team: 'MANAGER CABANG',
+                  isOwner: true,
+                  accessMode: 'FULL',
+                  assignedStaff: 'ALL',
+                  savedSession: true,
+                  passwordResetAt: '-',
+                  device: 'Perangkat Manajer / Cabang',
+                  lastLogin: 'Terdaftar (Belum Login)',
+                  email: cleanRegEmail,
+                },
+                ...others,
+              ];
+            });
+
+            showToast(
+              'Cabang Berhasil Didaftarkan',
+              `Pemilik ${upperRegName} & Kode Akses ${cleanRegCode} tersimpan. Silakan lanjut Login.`
+            );
+          }}
           onAccessLoginSuccess={(payload: AccessLoginPayload) => {
             const normTarget = normalizeNikText(payload.nik);
             const isOwnerAccount =
-              payload.isOwner || normTarget === normalizeNikText(ownerConfig.nik);
+              payload.isOwner ||
+              (Boolean(ownerConfig.nik.trim()) &&
+                normTarget === normalizeNikText(ownerConfig.nik));
             const resolvedOwnerNik =
               payload.isOwner && payload.nik.trim()
                 ? payload.nik.trim()
@@ -5929,6 +7313,18 @@ export default function App() {
               : /iPhone|iPad/i.test(navigator.userAgent)
               ? 'iPhone / iPad PWA'
               : 'Browser Desktop';
+
+            setIsBranchRegistered(true);
+            safeWriteLocalStorage(BRANCH_REGISTERED_STORAGE_KEY, '1');
+
+            if (
+              payload.accessCode &&
+              normalizeAccessCode(payload.accessCode).length >= 3
+            ) {
+              const normalizedLoginCode = normalizeAccessCode(payload.accessCode);
+              branchAccessCodeRef.current = normalizedLoginCode;
+              setBranchAccessCode(normalizedLoginCode);
+            }
 
             setStaffList((prev) => {
               const cleanPayloadEmail = (payload.email || '').trim().toLowerCase();
@@ -6005,9 +7401,15 @@ export default function App() {
                 nik: resolvedOwnerNik,
                 name: resolvedName,
                 email: payload.email || ownerConfig.email,
+                ...(ownerConfig.branchName
+                  ? { branchName: ownerConfig.branchName }
+                  : {}),
               };
               ownerConfigRef.current = nextOwnerConfig;
               setOwnerConfig(nextOwnerConfig);
+              if (auth.currentUser) {
+                setIsBranchManagerCloudMember(true);
+              }
             }
 
             setPreviewReturnProfile(null);
@@ -6019,6 +7421,7 @@ export default function App() {
             }
 
             const nextLoggedInProfile: UserProfile = {
+              ...DEFAULT_PROFILE,
               ...profile,
               name: resolvedName,
               nik: isOwnerAccount ? resolvedOwnerNik : payload.nik,
@@ -6189,6 +7592,22 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        <OfflineDataStatusBanner
+          isOnline={isAppOnline}
+          fileName={excelData.fileName || offlineStorageMeta?.fileName || ''}
+          totalRows={
+            countExcelDataRows(excelData) || offlineStorageMeta?.totalRows || 0
+          }
+          savedAtLabel={
+            offlineStorageMeta?.savedAtLabel ||
+            excelData.uploadedAt ||
+            profile.lastUpdate ||
+            ''
+          }
+          pendingDraftCount={Object.keys(admLocalDrafts).length}
+          pendingSyncCount={pendingAdmSyncCount}
+          isHydratingLocal={isHydratingOfflineVault}
+        />
         {currentView === 'home' && (
           <>
             <AppUpdateBanner
@@ -6201,6 +7620,7 @@ export default function App() {
             />
             <HomeView
               profile={profile}
+              branchName={ownerConfig.branchName}
               excelData={excelData}
               admChecklist={admChecklist}
               adminNotifications={adminNotifications}
@@ -6222,12 +7642,14 @@ export default function App() {
         {currentView === 'progres' && (
           <ProgresView
             sheets={excelData.sheets}
+            annualProgressData={annualProgressData}
             profile={profile}
             isManagerOrAdmin={isManagerOrAdmin}
             readOnly={isTamuGuest}
             fullscreen={progresFullscreen}
             onSetFullscreen={handleSetProgresFullscreen}
             staffMissions={staffMissions}
+            activeLoggedInStaff={activeLoggedInStaffForKlasemen}
             lainLainRange={lainLainRange}
             onApplyLainLainRange={(nextRange) => {
               const sanitized = sanitizeLainLainRange(nextRange);
@@ -6977,15 +8399,20 @@ export default function App() {
           const targetSt = staffList[idx];
           if (!targetSt) return;
           const ownerNorm = normalizeNikText(ownerConfig.nik);
+          const activeOwnerEmail = (
+            ownerConfig.email || BOOTSTRAP_ADMIN_EMAIL
+          )
+            .trim()
+            .toLowerCase();
           if (
             targetSt.isOwner ||
             (targetSt.nik && normalizeNikText(targetSt.nik) === ownerNorm) ||
-            targetSt.email?.trim().toLowerCase() ===
-              BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+            (Boolean(activeOwnerEmail) &&
+              targetSt.email?.trim().toLowerCase() === activeOwnerEmail)
           ) {
             showToast(
               'Pemilik Utama Terkunci',
-              `Jabatan Pemilik Cabang (${BOOTSTRAP_ADMIN_EMAIL}) tidak dapat diubah di sini.`,
+              `Jabatan Pemilik Cabang (${activeOwnerEmail}) tidak dapat diubah di sini.`,
               'warning'
             );
             return;
@@ -7123,14 +8550,19 @@ export default function App() {
         }}
         onUpdateCloudMember={async (member, patch) => {
           const ownerNorm = normalizeNikText(ownerConfig.nik);
+          const activeOwnerEmail = (
+            ownerConfig.email || BOOTSTRAP_ADMIN_EMAIL
+          )
+            .trim()
+            .toLowerCase();
           if (
-            member.email?.trim().toLowerCase() ===
-              BOOTSTRAP_ADMIN_EMAIL.toLowerCase() ||
+            (Boolean(activeOwnerEmail) &&
+              member.email?.trim().toLowerCase() === activeOwnerEmail) ||
             (member.nik && normalizeNikText(member.nik) === ownerNorm)
           ) {
             showToast(
               'Pemilik Utama Terkunci',
-              `Akun Pemilik Utama (${BOOTSTRAP_ADMIN_EMAIL}) tidak dapat diubah atau dinonaktifkan.`,
+              `Akun Pemilik Utama (${activeOwnerEmail}) tidak dapat diubah atau dinonaktifkan.`,
               'warning'
             );
             return;
@@ -7227,14 +8659,19 @@ export default function App() {
         }}
         onDeleteCloudMember={async (member) => {
           const ownerNorm = normalizeNikText(ownerConfig.nik);
+          const activeOwnerEmail = (
+            ownerConfig.email || BOOTSTRAP_ADMIN_EMAIL
+          )
+            .trim()
+            .toLowerCase();
           if (
-            member.email?.trim().toLowerCase() ===
-              BOOTSTRAP_ADMIN_EMAIL.toLowerCase() ||
+            (Boolean(activeOwnerEmail) &&
+              member.email?.trim().toLowerCase() === activeOwnerEmail) ||
             (member.nik && normalizeNikText(member.nik) === ownerNorm)
           ) {
             showToast(
               'Pemilik Utama Terkunci',
-              `Akun Pemilik Utama (${BOOTSTRAP_ADMIN_EMAIL}) tidak dapat dihapus.`,
+              `Akun Pemilik Utama (${activeOwnerEmail}) tidak dapat dihapus.`,
               'warning'
             );
             return;
@@ -7354,10 +8791,19 @@ export default function App() {
           }
 
           const cleanEmail = (newStaff.email || '').trim().toLowerCase();
-          if (cleanEmail && cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+          const activeOwnerEmail = (
+            ownerConfig.email || BOOTSTRAP_ADMIN_EMAIL
+          )
+            .trim()
+            .toLowerCase();
+          if (
+            cleanEmail &&
+            Boolean(activeOwnerEmail) &&
+            cleanEmail === activeOwnerEmail
+          ) {
             showToast(
               'Email Terkunci',
-              `Email ${BOOTSTRAP_ADMIN_EMAIL} khusus untuk akun Manajer Utama cabang.`,
+              `Email ${activeOwnerEmail} khusus untuk akun Manajer Utama cabang.`,
               'warning'
             );
             return false;
@@ -7595,11 +9041,16 @@ export default function App() {
           const targetSt = staffList[idx];
           if (!targetSt) return;
           const ownerNorm = normalizeNikText(ownerConfig.nik);
+          const activeOwnerEmail = (
+            ownerConfig.email || BOOTSTRAP_ADMIN_EMAIL
+          )
+            .trim()
+            .toLowerCase();
           if (
             targetSt.isOwner ||
             (targetSt.nik && normalizeNikText(targetSt.nik) === ownerNorm) ||
-            targetSt.email?.trim().toLowerCase() ===
-              BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+            (Boolean(activeOwnerEmail) &&
+              targetSt.email?.trim().toLowerCase() === activeOwnerEmail)
           ) {
             showToast(
               'Tidak Diizinkan',
@@ -7670,15 +9121,20 @@ export default function App() {
           const targetSt = staffList[idx];
           if (!targetSt) return;
           const ownerNorm = normalizeNikText(ownerConfig.nik);
+          const activeOwnerEmail = (
+            ownerConfig.email || BOOTSTRAP_ADMIN_EMAIL
+          )
+            .trim()
+            .toLowerCase();
           if (
             targetSt.isOwner ||
             (targetSt.nik && normalizeNikText(targetSt.nik) === ownerNorm) ||
-            targetSt.email?.trim().toLowerCase() ===
-              BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+            (Boolean(activeOwnerEmail) &&
+              targetSt.email?.trim().toLowerCase() === activeOwnerEmail)
           ) {
             showToast(
               'Pemilik Utama Terkunci',
-              `Akun Pemilik Utama (${BOOTSTRAP_ADMIN_EMAIL}) tidak dapat dihapus.`,
+              `Akun Pemilik Utama (${activeOwnerEmail}) tidak dapat dihapus.`,
               'warning'
             );
             return;
@@ -7734,11 +9190,14 @@ export default function App() {
             'info'
           );
         }}
+        annualProgressData={annualProgressData}
         onUploadExcelFile={handleUploadExcelFile}
+        onUploadAnnualExcelFile={handleUploadAnnualExcelFile}
         onBroadcastResultsToStaff={handleBroadcastResultsToStaff}
         isBroadcastingResults={isBroadcastingResults}
         broadcastError={broadcastError}
         onClearExcelData={handleClearExcelData}
+        onClearAnnualProgressData={handleClearAnnualProgressData}
         onResetStaffList={handleResetStaffList}
         notificationSettings={notificationSettings}
         onUpdateNotificationSettings={(patch) => {

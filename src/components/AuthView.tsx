@@ -1,14 +1,21 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { signOut } from 'firebase/auth';
-import { AlertCircle, CheckCircle2, LogIn } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  LogIn,
+  UserPlus,
+} from 'lucide-react';
 import { auth, BOOTSTRAP_ADMIN_EMAIL } from '../firebase';
 import {
+  bindVerifiedManagerSessionInCloud,
   checkGoogleEmailIndexInCloud,
   fetchDynamicManagerAuthFromCloud,
   fetchStaffDirectoryByNikInCloud,
   findStaffDirectoryByEmailInCloud,
   getOwnerEmailHash,
   reclaimBootstrapOwnerEmailInCloud,
+  registerNewBranchOwnerInCloud,
   submitStaffEmailClaimInCloud,
   updateStaffDirectoryEmailByAdmin,
   verifyAccessCodeInCloud,
@@ -42,6 +49,24 @@ export interface AccessLoginPayload {
   assignedStaff: string;
   isOwner: boolean;
   savedSession: boolean;
+  accessCode?: string;
+}
+
+export interface BranchRegisterPayload {
+  nik: string;
+  name: string;
+  email: string;
+  branchName?: string;
+  accessCode: string;
+}
+
+export interface ConnectGoogleResult {
+  ok: boolean;
+  email?: string;
+  errorTitle?: string;
+  errorMessage?: string;
+  isConfigOrDomainIssue?: boolean;
+  isCancelled?: boolean;
 }
 
 interface AuthViewProps {
@@ -50,13 +75,17 @@ interface AuthViewProps {
   cloudMembers: CloudApprovedMemberDoc[];
   registeredAccounts: RegisteredAccount[];
   branchAccessCode: string;
+  isBranchRegistered: boolean;
+  firebaseConfigured: boolean;
+  firebaseConfigIssue?: string | null;
   cloudUserEmail: string | null;
-  onConnectGoogle: () => Promise<void>;
+  onConnectGoogle: () => Promise<ConnectGoogleResult>;
   externalNotice?: {
     nonce: number;
     error?: string;
     info?: string;
   } | null;
+  onBranchRegisterSuccess: (payload: BranchRegisterPayload) => void;
   onAccessLoginSuccess: (payload: AccessLoginPayload) => void;
 }
 
@@ -66,17 +95,38 @@ const STAFF_LOGIN_FAILED_MSG =
 const MANAGER_LOGIN_FAILED_MSG =
   'Login gagal. Periksa kembali NIK, Nama Staf, Email Pemilik, atau Kode Akses Manajer Cabang.';
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export function AuthView({
   ownerConfig,
   staffList,
   cloudMembers,
   registeredAccounts,
   branchAccessCode,
+  isBranchRegistered,
+  firebaseConfigured,
+  firebaseConfigIssue,
   cloudUserEmail,
   onConnectGoogle,
   externalNotice,
+  onBranchRegisterSuccess,
   onAccessLoginSuccess,
 }: AuthViewProps) {
+  const shouldStartRegister =
+    !isBranchRegistered || !ownerConfig.nik.trim() || !ownerConfig.name.trim();
+  const [authMode, setAuthMode] = useState<'REGISTER' | 'LOGIN'>(
+    shouldStartRegister ? 'REGISTER' : 'LOGIN'
+  );
+
+  // Registration form fields
+  const [regName, setRegName] = useState('');
+  const [regNik, setRegNik] = useState('');
+  const [regBranchName, setRegBranchName] = useState('');
+  const [regEmail, setRegEmail] = useState(cloudUserEmail || '');
+  const [regAccessCode, setRegAccessCode] = useState('');
+  const [registering, setRegistering] = useState(false);
+
+  // Login form fields
   const [nik, setNik] = useState('');
   const [name, setName] = useState('');
   const [jabatan, setJabatan] = useState<
@@ -84,6 +134,23 @@ export function AuthView({
   >('STAF LAPANG');
   const [connectingGoogle, setConnectingGoogle] = useState(false);
   const [accessCode, setAccessCode] = useState('');
+  const [fallbackEmail, setFallbackEmail] = useState(ownerConfig.email || '');
+  const [allowLocalEmailFallback, setAllowLocalEmailFallback] = useState(
+    !firebaseConfigured
+  );
+  const [firebaseAuthNotice, setFirebaseAuthNotice] = useState<{
+    title: string;
+    message: string;
+  } | null>(
+    !firebaseConfigured
+      ? {
+          title: 'Firebase Belum Terhubung (Mode Lokal Aktif)',
+          message:
+            firebaseConfigIssue ||
+            'Konfigurasi Firebase belum aktif. Anda tetap bisa mendaftarkan cabang dan masuk menggunakan Email Pemilik tanpa terhambat.',
+        }
+      : null
+  );
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -95,29 +162,86 @@ export function AuthView({
     cloudUserEmail!.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
 
   useEffect(() => {
+    if (cloudUserEmail && !regEmail.trim()) {
+      setRegEmail(cloudUserEmail.trim().toLowerCase());
+    }
+    if (cloudUserEmail) {
+      setFallbackEmail(cloudUserEmail.trim().toLowerCase());
+      setFirebaseAuthNotice(null);
+    }
+  }, [cloudUserEmail, regEmail]);
+
+  useEffect(() => {
     if (!externalNotice) return;
     setErrorMsg(externalNotice.error || null);
     setInfoMsg(externalNotice.info || null);
   }, [externalNotice]);
 
+  const handleConnectGoogleClick = async (syncToRegEmail = false) => {
+    setErrorMsg(null);
+    setConnectingGoogle(true);
+    try {
+      const res = await onConnectGoogle();
+      if (res.ok) {
+        setFirebaseAuthNotice(null);
+        const connectedEmail = (
+          res.email ||
+          auth.currentUser?.email ||
+          ''
+        )
+          .trim()
+          .toLowerCase();
+        if (connectedEmail) {
+          if (syncToRegEmail) setRegEmail(connectedEmail);
+          setFallbackEmail(connectedEmail);
+        }
+      } else if (res.isConfigOrDomainIssue) {
+        setAllowLocalEmailFallback(true);
+        setFirebaseAuthNotice({
+          title: res.errorTitle || 'Layanan Login Google Belum Aktif',
+          message:
+            res.errorMessage ||
+            'Anda tetap dapat melanjutkan pendaftaran atau login dengan Email terdaftar (Mode Lokal).',
+        });
+      } else if (!res.isCancelled && res.errorMessage) {
+        setErrorMsg(res.errorMessage);
+      }
+    } finally {
+      setConnectingGoogle(false);
+    }
+  };
+
   const getKnownOwnerEmails = (): Set<string> => {
     const ownerNorm = normalizeNikText(ownerConfig.nik);
-    const set = new Set<string>([BOOTSTRAP_ADMIN_EMAIL.toLowerCase()]);
+    const set = new Set<string>();
     if (ownerConfig.email?.trim()) {
       set.add(ownerConfig.email.trim().toLowerCase());
+    } else if (ownerNorm) {
+      set.add(BOOTSTRAP_ADMIN_EMAIL.toLowerCase());
     }
     staffList.forEach((st) => {
-      if (st.email?.trim() && (st.isOwner || normalizeNikText(st.nik) === ownerNorm)) {
+      if (
+        st.email?.trim() &&
+        (st.isOwner || (ownerNorm && normalizeNikText(st.nik) === ownerNorm))
+      ) {
         set.add(st.email.trim().toLowerCase());
       }
     });
     cloudMembers.forEach((m) => {
-      if (m.email?.trim() && normalizeNikText(m.nik) === ownerNorm) {
+      if (
+        m.email?.trim() &&
+        ownerNorm &&
+        normalizeNikText(m.nik) === ownerNorm
+      ) {
         set.add(m.email.trim().toLowerCase());
       }
     });
     registeredAccounts.forEach((acc) => {
-      if (acc.email?.trim() && normalizeNikText(acc.nik) === ownerNorm) {
+      if (
+        acc.email?.trim() &&
+        ownerNorm &&
+        normalizeNikText(acc.nik) === ownerNorm
+      ) {
         set.add(acc.email.trim().toLowerCase());
       }
     });
@@ -250,19 +374,155 @@ export function AuthView({
     }
   };
 
+  const handleRegisterSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setInfoMsg(null);
+
+    const cleanName = regName.trim().toUpperCase();
+    const cleanNik = regNik.trim();
+    const cleanBranchName = regBranchName.trim().slice(0, 120);
+    const cleanEmail = (regEmail || cloudUserEmail || '').trim().toLowerCase();
+    const cleanCode = normalizeAccessCode(regAccessCode);
+
+    const missing: string[] = [];
+    if (!cleanName) missing.push('Nama Pemilik');
+    if (!cleanNik) missing.push('NIK');
+    if (!cleanEmail) missing.push('Email');
+    if (!cleanCode) missing.push('Kode Akses Cabang');
+    if (missing.length > 0) {
+      setErrorMsg(
+        `Lengkapi data pendaftaran berikut terlebih dahulu: ${missing.join(', ')}.`
+      );
+      return;
+    }
+    if (!EMAIL_PATTERN.test(cleanEmail)) {
+      setErrorMsg('Format Email tidak valid. Masukkan alamat email yang benar.');
+      return;
+    }
+    if (cleanCode.length < 3) {
+      setErrorMsg('Kode Akses Cabang minimal 3 karakter.');
+      return;
+    }
+
+    const connectedGoogleEmail = (cloudUserEmail || '').trim().toLowerCase();
+    if (connectedGoogleEmail && connectedGoogleEmail !== cleanEmail) {
+      setErrorMsg(
+        `Akun Google yang terhubung (${connectedGoogleEmail}) berbeda dengan Email Pemilik yang diisi (${cleanEmail}). Samakan email atau klik Ganti Akun Google.`
+      );
+      return;
+    }
+
+    setRegistering(true);
+    try {
+      let cloudRegStatus:
+        | 'CLOUD_INITIALIZED'
+        | 'ALREADY_INITIALIZED_LOCAL_SAVED'
+        | 'OFFLINE_LOCAL_SAVED'
+        | 'LOCAL_ONLY_NO_GOOGLE' = firebaseConfigured
+        ? 'LOCAL_ONLY_NO_GOOGLE'
+        : 'OFFLINE_LOCAL_SAVED';
+
+      const uid =
+        firebaseConfigured &&
+        auth.currentUser?.uid &&
+        connectedGoogleEmail === cleanEmail
+          ? auth.currentUser.uid
+          : undefined;
+      if (uid && (typeof navigator === 'undefined' || navigator.onLine)) {
+        try {
+          const regRes = await registerNewBranchOwnerInCloud({
+            uid,
+            email: cleanEmail,
+            nik: cleanNik,
+            name: cleanName,
+            branchName: cleanBranchName || undefined,
+            accessCode: cleanCode,
+            deviceLabel: getDeviceLabel(),
+            lastLoginLabel: formatNowShort(),
+          });
+          cloudRegStatus = regRes.status;
+        } catch (cloudErr) {
+          console.warn(
+            'Pendaftaran cloud dilewati, lanjut simpan cabang lokal:',
+            cloudErr
+          );
+          cloudRegStatus = 'OFFLINE_LOCAL_SAVED';
+        }
+      }
+
+      onBranchRegisterSuccess({
+        nik: cleanNik,
+        name: cleanName,
+        email: cleanEmail,
+        ...(cleanBranchName ? { branchName: cleanBranchName } : {}),
+        accessCode: cleanCode,
+      });
+
+      // Redirect directly to Login pre-filled with the newly registered owner account
+      setNik(cleanNik);
+      setName(cleanName);
+      setJabatan('MANAJER');
+      setAccessCode(cleanCode);
+      setFallbackEmail(cleanEmail);
+      setAuthMode('LOGIN');
+      if (!firebaseConfigured || allowLocalEmailFallback) {
+        setInfoMsg(
+          `Pendaftaran cabang berhasil untuk ${cleanName} (Mode Lokal). Data & Email ${cleanEmail} sudah terisi—tekan Masuk untuk membuka seluruh menu aplikasi.`
+        );
+      } else if (cloudRegStatus === 'CLOUD_INITIALIZED') {
+        setInfoMsg(
+          `Pendaftaran cabang & akun pemilik Firebase (${cleanEmail}) berhasil untuk ${cleanName}. Silakan tekan Masuk untuk membuka seluruh menu aplikasi.`
+        );
+      } else if (connectedGoogleEmail === cleanEmail) {
+        setInfoMsg(
+          `Pendaftaran cabang berhasil untuk ${cleanName}. Silakan tekan Masuk untuk membuka seluruh menu aplikasi.`
+        );
+      } else {
+        setInfoMsg(
+          `Pendaftaran cabang berhasil untuk ${cleanName}. Hubungkan Akun Google (${cleanEmail}) agar terhubung ke penyimpanan Firebase, lalu tekan Masuk.`
+        );
+      }
+    } catch (err) {
+      console.error('Register branch error:', err);
+      setErrorMsg('Pendaftaran cabang gagal diproses. Silakan coba lagi.');
+    } finally {
+      setRegistering(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
 
+    const isOfflineOrFallbackMode =
+      !firebaseConfigured ||
+      allowLocalEmailFallback ||
+      (typeof navigator !== 'undefined' && !navigator.onLine);
+
     const cleanNik = nik.trim();
     const cleanName = name.trim();
-    const cleanEmail = (cloudUserEmail || '').trim().toLowerCase();
+    const cleanEmail = (
+      cloudUserEmail ||
+      (isOfflineOrFallbackMode ? fallbackEmail : '')
+    )
+      .trim()
+      .toLowerCase();
     const cleanCode = normalizeAccessCode(accessCode);
 
     if (!cleanEmail) {
       setErrorMsg(
-        'Login gagal. Bagian yang tidak sesuai: Email (Akun Google) belum terhubung. Hubungkan akun Google Anda terlebih dahulu sebelum menekan Masuk.'
+        isOfflineOrFallbackMode
+          ? 'Login gagal. Masukkan Email Pemilik / Staf yang terdaftar atau hubungkan Akun Google terlebih dahulu.'
+          : 'Login gagal. Bagian yang tidak sesuai: Email (Akun Google) belum terhubung. Hubungkan akun Google Anda terlebih dahulu sebelum menekan Masuk.'
+      );
+      return;
+    }
+
+    if (!cloudUserEmail && !EMAIL_PATTERN.test(cleanEmail)) {
+      setErrorMsg(
+        'Format Email tidak valid. Masukkan alamat email yang benar untuk login.'
       );
       return;
     }
@@ -293,74 +553,150 @@ export function AuthView({
       const staffLookup = await verifyStaffLoginInCloud(cleanNik, cleanName);
 
       if (jabatan === 'MANAJER') {
-        const isVerifiedBootstrapAdmin =
-          cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() &&
-          Boolean(auth.currentUser?.uid);
+        const hasVerifiedGoogleUid = Boolean(
+          firebaseConfigured && auth.currentUser?.uid && cloudUserEmail
+        );
+        const [dynAuth, enteredEmailHash] = await Promise.all([
+          fetchDynamicManagerAuthFromCloud({
+            nik: cleanNik,
+            email: cleanEmail,
+          }),
+          getOwnerEmailHash(cleanEmail),
+        ]);
 
-        const dynAuth = await fetchDynamicManagerAuthFromCloud({
-          nik: cleanNik,
-          email: cleanEmail,
-        });
+        const localOwnerEmail = (ownerConfig.email || '').trim().toLowerCase();
+        const localOwnerNikNorm = normalizeNikText(ownerConfig.nik);
+        const localOwnerNameNorm = normalizeIdentityText(ownerConfig.name);
+        const localNikMatches =
+          Boolean(localOwnerNikNorm) &&
+          normalizeNikText(cleanNik) === localOwnerNikNorm;
+        const localNameMatches =
+          Boolean(localOwnerNameNorm) &&
+          normalizeIdentityText(cleanName) === localOwnerNameNorm;
+        const localIdentityMatches = localNikMatches && localNameMatches;
+        const localEmailMatches =
+          Boolean(localOwnerEmail) && cleanEmail === localOwnerEmail;
 
-        const hasDirIdentity = Boolean(dynAuth.staffDirEntry?.isOwner);
-        const dirBoundToBootstrap =
-          hasDirIdentity &&
-          dynAuth.staffDirOwnerEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+        const isBootstrapEmail =
+          cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
 
+        // Check cloud ownership records dynamically (works for registered, transferred, or bootstrap owners)
+        const cloudHasOwnerRecord = Boolean(
+          dynAuth.effectiveOwnerEmailHash ||
+            dynAuth.secretOwnerEmail ||
+            dynAuth.configOwnerEmail ||
+            dynAuth.staffDirOwnerEmail ||
+            (staffLookup.found &&
+              staffLookup.entry?.isOwner &&
+              staffLookup.entry?.ownerEmailHash)
+        );
+        const cloudEmailMatches =
+          (Boolean(dynAuth.secretOwnerEmail) &&
+            dynAuth.secretOwnerEmail === cleanEmail) ||
+          (Boolean(dynAuth.configOwnerEmail) &&
+            dynAuth.configOwnerEmail === cleanEmail) ||
+          (Boolean(dynAuth.secretOwnerEmailHash) &&
+            dynAuth.secretOwnerEmailHash === enteredEmailHash) ||
+          (Boolean(dynAuth.statusOwnerEmailHash) &&
+            dynAuth.statusOwnerEmailHash === enteredEmailHash) ||
+          (Boolean(dynAuth.staffDirOwnerEmail) &&
+            dynAuth.staffDirOwnerEmail === cleanEmail) ||
+          (Boolean(
+            staffLookup.found &&
+              staffLookup.entry?.isOwner &&
+              staffLookup.entry?.ownerEmailHash
+          ) &&
+            staffLookup.entry!.ownerEmailHash === enteredEmailHash);
+
+        const hasDirOwnerEntry = Boolean(dynAuth.staffDirEntry?.isOwner);
         const dirNikMatches =
-          dirBoundToBootstrap &&
+          hasDirOwnerEntry &&
           normalizeNikText(dynAuth.staffDirEntry!.nik) ===
             normalizeNikText(cleanNik);
         const dirNameMatches =
-          dirBoundToBootstrap &&
+          hasDirOwnerEntry &&
           normalizeIdentityText(dynAuth.staffDirEntry!.name) ===
             normalizeIdentityText(cleanName);
         const dirIdentityMatches = dirNikMatches && dirNameMatches;
 
-        const lookupIdentityMatches = Boolean(
+        const configIdentityMatches =
+          Boolean(dynAuth.configOwnerNik && dynAuth.configOwnerName) &&
+          normalizeNikText(dynAuth.configOwnerNik) ===
+            normalizeNikText(cleanNik) &&
+          normalizeIdentityText(dynAuth.configOwnerName) ===
+            normalizeIdentityText(cleanName);
+
+        const lookupOwnerMatches = Boolean(
           staffLookup.found &&
             staffLookup.entry?.isOwner &&
             staffLookup.entry?.active
         );
 
-        const localNikMatches =
-          normalizeNikText(cleanNik) === normalizeNikText(ownerConfig.nik);
-        const localNameMatches =
-          normalizeIdentityText(cleanName) ===
-          normalizeIdentityText(ownerConfig.name);
-        const localIdentityMatches = localNikMatches && localNameMatches;
+        // Standalone branch registered on this device (or local fallback when Firebase config/domain/network unavailable)
+        const localRegisteredOwnerAuthorized =
+          (hasVerifiedGoogleUid || isOfflineOrFallbackMode) &&
+          localEmailMatches &&
+          localIdentityMatches &&
+          localCodeMatches;
 
-        const canBootstrapFirstOwnerProfile =
-          !dirBoundToBootstrap && !lookupIdentityMatches;
+        const cloudOwnerEmailAuthorized =
+          hasVerifiedGoogleUid &&
+          (cloudEmailMatches ||
+            (!cloudHasOwnerRecord &&
+              (localEmailMatches ||
+                (!localOwnerEmail && isBootstrapEmail))));
 
-        const identityAuthorized = dirBoundToBootstrap
+        const cloudOwnerIdentityAuthorized = hasDirOwnerEntry
           ? dirIdentityMatches
-          : lookupIdentityMatches ||
-            canBootstrapFirstOwnerProfile ||
-            localIdentityMatches;
+          : configIdentityMatches ||
+            lookupOwnerMatches ||
+            localIdentityMatches ||
+            (!cloudHasOwnerRecord && !localOwnerNikNorm && isBootstrapEmail);
 
-        if (!isVerifiedBootstrapAdmin || !codeValid || !identityAuthorized) {
+        const cloudOwnerAuthorized =
+          cloudOwnerEmailAuthorized &&
+          codeValid &&
+          cloudOwnerIdentityAuthorized;
+
+        if (!cloudOwnerAuthorized && !localRegisteredOwnerAuthorized) {
           const mismatches: string[] = [];
-          if (dirBoundToBootstrap) {
-            if (!dirNikMatches) mismatches.push('NIK');
-            if (!dirNameMatches) mismatches.push('Nama Staf');
-          } else if (!identityAuthorized) {
-            if (!localNikMatches) mismatches.push('NIK');
-            if (!localNameMatches) mismatches.push('Nama Staf');
+          const identityOk =
+            cloudOwnerIdentityAuthorized || localIdentityMatches;
+          const emailOk =
+            cloudOwnerEmailAuthorized ||
+            ((hasVerifiedGoogleUid || isOfflineOrFallbackMode) &&
+              localEmailMatches);
+          const effectiveCodeOk = codeValid || localCodeMatches;
+
+          if (!identityOk) {
+            if (hasDirOwnerEntry) {
+              if (!dirNikMatches) mismatches.push('NIK');
+              if (!dirNameMatches) mismatches.push('Nama Staf');
+            } else {
+              if (!localNikMatches) mismatches.push('NIK');
+              if (!localNameMatches) mismatches.push('Nama Staf');
+            }
           }
-          if (!isVerifiedBootstrapAdmin) {
-            mismatches.push('Email (Akun Google)');
+          if (!emailOk) {
+            mismatches.push(
+              cloudUserEmail ? 'Email (Akun Google)' : 'Email Pemilik'
+            );
           }
-          if (!codeValid) {
+          if (!effectiveCodeOk) {
             mismatches.push('Kode Akses');
           }
           if (mismatches.length === 0) {
-            mismatches.push('NIK', 'Nama Staf', 'Email (Akun Google)', 'Kode Akses');
+            mismatches.push(
+              'NIK',
+              'Nama Staf',
+              'Email (Akun Google)',
+              'Kode Akses'
+            );
           }
 
-          if (!isVerifiedBootstrapAdmin) {
+          if (!emailOk && cloudUserEmail) {
             await rejectConflictingGoogleSession(
-              `Login Manajer gagal. Bagian yang tidak cocok: ${mismatches.join(', ')}. Akun Google Manajer harus menggunakan ${BOOTSTRAP_ADMIN_EMAIL}.`
+              `Login Manajer gagal. Bagian yang tidak cocok: ${mismatches.join(', ')}. Pastikan Anda menghubungkan Akun Google Pemilik Cabang yang terdaftar.`
             );
             return;
           }
@@ -372,11 +708,15 @@ export function AuthView({
         }
 
         const resolvedOwnerNik =
-          (dirBoundToBootstrap && dynAuth.staffDirEntry?.nik) ||
+          (cloudOwnerAuthorized && hasDirOwnerEntry && dynAuth.staffDirEntry?.nik) ||
+          (cloudOwnerAuthorized && dynAuth.configOwnerNik) ||
           cleanNik ||
           ownerConfig.nik;
         const resolvedOwnerName = (
-          (dirBoundToBootstrap && dynAuth.staffDirEntry?.name) ||
+          (cloudOwnerAuthorized &&
+            hasDirOwnerEntry &&
+            dynAuth.staffDirEntry?.name) ||
+          (cloudOwnerAuthorized && dynAuth.configOwnerName) ||
           cleanName ||
           ownerConfig.name
         ).toUpperCase();
@@ -386,19 +726,24 @@ export function AuthView({
           true;
 
         if (
+          firebaseConfigured &&
           auth.currentUser?.uid &&
+          cloudUserEmail &&
           (typeof navigator === 'undefined' || navigator.onLine)
         ) {
-          await reclaimBootstrapOwnerEmailInCloud({
-            uid: auth.currentUser.uid,
-            email: cleanEmail,
-            nik: resolvedOwnerNik,
-            name: resolvedOwnerName,
-            accessCode: cleanCode,
-            staffDirId: dirBoundToBootstrap
-              ? staffLookup.entry?.staffDirId || dynAuth.staffDirEntry?.id
-              : undefined,
-          });
+          if (cloudOwnerAuthorized || !dynAuth.branchAccessInitialized) {
+            await bindVerifiedManagerSessionInCloud({
+              uid: auth.currentUser.uid,
+              email: cleanEmail,
+              nik: resolvedOwnerNik,
+              name: resolvedOwnerName,
+              accessCode: cleanCode,
+              staffDirId:
+                staffLookup.entry?.staffDirId || dynAuth.staffDirEntry?.id,
+              deviceLabel: getDeviceLabel(),
+              lastLoginLabel: formatNowShort(),
+            });
+          }
         }
 
         onAccessLoginSuccess({
@@ -410,6 +755,7 @@ export function AuthView({
           assignedStaff: 'ALL',
           isOwner: true,
           savedSession: resolvedSavedSession !== false,
+          accessCode: cleanCode,
         });
         return;
       }
@@ -420,8 +766,10 @@ export function AuthView({
         getOwnerEmailHash(cleanEmail),
       ]);
       const cloudSaysEmailIsOwner =
-        cleanEmail === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() ||
-        Boolean(staffDynAuth.staffDirEntry?.isOwner) ||
+        Boolean(
+          staffDynAuth.staffDirEntry?.isOwner &&
+            staffDynAuth.staffDirOwnerEmail === cleanEmail
+        ) ||
         (Boolean(staffDynAuth.secretOwnerEmailHash) &&
           staffDynAuth.secretOwnerEmailHash === staffEnteredEmailHash) ||
         (Boolean(staffDynAuth.statusOwnerEmailHash) &&
@@ -886,226 +1234,488 @@ export function AuthView({
             </div>
           </div>
 
-          <form onSubmit={handleSubmit} className="p-6 space-y-4">
-            <div className="pb-1 border-b border-slate-100">
-              <h2 className="text-base font-extrabold text-slate-900">
-                Login
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Masukkan identitas resmi cabang dan Kode Akses dari Manajer Anda
-              </p>
-            </div>
-
-            {errorMsg && (
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-                <span className="leading-relaxed font-semibold">{errorMsg}</span>
-              </div>
-            )}
-
-            {infoMsg && (
-              <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-xs flex items-start gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#0f5c63]" />
-                <span className="leading-relaxed">{infoMsg}</span>
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                NIK
-              </label>
-              <input
-                type="text"
-                value={nik}
-                onChange={(e) => {
-                  setNik(e.target.value);
-                  if (errorMsg) setErrorMsg(null);
+          {/* Mode Switcher: Daftar Cabang vs Login */}
+          <div className="px-6 pt-5 pb-1">
+            <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 border border-slate-200">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('REGISTER');
+                  setErrorMsg(null);
+                  setInfoMsg(null);
                 }}
-                placeholder="Contoh: 000000/2000"
-                autoComplete="off"
-                className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Nama Staf
-              </label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  if (errorMsg) setErrorMsg(null);
-                }}
-                placeholder="Masukkan nama lengkap sesuai daftar cabang"
-                autoComplete="name"
-                className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Jabatan
-              </label>
-              <select
-                value={jabatan}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (
-                    val === 'MANAJER' ||
-                    val === 'ASMEN' ||
-                    val === 'MSA/FSA' ||
-                    val === 'STAF LAPANG' ||
-                    val === 'TAMU'
-                  ) {
-                    setJabatan(val);
-                  }
-                  if (errorMsg) setErrorMsg(null);
-                }}
-                className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white font-semibold text-slate-800"
+                className={`py-2 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  authMode === 'REGISTER'
+                    ? 'bg-[#0f5c63] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                <option value="MANAJER">MANAJER</option>
-                <option value="ASMEN">ASMEN</option>
-                <option value="MSA/FSA">MSA/FSA</option>
-                <option value="STAF LAPANG">STAF LAPANG</option>
-                <option value="TAMU">TAMU</option>
-              </select>
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Daftar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('LOGIN');
+                  setErrorMsg(null);
+                  setInfoMsg(null);
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  authMode === 'LOGIN'
+                    ? 'bg-[#0f5c63] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Login</span>
+              </button>
             </div>
+          </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Akun Google
-              </label>
-              {cloudUserEmail ? (
-                <div className="w-full px-3.5 py-2.5 rounded-xl border border-teal-200 bg-teal-50/70 flex items-center justify-between gap-2">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-[#0f5c63] shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-bold text-[#0f5c63]">
-                        Akun Google Terhubung &amp; Terverifikasi
-                      </div>
-                      <div className="text-xs font-semibold text-slate-800 truncate">
-                        {cloudUserEmail}
+          {authMode === 'REGISTER' ? (
+            <form onSubmit={handleRegisterSubmit} className="p-6 pt-4 space-y-4">
+              <div className="pb-1 border-b border-slate-100">
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Daftar Cabang Baru
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Daftarkan Pemilik / Manajer Cabang dan Kode Akses terlebih
+                  dahulu sebelum login
+                </p>
+              </div>
+
+              {firebaseAuthNotice && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  <div className="space-y-0.5 leading-relaxed">
+                    <div className="font-bold text-amber-950">
+                      {firebaseAuthNotice.title}
+                    </div>
+                    <div>{firebaseAuthNotice.message}</div>
+                  </div>
+                </div>
+              )}
+
+              {errorMsg && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span className="leading-relaxed font-semibold">
+                    {errorMsg}
+                  </span>
+                </div>
+              )}
+
+              {infoMsg && (
+                <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-xs flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#0f5c63]" />
+                  <span className="leading-relaxed">{infoMsg}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Nama Pemilik / Manajer Cabang
+                </label>
+                <input
+                  type="text"
+                  value={regName}
+                  onChange={(e) => {
+                    setRegName(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder="Masukkan nama lengkap pemilik cabang"
+                  autoComplete="name"
+                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  NIK Pemilik
+                </label>
+                <input
+                  type="text"
+                  value={regNik}
+                  onChange={(e) => {
+                    setRegNik(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder="Contoh: 000000/2026"
+                  autoComplete="off"
+                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Nama Cabang <span className="font-normal text-slate-400">(Opsional)</span>
+                </label>
+                <input
+                  type="text"
+                  value={regBranchName}
+                  onChange={(e) => {
+                    setRegBranchName(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder="Contoh: Batu Licin"
+                  maxLength={120}
+                  autoComplete="organization"
+                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-slate-700">
+                  Email Pemilik (Akun Google)
+                </label>
+                <input
+                  type="email"
+                  value={regEmail}
+                  onChange={(e) => {
+                    setRegEmail(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder="nama@gmail.com"
+                  autoComplete="email"
+                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white"
+                />
+                {cloudUserEmail ? (
+                  <div className="w-full px-3 py-2 rounded-xl border border-teal-200 bg-teal-50/70 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-[#0f5c63] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold text-[#0f5c63]">
+                          Akun Google Terhubung
+                        </div>
+                        <div className="text-xs font-semibold text-slate-800 truncate">
+                          {cloudUserEmail}
+                        </div>
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      disabled={connectingGoogle || registering}
+                      onClick={() => void handleConnectGoogleClick(true)}
+                      className="px-2.5 py-1.5 rounded-lg bg-white border border-teal-200 hover:bg-teal-50 text-[#0f5c63] text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-60"
+                    >
+                      {connectingGoogle ? 'Memuat...' : 'Ganti'}
+                    </button>
                   </div>
+                ) : (
                   <button
                     type="button"
-                    disabled={connectingGoogle || submitting}
-                    onClick={async () => {
-                      setErrorMsg(null);
-                      setConnectingGoogle(true);
-                      try {
-                        await onConnectGoogle();
-                      } finally {
-                        setConnectingGoogle(false);
-                      }
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg bg-white border border-teal-200 hover:bg-teal-50 text-[#0f5c63] text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-60"
+                    disabled={connectingGoogle || registering}
+                    onClick={() => void handleConnectGoogleClick(true)}
+                    className="w-full py-2 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 hover:border-[#0f5c63] text-slate-800 font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
                   >
-                    {connectingGoogle ? 'Memuat...' : 'Ganti'}
+                    <svg
+                      className="w-4 h-4 shrink-0"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                    >
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+                      />
+                    </svg>
+                    <span>
+                      {connectingGoogle
+                        ? 'Menghubungkan Google...'
+                        : 'Hubungkan Akun Google (Otomatis Isi Email)'}
+                    </span>
                   </button>
-                </div>
-              ) : (
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Kode Akses Cabang Baru
+                </label>
+                <input
+                  type="text"
+                  value={regAccessCode}
+                  onChange={(e) => {
+                    setRegAccessCode(e.target.value.toUpperCase());
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder="Minimal 3 karakter, contoh: CBG2026"
+                  autoComplete="off"
+                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white font-mono tracking-wider uppercase"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={registering}
+                className="w-full py-3 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-60 text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>
+                  {registering ? 'Mendaftarkan Cabang...' : 'Daftar & Lanjut ke Login'}
+                </span>
+              </button>
+
+              <p className="text-center text-[11px] text-slate-500">
+                Sudah punya akun cabang atau staf terdaftar?{' '}
                 <button
                   type="button"
-                  disabled={connectingGoogle || submitting}
-                  onClick={async () => {
+                  onClick={() => {
+                    setAuthMode('LOGIN');
                     setErrorMsg(null);
-                    setConnectingGoogle(true);
-                    try {
-                      await onConnectGoogle();
-                    } finally {
-                      setConnectingGoogle(false);
-                    }
+                    setInfoMsg(null);
                   }}
-                  className="w-full py-2.5 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 hover:border-[#0f5c63] text-slate-800 font-bold text-sm inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60"
+                  className="font-bold text-[#0f5c63] hover:underline cursor-pointer"
                 >
-                  <svg
-                    className="w-4 h-4 shrink-0"
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                  >
-                    <path
-                      fill="#4285F4"
-                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
-                    />
-                  </svg>
-                  <span>
-                    {connectingGoogle
-                      ? 'Menghubungkan Google...'
-                      : 'Hubungkan / Login dengan Google'}
-                  </span>
+                  Langsung Login
                 </button>
-              )}
-
-              {jabatan === 'MANAJER' && !isBootstrapAdminConnected && (
-                <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
-                  Lupa email Manajer yang terhubung sebelumnya? Hubungkan akun
-                  Google Admin Utama cabang untuk mereset ikatan email.
+              </p>
+            </form>
+          ) : (
+            <form onSubmit={handleSubmit} className="p-6 pt-4 space-y-4">
+              <div className="pb-1 border-b border-slate-100">
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Login
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Masukkan identitas resmi cabang dan Kode Akses dari Manajer Anda
                 </p>
-              )}
+              </div>
 
-              {jabatan === 'MANAJER' && isBootstrapAdminConnected && (
-                <div className="mt-2 p-3 rounded-xl bg-teal-50 border border-teal-200 space-y-2">
-                  <div className="text-[11px] font-bold text-[#0f5c63] leading-relaxed">
-                    Akun Google Admin Utama terverifikasi. Jika lupa email
-                    Manajer sebelumnya, klik tombol di bawah untuk mereset
-                    ikatan email dan langsung masuk ke Mode Manajer.
+              {firebaseAuthNotice && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+                  <div className="space-y-0.5 leading-relaxed">
+                    <div className="font-bold text-amber-950">
+                      {firebaseAuthNotice.title}
+                    </div>
+                    <div>{firebaseAuthNotice.message}</div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={resettingManagerEmail || submitting}
-                    onClick={() => void handleBootstrapManagerReset()}
-                    className="w-full py-2 px-3 rounded-lg bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
-                  >
-                    {resettingManagerEmail
-                      ? 'Mereset Ikatan Email Manajer...'
-                      : 'Reset Email Manajer & Masuk Mode Manajer'}
-                  </button>
                 </div>
               )}
-            </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Kode Akses
-              </label>
-              <input
-                type="text"
-                value={accessCode}
-                onChange={(e) => {
-                  setAccessCode(e.target.value.toUpperCase());
-                  if (errorMsg) setErrorMsg(null);
-                }}
-                placeholder="Masukkan Kode Akses dari Manajer"
-                autoComplete="off"
-                className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white font-mono tracking-wider uppercase"
-              />
-            </div>
+              {errorMsg && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span className="leading-relaxed font-semibold">{errorMsg}</span>
+                </div>
+              )}
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-3 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-60 text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>{submitting ? 'Memeriksa...' : 'Masuk'}</span>
-            </button>
-          </form>
+              {infoMsg && (
+                <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-xs flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#0f5c63]" />
+                  <span className="leading-relaxed">{infoMsg}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  NIK
+                </label>
+                <input
+                  type="text"
+                  value={nik}
+                  onChange={(e) => {
+                    setNik(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder="Contoh: 000000/2000"
+                  autoComplete="off"
+                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Nama Staf
+                </label>
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder="Masukkan nama lengkap sesuai daftar cabang"
+                  autoComplete="name"
+                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Jabatan
+                </label>
+                <select
+                  value={jabatan}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (
+                      val === 'MANAJER' ||
+                      val === 'ASMEN' ||
+                      val === 'MSA/FSA' ||
+                      val === 'STAF LAPANG' ||
+                      val === 'TAMU'
+                    ) {
+                      setJabatan(val);
+                    }
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white font-semibold text-slate-800"
+                >
+                  <option value="MANAJER">MANAJER</option>
+                  <option value="ASMEN">ASMEN</option>
+                  <option value="MSA/FSA">MSA/FSA</option>
+                  <option value="STAF LAPANG">STAF LAPANG</option>
+                  <option value="TAMU">TAMU</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Akun Google
+                </label>
+                {cloudUserEmail ? (
+                  <div className="w-full px-3.5 py-2.5 rounded-xl border border-teal-200 bg-teal-50/70 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-[#0f5c63] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold text-[#0f5c63]">
+                          Akun Google Terhubung &amp; Terverifikasi
+                        </div>
+                        <div className="text-xs font-semibold text-slate-800 truncate">
+                          {cloudUserEmail}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={connectingGoogle || submitting}
+                      onClick={() => void handleConnectGoogleClick(false)}
+                      className="px-2.5 py-1.5 rounded-lg bg-white border border-teal-200 hover:bg-teal-50 text-[#0f5c63] text-[11px] font-bold shrink-0 cursor-pointer disabled:opacity-60"
+                    >
+                      {connectingGoogle ? 'Memuat...' : 'Ganti'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={connectingGoogle || submitting}
+                      onClick={() => void handleConnectGoogleClick(false)}
+                      className="w-full py-2.5 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 hover:border-[#0f5c63] text-slate-800 font-bold text-sm inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <svg
+                        className="w-4 h-4 shrink-0"
+                        viewBox="0 0 24 24"
+                        aria-hidden="true"
+                      >
+                        <path
+                          fill="#4285F4"
+                          d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+                        />
+                      </svg>
+                      <span>
+                        {connectingGoogle
+                          ? 'Menghubungkan Google...'
+                          : 'Hubungkan / Login dengan Google'}
+                      </span>
+                    </button>
+
+                    {(!firebaseConfigured ||
+                      allowLocalEmailFallback ||
+                      (typeof navigator !== 'undefined' && !navigator.onLine)) && (
+                      <div className="pt-1">
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                          Email Akun Terdaftar (Mode Lokal / Fallback Firebase)
+                        </label>
+                        <input
+                          type="email"
+                          value={fallbackEmail}
+                          onChange={(e) => {
+                            setFallbackEmail(e.target.value);
+                            if (errorMsg) setErrorMsg(null);
+                          }}
+                          placeholder="nama@gmail.com"
+                          autoComplete="email"
+                          className="w-full text-sm px-3.5 py-2 rounded-xl border border-amber-300 focus:border-[#0f5c63] outline-none bg-amber-50/40"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {jabatan === 'MANAJER' && isBootstrapAdminConnected && (
+                  <div className="mt-2 p-3 rounded-xl bg-teal-50 border border-teal-200 space-y-2">
+                    <div className="text-[11px] font-bold text-[#0f5c63] leading-relaxed">
+                      Akun Google Admin Utama terverifikasi. Jika lupa email
+                      Manajer sebelumnya, klik tombol di bawah untuk memulihkan
+                      ikatan email dan masuk ke Mode Manajer.
+                    </div>
+                    <button
+                      type="button"
+                      disabled={resettingManagerEmail || submitting}
+                      onClick={() => void handleBootstrapManagerReset()}
+                      className="w-full py-2 px-3 rounded-lg bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      {resettingManagerEmail
+                        ? 'Memulihkan Ikatan Email Manajer...'
+                        : 'Pulihkan Email Manajer & Masuk Mode Manajer'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Kode Akses
+                </label>
+                <input
+                  type="text"
+                  value={accessCode}
+                  onChange={(e) => {
+                    setAccessCode(e.target.value.toUpperCase());
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  placeholder="Masukkan Kode Akses dari Manajer"
+                  autoComplete="off"
+                  className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-[#0f5c63] outline-none bg-white font-mono tracking-wider uppercase"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full py-3 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-60 text-white font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>{submitting ? 'Memeriksa...' : 'Masuk'}</span>
+              </button>
+            </form>
+          )}
         </div>
       </div>
 

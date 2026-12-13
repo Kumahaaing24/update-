@@ -129,7 +129,35 @@ const STATIC_ASSETS_CACHE = `mybranch-static-assets-${SW_BUILD_ID}`;
 // dan aplikasi bisa menampilkan banner "Update Tersedia" ke pengguna terlebih dahulu.
 cleanupOutdatedCaches();
 clientsClaim();
-precacheAndRoute((self as unknown as SwGlobalScope).__WB_MANIFEST || []);
+precacheAndRoute((self as unknown as SwGlobalScope).__WB_MANIFEST || [], {
+  ignoreURLParametersMatching: [/.*/],
+});
+
+// Hangatkan cache app shell (/index.html, /, /manifest.json) saat instalasi SW
+// agar cold-start offline setelah aplikasi ditutup & dibersihkan dari recent apps selalu terbuka mulus.
+sw.addEventListener('install', (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const shellCache = await caches.open(APP_SHELL_CACHE);
+        await Promise.all(
+          ['/index.html', '/', '/manifest.json'].map(async (assetUrl) => {
+            try {
+              const res = await fetch(assetUrl, { cache: 'no-cache' });
+              if (res && res.ok) {
+                await shellCache.put(assetUrl, res.clone());
+              }
+            } catch {
+              // Abaikan bila gagal fetch salah satu aset saat instalasi
+            }
+          })
+        );
+      } catch {
+        // Abaikan bila Cache Storage tidak tersedia
+      }
+    })()
+  );
+});
 
 // Saat SW baru aktif (setelah pengguna klik "Update Sekarang"), bersihkan hanya cache aset HTML/JS/CSS lama
 // tanpa pernah menyentuh localStorage ataupun IndexedDB.
@@ -160,7 +188,8 @@ registerRoute(
     async ({ request }) => {
       const precached =
         (await matchPrecache('/index.html')) ||
-        (await matchPrecache('index.html'));
+        (await matchPrecache('index.html')) ||
+        (await matchPrecache('/'));
       if (precached) {
         void fetch('/index.html', { cache: 'no-cache' })
           .then(async (netRes) => {
@@ -177,9 +206,11 @@ registerRoute(
 
       const shellCache = await caches.open(APP_SHELL_CACHE);
       const cachedShell =
-        (await shellCache.match('/index.html')) ||
-        (await caches.match('/index.html')) ||
-        (await caches.match(request));
+        (await shellCache.match('/index.html', { ignoreSearch: true })) ||
+        (await shellCache.match('/', { ignoreSearch: true })) ||
+        (await caches.match('/index.html', { ignoreSearch: true })) ||
+        (await caches.match('/', { ignoreSearch: true })) ||
+        (await caches.match(request, { ignoreSearch: true }));
 
       const networkFetch = fetch(request)
         .then(async (netRes) => {
@@ -221,7 +252,8 @@ registerRoute(
       request.destination === 'font' ||
       request.destination === 'manifest' ||
       request.destination === 'worker' ||
-      url.pathname.startsWith('/assets/')),
+      url.pathname.startsWith('/assets/') ||
+      url.pathname.startsWith('/src/assets/')),
   new StaleWhileRevalidate({
     cacheName: STATIC_ASSETS_CACHE,
     plugins: [

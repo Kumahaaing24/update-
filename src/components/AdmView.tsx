@@ -45,14 +45,17 @@ import {
 import {
   extractExcelYearMonth,
   formatCtrLabel,
+  formatIsoDateToDisplayLabel,
   formatNumberID,
   formatTwoLineDateSearchText,
   getTodayIndonesianWeekday,
+  isExcelDateMatchingIso,
   normalizeIndonesianWeekday,
   parseAndFormatDateParts,
 } from '../utils/formatters';
 import { exportDetailMonitoringExcel } from '../utils/monitoringExcelExport';
 import { useTableCustomization } from '../contexts/TableCustomizationContext';
+import { DisbursementDatePicker } from './DisbursementDatePicker';
 import { TableFullscreenWrapper } from './TableFullscreenWrapper';
 import { TwoLineDateCell } from './TwoLineDateCell';
 
@@ -148,6 +151,7 @@ export function AdmView({
   const [admSearchQuery, setAdmSearchQuery] = useState<string>('');
   const [searchMon, setSearchMon] = useState<string>('');
   const [searchCompletedMon, setSearchCompletedMon] = useState<string>('');
+  const [completedDateIso, setCompletedDateIso] = useState<string>('');
   const [filterTodayOnly, setFilterTodayOnly] = useState<boolean>(false);
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [showSyncResetModal, setShowSyncResetModal] = useState<boolean>(false);
@@ -542,14 +546,24 @@ export function AdmView({
     );
   }, [activeMonItems, searchMon, filterTodayOnly, activeMonth]);
 
+  const completedDateLabel = useMemo(
+    () => (completedDateIso ? formatIsoDateToDisplayLabel(completedDateIso) : ''),
+    [completedDateIso]
+  );
+
   const filteredCompletedMon = useMemo(() => {
-    const base =
+    const monthScoped =
       activeMonth === 'ALL'
         ? completedMonItems
         : completedMonItems.filter((item) => item.monthKey === activeMonth);
+    const byDate = completedDateIso
+      ? monthScoped.filter((item) =>
+          isExcelDateMatchingIso(item.completedAt, completedDateIso)
+        )
+      : monthScoped;
     const q = searchCompletedMon.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
+    if (!q) return byDate;
+    return byDate.filter(
       (item) =>
         item.namaAnggota.toLowerCase().includes(q) ||
         item.jenisPinjaman.toLowerCase().includes(q) ||
@@ -562,7 +576,7 @@ export function AdmView({
         item.completedAtSearch.toLowerCase().includes(q) ||
         item.displayAdminNote.toLowerCase().includes(q)
     );
-  }, [completedMonItems, searchCompletedMon, activeMonth]);
+  }, [completedMonItems, activeMonth, completedDateIso, searchCompletedMon]);
 
   const exportableMonItems = useMemo(
     () =>
@@ -1030,7 +1044,7 @@ export function AdmView({
               {formatNumberID(completedMonTotalCount)} Item
             </div>
             <div className="text-[10px] sm:text-[11px] text-slate-400 font-medium mt-1 leading-snug">
-              Status OKE / terverifikasi
+              Terverifikasi
               {activeMonthLabel ? ` · ${activeMonthLabel}` : ''}
             </div>
           </div>
@@ -1186,33 +1200,33 @@ export function AdmView({
             { key: 'tanggalPenyelesaian', defaultLabel: 'Tanggal Penyelesaian', lockMapping: true },
           ]}
         >
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="w-full text-left border-collapse text-xs sm:text-[13px]">
             <thead className="bg-amber-600 text-white sticky top-0 z-20">
-              <tr>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-0 z-30 bg-amber-600 border-r border-white/15 sticky-col-shadow-dark min-w-[150px] max-w-[240px]">
+              <tr className="text-[11px] sm:text-xs">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap sticky left-0 z-30 bg-amber-600 border-r border-white/15 sticky-col-shadow-dark min-w-[156px] max-w-[240px]">
                   {getCustomHeader('adm_kekurangan', 'namaAnggota', 'Nama Anggota')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_kekurangan', 'hariTgl', 'Hari / Tgl')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_kekurangan', 'keterangan', 'Keterangan')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_kekurangan', 'namaStaf', 'Nama Staf')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_kekurangan', 'keteranganManual', 'Keterangan Manual')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_kekurangan', 'status', 'Status')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_kekurangan', 'tanggalPenyelesaian', 'Tanggal Penyelesaian')}
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-slate-700">
+            <tbody className="divide-y divide-slate-100 text-slate-800">
               {filteredAdm.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-slate-400">
@@ -1241,7 +1255,7 @@ export function AdmView({
                       }
                     >
                       <td
-                        className={`py-2 px-2.5 whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top sticky left-0 z-10 border-r border-slate-200/80 sticky-col-shadow ${
+                        className={`py-2 px-2.5 text-center whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top sticky left-0 z-10 border-r border-slate-200/80 sticky-col-shadow ${
                           item.isDraft
                             ? 'bg-orange-50'
                             : item.done
@@ -1249,7 +1263,7 @@ export function AdmView({
                             : 'bg-white group-hover:bg-amber-50'
                         }`}
                       >
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center justify-center gap-1.5">
                           <span
                             className={`font-bold ${
                               item.done && !item.isDraft
@@ -1266,7 +1280,7 @@ export function AdmView({
                           )}
                         </div>
                         <div
-                          className={`text-[11px] font-mono font-medium mt-0.5 ${
+                          className={`text-[11px] font-semibold tabular-nums mt-0.5 ${
                             item.done && !item.isDraft
                               ? 'text-slate-400'
                               : 'text-slate-500'
@@ -1278,7 +1292,7 @@ export function AdmView({
                       <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
                         <TwoLineDateCell value={item.rawTgl} />
                       </td>
-                      <td className="py-2 px-2.5 whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
+                      <td className="py-2 px-2.5 text-center whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
                         <span
                           className={`inline-block px-2 py-0.5 rounded font-semibold whitespace-normal break-words ${
                             item.done
@@ -1291,10 +1305,10 @@ export function AdmView({
                           {item.keterangan}
                         </span>
                       </td>
-                      <td className="py-2 px-2.5 font-semibold text-slate-800 whitespace-nowrap align-top">
+                      <td className="py-2 px-2.5 text-center font-semibold text-slate-800 whitespace-nowrap align-top">
                         {item.namaStaf}
                       </td>
-                      <td className="py-2 px-2.5 whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
+                      <td className="py-2 px-2.5 text-center whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
                         {effectiveReadOnly ? (
                           <span className="text-xs text-slate-600 whitespace-normal break-words">
                             {item.manualNote || '-'}
@@ -1563,36 +1577,36 @@ export function AdmView({
             monitoringColumns: { ...DEFAULT_MONITORING_COLUMNS },
           })}
         >
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="w-full text-left border-collapse text-xs sm:text-[13px]">
             <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
-              <tr>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[140px] max-w-[220px]">
+              <tr className="text-[11px] sm:text-xs">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[152px] max-w-[224px]">
                   {getCustomHeader('adm_monitoring_pending', 'namaAnggota', 'Nama Anggota')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_monitoring_pending', 'jenisPinjaman', 'Jenis Pinjaman')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_monitoring_pending', 'tanggalPencairan', 'Tanggal Cair')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_monitoring_pending', 'namaStaf', 'Nama Staf')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
+                <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[78px]">
                   {getCustomHeader('adm_monitoring_pending', 'poin', 'Poin')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_monitoring_pending', 'keterangan', 'Keterangan')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_monitoring_pending', 'status', 'Status')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_monitoring_pending', 'catatanAdmin', 'Catatan Admin')}
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-slate-700">
+            <tbody className="divide-y divide-slate-100 text-slate-800">
               {filteredMon.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-8 text-center text-slate-400">
@@ -1624,7 +1638,7 @@ export function AdmView({
                       }
                     >
                       <td
-                        className={`py-2 px-2.5 whitespace-normal break-words min-w-[140px] max-w-[220px] leading-snug align-top sticky left-0 z-10 border-r border-slate-200/80 sticky-col-shadow ${
+                        className={`py-2 px-2.5 text-center whitespace-normal break-words min-w-[140px] max-w-[220px] leading-snug align-top sticky left-0 z-10 border-r border-slate-200/80 sticky-col-shadow ${
                           item.isDraft
                             ? 'bg-orange-50'
                             : isReturned
@@ -1632,7 +1646,7 @@ export function AdmView({
                             : 'bg-white group-hover:bg-teal-50'
                         }`}
                       >
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center justify-center gap-1.5">
                           <span className="font-bold text-slate-900">
                             {item.namaAnggota}
                           </span>
@@ -1642,26 +1656,26 @@ export function AdmView({
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] font-mono font-medium text-slate-500 mt-0.5">
+                        <div className="text-[11px] font-semibold tabular-nums text-slate-500 mt-0.5">
                           {formatCtrLabel(item.center)}
                         </div>
                       </td>
-                      <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap align-top">
+                      <td className="py-2.5 px-3 text-center text-slate-700 font-medium whitespace-nowrap align-top">
                         {item.jenisPinjaman}
                       </td>
-                      <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
+                      <td className="py-2.5 px-3 text-center whitespace-nowrap align-top">
                         <TwoLineDateCell
                           value={item.rawTglCair}
                           fallbackWeekday={item.hari}
                         />
                       </td>
-                      <td className="py-2 px-2.5 font-semibold text-slate-800 whitespace-nowrap align-top">
+                      <td className="py-2.5 px-3 text-center font-semibold text-slate-800 whitespace-nowrap align-top">
                         {item.namaStaf}
                       </td>
-                      <td className="py-2 px-2.5 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap align-top">
+                      <td className="py-2.5 px-3.5 text-center text-[15px] sm:text-base font-bold tabular-nums tracking-[-0.015em] text-slate-900 whitespace-nowrap align-top">
                         {item.poin || '-'}
                       </td>
-                      <td className="py-2 px-2.5 whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
+                      <td className="py-2 px-2.5 text-center whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
                         {effectiveReadOnly ? (
                           <span className="text-xs text-slate-600 whitespace-normal break-words">
                             {item.manualNote || '-'}
@@ -1755,7 +1769,7 @@ export function AdmView({
                           </label>
                         )}
                       </td>
-                      <td className="py-2 px-2.5 whitespace-normal break-words min-w-[170px] max-w-[260px] leading-snug align-top">
+                      <td className="py-2 px-2.5 text-center whitespace-normal break-words min-w-[170px] max-w-[260px] leading-snug align-top">
                         {item.displayAdminNote.trim() ? (
                           <div className="rounded-lg bg-rose-50 border border-rose-200 px-2 py-1 text-xs font-semibold text-rose-900 whitespace-normal break-words">
                             {item.displayAdminNote.trim()}
@@ -1811,8 +1825,34 @@ export function AdmView({
         <TableFullscreenWrapper
           title="Laporan Monitoring Terselesaikan"
           subtitle={`${filteredCompletedMon.length} terselesaikan${
+            completedDateLabel ? ` · Tgl Selesai: ${completedDateLabel}` : ''
+          }${
             activeMonthLabel ? ` · Bulan ${activeMonthLabel}` : ''
           } · Kolom pertama & judul terkunci`}
+          toolbarExtra={
+            <DisbursementDatePicker
+              selectedDateIso={completedDateIso}
+              onChangeDate={setCompletedDateIso}
+              variant="toolbar"
+              label="Tanggal Penyelesaian"
+              shortLabel="Tgl Selesai"
+              fullscreenLabel="Tgl Selesai"
+              fullscreenShortLabel="Tgl"
+              modalTitle="Pilih Tanggal Penyelesaian"
+            />
+          }
+          headerExtra={
+            <DisbursementDatePicker
+              selectedDateIso={completedDateIso}
+              onChangeDate={setCompletedDateIso}
+              variant="fullscreen"
+              label="Tanggal Penyelesaian"
+              shortLabel="Tgl Selesai"
+              fullscreenLabel="Tgl Selesai"
+              fullscreenShortLabel="Tgl"
+              modalTitle="Pilih Tanggal Penyelesaian"
+            />
+          }
           maxHeightClass="max-h-[380px]"
           tableId="adm_monitoring_done"
           defaultSheet="DETAIL MONITORING"
@@ -1859,47 +1899,49 @@ export function AdmView({
             monitoringColumns: { ...DEFAULT_MONITORING_COLUMNS },
           })}
         >
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="w-full text-left border-collapse text-xs sm:text-[13px]">
             <thead className="bg-emerald-700 text-white sticky top-0 z-20">
-              <tr>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-0 z-30 bg-emerald-700 border-r border-white/15 sticky-col-shadow-dark min-w-[140px] max-w-[220px]">
+              <tr className="text-[11px] sm:text-xs">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap sticky left-0 z-30 bg-emerald-700 border-r border-white/15 sticky-col-shadow-dark min-w-[152px] max-w-[224px]">
                   {getCustomHeader('adm_monitoring_done', 'namaAnggota', 'Nama Anggota')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_monitoring_done', 'jenisPinjaman', 'Jenis Pinjaman')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_monitoring_done', 'tanggalPencairan', 'Tanggal Cair')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_monitoring_done', 'namaStaf', 'Nama Staf')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_monitoring_done', 'keterangan', 'Keterangan')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_monitoring_done', 'tanggalPenyelesaian', 'Tanggal Penyelesaian')}
                 </th>
                 {effectiveCanVerify && (
                   <>
-                    <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
+                    <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                       {getCustomHeader('adm_monitoring_done', 'verifikasi', 'Verifikasi')}
                     </th>
-                    <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                    <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                       {getCustomHeader('adm_monitoring_done', 'catatanAdmin', 'Catatan Admin')}
                     </th>
                   </>
                 )}
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-slate-700">
+            <tbody className="divide-y divide-slate-100 text-slate-800">
               {filteredCompletedMon.length === 0 ? (
                 <tr>
                   <td
                     colSpan={effectiveCanVerify ? 8 : 6}
                     className="py-8 text-center text-slate-400"
                   >
-                    {searchCompletedMon.trim()
+                    {completedDateLabel
+                      ? `Tidak ada monitoring yang diselesaikan pada ${completedDateLabel}.`
+                      : searchCompletedMon.trim()
                       ? 'Tidak ada laporan monitoring terselesaikan yang sesuai filter.'
                       : 'Belum ada data monitoring yang terselesaikan.'}
                   </td>
@@ -1914,15 +1956,15 @@ export function AdmView({
                       key={item.legacyKey}
                       className="group hover:bg-emerald-50/40 transition-colors"
                     >
-                      <td className="py-2 px-2.5 whitespace-normal break-words min-w-[140px] max-w-[220px] leading-snug align-top sticky left-0 z-10 bg-white group-hover:bg-emerald-50 border-r border-slate-200/80 sticky-col-shadow">
+                      <td className="py-2.5 px-3 text-center whitespace-normal break-words min-w-[152px] max-w-[224px] leading-snug align-top sticky left-0 z-10 bg-white group-hover:bg-emerald-50 border-r border-slate-200/80 sticky-col-shadow">
                         <div className="font-bold text-slate-900">
                           {item.namaAnggota}
                         </div>
-                        <div className="text-[11px] font-mono font-medium text-slate-500 mt-0.5">
+                        <div className="text-[11px] font-semibold tabular-nums text-slate-500 mt-0.5">
                           {formatCtrLabel(item.center)}
                         </div>
                       </td>
-                      <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap align-top">
+                      <td className="py-2 px-2.5 text-center text-slate-700 font-medium whitespace-nowrap align-top">
                         {item.jenisPinjaman}
                       </td>
                       <td className="py-2 px-2.5 text-center whitespace-nowrap align-top">
@@ -1931,10 +1973,10 @@ export function AdmView({
                           fallbackWeekday={item.hari}
                         />
                       </td>
-                      <td className="py-2 px-2.5 font-semibold text-slate-800 whitespace-nowrap align-top">
+                      <td className="py-2 px-2.5 text-center font-semibold text-slate-800 whitespace-nowrap align-top">
                         {item.namaStaf}
                       </td>
-                      <td className="py-2 px-2.5 min-w-[160px] max-w-[260px] whitespace-normal break-words leading-snug align-top">
+                      <td className="py-2 px-2.5 text-center min-w-[160px] max-w-[260px] whitespace-normal break-words leading-snug align-top">
                         {cleanCompletedKeterangan ? (
                           <span className="text-xs text-slate-700 whitespace-normal break-words">
                             {cleanCompletedKeterangan}
@@ -1972,7 +2014,7 @@ export function AdmView({
                               </span>
                             </label>
                           </td>
-                          <td className="py-2 px-2.5 min-w-[190px] max-w-[260px] align-top">
+                          <td className="py-2 px-2.5 text-center min-w-[190px] max-w-[260px] align-top">
                             <input
                               ref={(el) => {
                                 verifyInputRefs.current[item.rowKey] = el;
@@ -2074,27 +2116,27 @@ export function AdmView({
             { key: 'sisaBelum', defaultLabel: 'Sisa / Belum Termonitoring', lockMapping: true },
           ]}
         >
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="w-full min-w-[680px] text-left border-collapse text-xs sm:text-[13px]">
             <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
-              <tr>
-                <th className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark">
+              <tr className="text-[11px] sm:text-xs">
+                <th className="px-3.5 py-3 font-bold text-center whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[164px]">
                   {getCustomHeader('adm_rekap_monitoring', 'namaStaf', 'Nama Staf')}
                 </th>
-                <th className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-bold text-center whitespace-nowrap">
+                <th className="px-3.5 py-3 font-bold text-center whitespace-nowrap min-w-[126px]">
                   {getCustomHeader('adm_rekap_monitoring', 'sisaKekuranganAdm', 'Sisa Kekurangan ADM')}
                 </th>
-                <th className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-bold text-center whitespace-nowrap">
+                <th className="px-3.5 py-3 font-bold text-center whitespace-nowrap min-w-[126px]">
                   {getCustomHeader('adm_rekap_monitoring', 'jumlahMonitoring', 'Jumlah Monitoring')}
                 </th>
-                <th className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-bold text-center whitespace-nowrap">
+                <th className="px-3.5 py-3 font-bold text-center whitespace-nowrap min-w-[126px]">
                   {getCustomHeader('adm_rekap_monitoring', 'capaianBulanIni', 'Capaian Bulan Ini')}
                 </th>
-                <th className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-bold text-center whitespace-nowrap">
+                <th className="px-3.5 py-3 font-bold text-center whitespace-nowrap min-w-[138px]">
                   {getCustomHeader('adm_rekap_monitoring', 'sisaBelum', 'Sisa / Belum Termonitoring')}
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-slate-700">
+            <tbody className="divide-y divide-slate-100 text-slate-800">
               {staffProgressSummary.rows.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-8 text-center text-slate-400">
@@ -2107,41 +2149,41 @@ export function AdmView({
                     key={`${row.nik}_${row.namaStaf}`}
                     className="group hover:bg-slate-50/80 transition-colors"
                   >
-                    <td className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-bold text-slate-900 whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-200/80 sticky-col-shadow">
+                    <td className="px-3.5 py-3 text-center font-bold text-slate-900 whitespace-nowrap sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-200/80 sticky-col-shadow">
                       {row.namaStaf}
                     </td>
                     <td
-                      className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                      className={`px-3.5 py-3 text-center text-[15px] sm:text-base font-bold tabular-nums tracking-[-0.015em] leading-none whitespace-nowrap ${
                         row.sisaKekuranganAdm > 0
                           ? 'text-rose-600'
-                          : 'text-slate-400'
+                          : 'text-slate-400 font-semibold'
                       }`}
                     >
                       {row.sisaKekuranganAdm}
                     </td>
                     <td
-                      className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                      className={`px-3.5 py-3 text-center text-[15px] sm:text-base font-bold tabular-nums tracking-[-0.015em] leading-none whitespace-nowrap ${
                         row.jumlahMonitoring > 0
                           ? 'text-slate-900'
-                          : 'text-slate-400'
+                          : 'text-slate-400 font-semibold'
                       }`}
                     >
                       {row.jumlahMonitoring}
                     </td>
                     <td
-                      className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                      className={`px-3.5 py-3 text-center text-[15px] sm:text-base font-bold tabular-nums tracking-[-0.015em] leading-none whitespace-nowrap ${
                         row.capaianBulanIni > 0
                           ? 'text-emerald-600'
-                          : 'text-slate-400'
+                          : 'text-slate-400 font-semibold'
                       }`}
                     >
                       {row.capaianBulanIni}
                     </td>
                     <td
-                      className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                      className={`px-3.5 py-3 text-center text-[15px] sm:text-base font-bold tabular-nums tracking-[-0.015em] leading-none whitespace-nowrap ${
                         row.sisaBelumTermonitoring > 0
                           ? 'text-orange-600'
-                          : 'text-slate-400'
+                          : 'text-slate-400 font-semibold'
                       }`}
                     >
                       {row.sisaBelumTermonitoring}
@@ -2153,11 +2195,11 @@ export function AdmView({
             {staffProgressSummary.rows.length > 0 && (
               <tfoot className="bg-slate-100 border-t-2 border-slate-200 text-slate-900 sticky bottom-0 z-20">
                 <tr>
-                  <td className="px-2.5 py-2 sm:px-3 sm:py-2.5 font-extrabold whitespace-nowrap sticky left-0 z-30 bg-slate-100 border-r border-slate-200 sticky-col-shadow">
+                  <td className="px-3.5 py-3.5 text-center font-extrabold whitespace-nowrap sticky left-0 z-30 bg-slate-100 border-r border-slate-200 sticky-col-shadow">
                     {sessionFilter.isStaffRestricted ? 'TOTAL' : 'TOTAL CABANG'}
                   </td>
                   <td
-                    className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                    className={`px-3.5 py-3.5 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] leading-none whitespace-nowrap ${
                       staffProgressSummary.totals.sisaKekuranganAdm > 0
                         ? 'text-rose-600'
                         : 'text-slate-400'
@@ -2166,7 +2208,7 @@ export function AdmView({
                     {staffProgressSummary.totals.sisaKekuranganAdm}
                   </td>
                   <td
-                    className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                    className={`px-3.5 py-3.5 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] leading-none whitespace-nowrap ${
                       staffProgressSummary.totals.jumlahMonitoring > 0
                         ? 'text-slate-900'
                         : 'text-slate-400'
@@ -2175,7 +2217,7 @@ export function AdmView({
                     {staffProgressSummary.totals.jumlahMonitoring}
                   </td>
                   <td
-                    className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                    className={`px-3.5 py-3.5 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] leading-none whitespace-nowrap ${
                       staffProgressSummary.totals.capaianBulanIni > 0
                         ? 'text-emerald-600'
                         : 'text-slate-400'
@@ -2184,7 +2226,7 @@ export function AdmView({
                     {staffProgressSummary.totals.capaianBulanIni}
                   </td>
                   <td
-                    className={`px-2.5 py-2 sm:px-3 sm:py-2.5 text-center font-mono text-base sm:text-lg font-bold tabular-nums leading-none ${
+                    className={`px-3.5 py-3.5 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] leading-none whitespace-nowrap ${
                       staffProgressSummary.totals.sisaBelumTermonitoring > 0
                         ? 'text-orange-600'
                         : 'text-slate-400'

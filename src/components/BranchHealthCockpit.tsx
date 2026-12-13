@@ -1226,17 +1226,6 @@ export function BranchHealthCockpit({
             <div className="text-xl sm:text-2xl font-extrabold font-mono text-[#0D5553] tabular-nums leading-none">
               {formatNumberID(Math.round(health.totalPoin))}
             </div>
-            <div
-              className="text-[11px] font-semibold text-slate-500 tabular-nums whitespace-nowrap"
-              title={`Monitoring belum selesai: ${formatNumberID(
-                health.monPending
-              )} dari ${formatNumberID(
-                health.monTotal
-              )} · Kekurangan ADM: ${formatNumberID(health.admPending)} berkas`}
-            >
-              Mon: <strong className="text-slate-700">{formatNumberID(health.monPending)}</strong>{' '}
-              · ADM: <strong className="text-slate-700">{formatNumberID(health.admPending)}</strong>
-            </div>
           </div>
 
           {/* Thin Animated Monitoring Completion Progress Accent */}

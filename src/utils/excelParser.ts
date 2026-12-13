@@ -556,13 +556,24 @@ export function getParRowFields(
     r,
     cfg.totalBalance,
     DEFAULT_PAR_COLUMNS.totalBalance,
-    ['Total Balance']
+    [
+      'Total Balance',
+      'TOTAL BALANCE',
+      'Nilai Perubahan',
+      'NILAI PERUBAHAN',
+      'Perubahan OS',
+      'OS Perubahan',
+    ]
   );
   const ketPar =
     String(
       getMonitoringCellByCol(r, cfg.ketPar, DEFAULT_PAR_COLUMNS.ketPar, [
         'Ket PAR',
         'KET PAR',
+        'Keterangan',
+        'KETERANGAN',
+        'Perubahan',
+        'PERUBAHAN',
       ]) ?? ''
     ).trim() || '-';
   const meetingDay =
@@ -582,7 +593,10 @@ export function getParRowFields(
         DEFAULT_PAR_COLUMNS.officerName,
         ['Officer Name', 'OFFICER NAME', 'Nama Staf', 'NAMA STAF']
       ) ?? ''
-    ).trim() || '-';
+    )
+      .replace(/\u00A0/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || '-';
   const poin = String(
     getMonitoringCellByCol(r, cfg.poin, DEFAULT_PAR_COLUMNS.poin, [
       'Poin',
@@ -815,6 +829,24 @@ export function sanitizeRekapSheetConfig(
   };
 }
 
+const REKAP_SEMANTIC_KEY_BY_INDEX: Record<number, string> = {
+  0: 'NAMA STAF',
+  1: 'TEAM',
+  2: 'PAR BARU',
+  3: 'OS BERKURANG',
+  4: 'PAR SELESAI',
+  5: 'OS PERUBAHAN',
+  7: 'NON UMUM',
+  8: 'TPK',
+  9: 'OS POKOK TPK',
+  11: 'AGT',
+  12: 'JUMLAH MONITORING',
+  15: 'TOTAL POIN STAF',
+  16: '% OTSTANDING PAR ',
+  17: 'TARGET PAR',
+  18: 'OTSTANDING PAR',
+};
+
 export function getRekapCellByCol(
   row: RekapRow,
   colLetter: string,
@@ -826,6 +858,16 @@ export function getRekapCellByCol(
       .toUpperCase()
       .replace(/[^A-Z]/g, '') || defaultLetter;
   const colIdx = excelColLetterToIndex(cleanLetter);
+  if (cleanLetter === defaultLetter && colIdx >= 0) {
+    const semanticKey = REKAP_SEMANTIC_KEY_BY_INDEX[colIdx];
+    if (
+      semanticKey &&
+      Object.prototype.hasOwnProperty.call(row, semanticKey) &&
+      row[semanticKey] !== undefined
+    ) {
+      return row[semanticKey];
+    }
+  }
   if (Array.isArray(row._cols) && colIdx >= 0) {
     const val = row._cols[colIdx];
     if (val !== undefined && val !== null && val !== '') {
@@ -1037,7 +1079,7 @@ export function isSummaryRow(nameVal: unknown): boolean {
   );
 }
 
-function isTahunanHeaderOrSummary(val: unknown): boolean {
+export function isTahunanHeaderOrSummary(val: unknown): boolean {
   const s = String(val || '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -1046,14 +1088,23 @@ function isTahunanHeaderOrSummary(val: unknown): boolean {
   if (
     s === 'NAMA' ||
     s === 'NAMA STAF' ||
+    s === 'NAMA STAFF' ||
     s === 'NAMA OFFICER' ||
     s === 'OFFICER' ||
     s === 'OFFICER NAME' ||
     s === 'STAF' ||
+    s === 'STAFF' ||
     s === 'NO' ||
     s === 'NO.' ||
     s === 'CABANG' ||
-    s === 'TOTAL CABANG'
+    s === 'TOTAL CABANG' ||
+    s === 'BULAN' ||
+    s === 'PERIODE' ||
+    s === 'TIM' ||
+    s === 'TEAM' ||
+    s === 'REKAP' ||
+    s === 'REKAP STAF' ||
+    s === 'REKAP BULANAN'
   ) {
     return true;
   }
@@ -1061,12 +1112,70 @@ function isTahunanHeaderOrSummary(val: unknown): boolean {
     s.startsWith('TOTAL ') ||
     s.startsWith('SUBTOTAL ') ||
     s.startsWith('GRAND TOTAL') ||
-    s.startsWith('JUMLAH ')
+    s.startsWith('JUMLAH ') ||
+    s.startsWith('REKAP ') ||
+    s.startsWith('PROGRES ')
   );
 }
 
 export function isRekapNonStaffLabel(val: unknown): boolean {
   return isTahunanHeaderOrSummary(val);
+}
+
+function cleanRekapHeaderLabel(val: unknown): string {
+  return val !== undefined && val !== null
+    ? String(val)
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    : '';
+}
+
+function scoreRekapHeaderRow(row: unknown[]): number {
+  let score = 0;
+  for (const cell of row) {
+    const h = cleanRekapHeaderLabel(cell).toUpperCase();
+    if (!h) continue;
+    if (
+      h === 'NAMA STAF' ||
+      h === 'NAMA STAFF' ||
+      h === 'NAMA OFFICER' ||
+      h === 'BULAN' ||
+      h.includes('PAR BARU') ||
+      h.includes('OS BERKURANG') ||
+      h.includes('PAR SELESAI') ||
+      h.includes('PERUBAHAN OS') ||
+      h.includes('OS PERUBAHAN') ||
+      h.includes('NON UMUM') ||
+      h === 'TPK' ||
+      h.includes('OS POKOK TPK') ||
+      h.includes('NET ANGGOTA') ||
+      h.includes('TOTAL POIN') ||
+      h.includes('DISBURSE') ||
+      h.includes('JUMLAH ANGGOTA') ||
+      h.includes('JUMLAH PINJAMAN') ||
+      h.includes('OUTSTANDING PAR') ||
+      h.includes('OTSTANDING PAR') ||
+      h.includes('RASIO PAR') ||
+      h.includes('TARGET PAR') ||
+      h.includes('JUMLAH MONITORING')
+    ) {
+      score++;
+    }
+  }
+  return score;
+}
+
+function findRekapColByHeader(
+  upperHeaders: string[],
+  matchers: ((h: string) => boolean)[],
+  fallbackIdx: number
+): number {
+  for (const matcher of matchers) {
+    const idx = upperHeaders.findIndex((h) => h !== '' && matcher(h));
+    if (idx >= 0) return idx;
+  }
+  return fallbackIdx;
 }
 
 export function normalizeRekapSheetRows(
@@ -1091,22 +1200,172 @@ export function normalizeRekapSheetRows(
     });
   }
 
-  const rawHeaders = Array.isArray(rows[0]) ? (rows[0] as unknown[]) : [];
+  // Deteksi baris header dinamis di beberapa baris awal (baris 1..5) agar aman terhadap judul/banner di atas tabel
+  let headerRowIdx = 0;
+  let bestHeaderScore = Array.isArray(rows[0])
+    ? scoreRekapHeaderRow(rows[0] as unknown[])
+    : 0;
+  const maxHeaderScan = Math.min(rows.length, 5);
+  for (let r = 1; r < maxHeaderScan; r++) {
+    if (!Array.isArray(rows[r])) continue;
+    const sc = scoreRekapHeaderRow(rows[r] as unknown[]);
+    if (sc > bestHeaderScore && sc >= 2) {
+      bestHeaderScore = sc;
+      headerRowIdx = r;
+    }
+  }
+
+  const rawHeaders = Array.isArray(rows[headerRowIdx])
+    ? (rows[headerRowIdx] as unknown[])
+    : [];
   const maxCols = rows.reduce<number>(
     (m, r) => Math.max(m, Array.isArray(r) ? r.length : 0),
     rawHeaders.length
   );
   const colHeaders: string[] = [];
   for (let c = 0; c < maxCols; c++) {
-    const hVal =
-      rawHeaders[c] !== undefined && rawHeaders[c] !== null
-        ? String(rawHeaders[c])
-            .replace(/[\r\n]+/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-        : '';
-    colHeaders.push(hVal);
+    colHeaders.push(cleanRekapHeaderLabel(rawHeaders[c]));
   }
+  const upperHeaders = colHeaders.map((h) => h.toUpperCase());
+
+  // Pemetaan kolom fleksibel berbasis nama header dengan fallback ke REKAP_COL_MAP
+  const colIdxNama =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [
+            (h) =>
+              h === 'NAMA STAF' ||
+              h === 'NAMA STAFF' ||
+              h === 'NAMA OFFICER' ||
+              h === 'OFFICER NAME',
+            (h) => h === 'NAMA' || h === 'STAF' || h === 'STAFF',
+          ],
+          REKAP_COL_MAP.namaStaf
+        )
+      : REKAP_COL_MAP.namaStaf;
+  const colIdxTeam =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [(h) => h === 'TEAM' || h === 'TIM' || h.includes('TEAM')],
+          REKAP_COL_MAP.team
+        )
+      : REKAP_COL_MAP.team;
+  const colIdxParBaru =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [(h) => h.includes('PAR BARU') || h.includes('NAIK PAR')],
+          REKAP_COL_MAP.parBaru
+        )
+      : REKAP_COL_MAP.parBaru;
+  const colIdxOsBerkurang =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [(h) => h.includes('OS BERKURANG') || h.includes('OUTSTANDING BERKURANG')],
+          REKAP_COL_MAP.osBerkurang
+        )
+      : REKAP_COL_MAP.osBerkurang;
+  const colIdxParSelesai =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [(h) => h.includes('PAR SELESAI') || h.includes('TURUN PAR')],
+          REKAP_COL_MAP.parSelesai
+        )
+      : REKAP_COL_MAP.parSelesai;
+  const colIdxOsPerubahan =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [(h) => h.includes('PERUBAHAN OS') || h.includes('OS PERUBAHAN')],
+          REKAP_COL_MAP.osPerubahan
+        )
+      : REKAP_COL_MAP.osPerubahan;
+  const colIdxNonUmum =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [(h) => h.includes('NON UMUM') || h.includes('NON-UMUM')],
+          REKAP_COL_MAP.nonUmum
+        )
+      : REKAP_COL_MAP.nonUmum;
+  const colIdxTpk =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [(h) => h === 'TPK' || (h.includes('TPK') && !h.includes('POKOK') && !h.includes('OS'))],
+          REKAP_COL_MAP.tpk
+        )
+      : REKAP_COL_MAP.tpk;
+  const colIdxOsPokokTpk =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [(h) => h.includes('OS POKOK TPK') || h.includes('POKOK TPK')],
+          REKAP_COL_MAP.osPokokTpk
+        )
+      : REKAP_COL_MAP.osPokokTpk;
+  const colIdxAgt =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [(h) => h.includes('NET ANGGOTA') || h === 'AGT' || h === 'NET AGT'],
+          REKAP_COL_MAP.agt
+        )
+      : REKAP_COL_MAP.agt;
+  const colIdxMonitoring =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [(h) => h.includes('MONITORING')],
+          REKAP_COL_MAP.jumlahMonitoring
+        )
+      : REKAP_COL_MAP.jumlahMonitoring;
+  const colIdxTotalPoin =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [(h) => h.includes('TOTAL POIN') || h === 'POIN STAF' || h === 'POIN'],
+          REKAP_COL_MAP.totalPoinStaf
+        )
+      : REKAP_COL_MAP.totalPoinStaf;
+  const colIdxPctOsPar =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [
+            (h) =>
+              h.includes('RASIO PAR') ||
+              h.includes('% PAR') ||
+              (h.includes('%') && h.includes('PAR')),
+          ],
+          REKAP_COL_MAP.pctOsPar
+        )
+      : REKAP_COL_MAP.pctOsPar;
+  const colIdxTargetPar =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [(h) => h.includes('TARGET PAR')],
+          REKAP_COL_MAP.targetPar
+        )
+      : REKAP_COL_MAP.targetPar;
+  const colIdxOsPar =
+    bestHeaderScore >= 2
+      ? findRekapColByHeader(
+          upperHeaders,
+          [
+            (h) =>
+              (h.includes('OUTSTANDING PAR') || h.includes('OTSTANDING PAR') || h === 'OS PAR') &&
+              !h.includes('PERUBAHAN') &&
+              !h.includes('%'),
+          ],
+          REKAP_COL_MAP.outstandingPar
+        )
+      : REKAP_COL_MAP.outstandingPar;
 
   const out: RekapRow[] = [];
   for (let r = 1; r < rows.length; r++) {
@@ -1125,8 +1384,8 @@ export function normalizeRekapSheetRows(
     }
 
     if (!hasAnyValue) continue;
-    const namaA = String(cols[REKAP_COL_MAP.namaStaf] || '').trim();
-    if (namaA !== '' && isSummaryRow(namaA)) continue;
+    const namaA = String(cols[colIdxNama] || '').trim();
+    if (r !== headerRowIdx && namaA !== '' && isSummaryRow(namaA)) continue;
 
     out.push({
       _sheet: sheetName,
@@ -1134,20 +1393,20 @@ export function normalizeRekapSheetRows(
       _cols: cols,
       _colHeaders: colHeaders,
       'NAMA STAF': namaA,
-      TEAM: String(cols[REKAP_COL_MAP.team] || '').trim(),
-      'PAR BARU': cols[REKAP_COL_MAP.parBaru],
-      'OS BERKURANG': cols[REKAP_COL_MAP.osBerkurang],
-      'PAR SELESAI': cols[REKAP_COL_MAP.parSelesai],
-      'OS PERUBAHAN': cols[REKAP_COL_MAP.osPerubahan],
-      'NON UMUM': cols[REKAP_COL_MAP.nonUmum],
-      TPK: cols[REKAP_COL_MAP.tpk],
-      'OS POKOK TPK': cols[REKAP_COL_MAP.osPokokTpk],
-      AGT: cols[REKAP_COL_MAP.agt],
-      'JUMLAH MONITORING': cols[REKAP_COL_MAP.jumlahMonitoring],
-      'TOTAL POIN STAF': cols[REKAP_COL_MAP.totalPoinStaf],
-      '% OTSTANDING PAR ': cols[REKAP_COL_MAP.pctOsPar],
-      'TARGET PAR': cols[REKAP_COL_MAP.targetPar],
-      'OTSTANDING PAR': cols[REKAP_COL_MAP.outstandingPar],
+      TEAM: String(cols[colIdxTeam] || '').trim(),
+      'PAR BARU': cols[colIdxParBaru],
+      'OS BERKURANG': cols[colIdxOsBerkurang],
+      'PAR SELESAI': cols[colIdxParSelesai],
+      'OS PERUBAHAN': cols[colIdxOsPerubahan],
+      'NON UMUM': cols[colIdxNonUmum],
+      TPK: cols[colIdxTpk],
+      'OS POKOK TPK': cols[colIdxOsPokokTpk],
+      AGT: cols[colIdxAgt],
+      'JUMLAH MONITORING': cols[colIdxMonitoring],
+      'TOTAL POIN STAF': cols[colIdxTotalPoin],
+      '% OTSTANDING PAR ': cols[colIdxPctOsPar],
+      'TARGET PAR': cols[colIdxTargetPar],
+      'OTSTANDING PAR': cols[colIdxOsPar],
     });
   }
   return out;
@@ -1248,8 +1507,34 @@ export function normalizeGenericSheetRows(rows: unknown[]): GenericSheetRow[] {
     return rows as GenericSheetRow[];
   }
 
-  const firstRow = Array.isArray(rows[0]) ? (rows[0] as unknown[]) : [];
-  const headers = firstRow.map((h, idx) => {
+  const countFilledCells = (row: unknown): number => {
+    if (!Array.isArray(row)) return 0;
+    let count = 0;
+    for (const v of row) {
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        count++;
+      }
+    }
+    return count;
+  };
+
+  // Jika baris pertama hanya banner/judul (<= 2 sel terisi) sedangkan baris 2..5 punya >= 5 kolom header, gunakan baris header sebenarnya
+  let headerRowIdx = 0;
+  const row0Filled = countFilledCells(rows[0]);
+  if (row0Filled <= 2) {
+    const scanLimit = Math.min(rows.length, 5);
+    for (let r = 1; r < scanLimit; r++) {
+      if (countFilledCells(rows[r]) >= 5) {
+        headerRowIdx = r;
+        break;
+      }
+    }
+  }
+
+  const headerRow = Array.isArray(rows[headerRowIdx])
+    ? (rows[headerRowIdx] as unknown[])
+    : [];
+  const headers = headerRow.map((h, idx) => {
     const clean =
       h !== undefined && h !== null
         ? String(h).replace(/\s+/g, ' ').trim()
@@ -1258,7 +1543,7 @@ export function normalizeGenericSheetRows(rows: unknown[]): GenericSheetRow[] {
   });
 
   const out: GenericSheetRow[] = [];
-  for (let r = 1; r < rows.length; r++) {
+  for (let r = headerRowIdx + 1; r < rows.length; r++) {
     const rowArr = rows[r];
     if (!Array.isArray(rowArr)) continue;
     const hasAnyValue = rowArr.some(
@@ -1285,6 +1570,14 @@ export function normalizeGenericSheetRows(rows: unknown[]): GenericSheetRow[] {
 }
 
 export function getRekapCell(row: RekapRow, colIndex: number): unknown {
+  const semanticKey = REKAP_SEMANTIC_KEY_BY_INDEX[colIndex];
+  if (
+    semanticKey &&
+    Object.prototype.hasOwnProperty.call(row, semanticKey) &&
+    row[semanticKey] !== undefined
+  ) {
+    return row[semanticKey];
+  }
   if (
     Array.isArray(row._cols) &&
     row._cols[colIndex] !== undefined &&
@@ -1292,25 +1585,7 @@ export function getRekapCell(row: RekapRow, colIndex: number): unknown {
   ) {
     return row._cols[colIndex];
   }
-  const keyByIndex: Record<number, string> = {
-    0: 'NAMA STAF',
-    1: 'TEAM',
-    2: 'PAR BARU',
-    3: 'OS BERKURANG',
-    4: 'PAR SELESAI',
-    5: 'OS PERUBAHAN',
-    7: 'NON UMUM',
-    8: 'TPK',
-    9: 'OS POKOK TPK',
-    11: 'AGT',
-    12: 'JUMLAH MONITORING',
-    15: 'TOTAL POIN STAF',
-    16: '% OTSTANDING PAR ',
-    17: 'TARGET PAR',
-    18: 'OTSTANDING PAR',
-  };
-  const k = keyByIndex[colIndex];
-  return k ? row[k] : '';
+  return semanticKey ? row[semanticKey] : '';
 }
 
 export function isMsaOrFsaPosition(posOrRole?: string | null): boolean {
@@ -1872,6 +2147,68 @@ export function getAccessibleRekapRows(
   });
 }
 
+const PROGRES_MONTH_SHEET_ORDER: Record<string, number> = {
+  JANUARI: 1,
+  JAN: 1,
+  JANUARY: 1,
+  FEBRUARI: 2,
+  FEB: 2,
+  FEBRUARY: 2,
+  MARET: 3,
+  MAR: 3,
+  MARCH: 3,
+  APRIL: 4,
+  APR: 4,
+  MEI: 5,
+  MAY: 5,
+  JUNI: 6,
+  JUN: 6,
+  JUNE: 6,
+  JULI: 7,
+  JUL: 7,
+  JULY: 7,
+  AGUSTUS: 8,
+  AGT: 8,
+  AGU: 8,
+  AUG: 8,
+  AUGUST: 8,
+  SEPTEMBER: 9,
+  SEP: 9,
+  SEPT: 9,
+  OKTOBER: 10,
+  OKT: 10,
+  OCT: 10,
+  OCTOBER: 10,
+  NOVEMBER: 11,
+  NOV: 11,
+  NOPEMBER: 11,
+  DESEMBER: 12,
+  DES: 12,
+  DEC: 12,
+  DECEMBER: 12,
+};
+
+function isDelinquencyParSheetName(upperName: string): boolean {
+  const norm = upperName.replace(/[^A-Z0-9]+/g, ' ').trim();
+  return (
+    norm.includes('DELIQUENSY') ||
+    norm.includes('DELINKUENSI') ||
+    norm.includes('DELINQUENCY') ||
+    norm.includes('DELIQUENSI') ||
+    norm.includes('DELIQUENCY') ||
+    norm.includes('DELIKUENSI') ||
+    /\bPERUBAHAN\s+DELI[NQK]/.test(norm)
+  );
+}
+
+function getMonthSheetOrder(upperName: string): number {
+  const firstToken = upperName.replace(/[^A-Z]+/g, ' ').trim().split(' ')[0] || '';
+  if (firstToken in PROGRES_MONTH_SHEET_ORDER) {
+    return PROGRES_MONTH_SHEET_ORDER[firstToken];
+  }
+  return 0;
+}
+
 export function parseWorkbookArrayBuffer(
   buffer: ArrayBuffer
 ): { sheets: ExcelSheetsMap; sheetCount: number } {
@@ -1888,11 +2225,21 @@ export function parseWorkbookArrayBuffer(
     'LAIN-LAIN': [],
     SPL: [],
     CTAP: [],
+    MASTER: [],
   };
 
   let hasExactDetailPar = false;
   let hasExactDetailPencairan = false;
   let hasExactLainLain = false;
+  let hasExactMaster = false;
+  let hasExactBulanan = false;
+  let hasExactTahunan = false;
+  const monthFallbackCandidates: Array<{
+    order: number;
+    rawMatrix: unknown[][];
+    jsonRows: GenericSheetRow[];
+  }> = [];
+  let rekapStafFallbackMatrix: unknown[][] | null = null;
 
   workbook.SheetNames.forEach((sheetName) => {
     const upperName = sheetName.replace(/\s+/g, ' ').trim().toUpperCase();
@@ -1905,6 +2252,8 @@ export function parseWorkbookArrayBuffer(
 
     if (upperName === 'BULANAN' || upperName === 'TAHUNAN') {
       parsedSheets[upperName] = normalizeRekapSheetRows(rawMatrix, upperName);
+      if (upperName === 'BULANAN') hasExactBulanan = true;
+      if (upperName === 'TAHUNAN') hasExactTahunan = true;
     } else if (upperName === 'SPL') {
       // Sheet SPL: rentang kolom A (0) sampai AG (32), Baris 1 Header, Baris 2+ Data Staf
       const splMatrix = rawMatrix.map((row) =>
@@ -1912,13 +2261,29 @@ export function parseWorkbookArrayBuffer(
       );
       parsedSheets['SPL'] = normalizeGenericSheetRows(splMatrix);
     } else if (upperName === 'CTAP') {
-      // Sheet CTAP: rentang kolom A (0) sampai BL (63), Baris 1 & 2 Header, Baris 3+ Data Staf
+      // Sheet CTAP: pertahankan seluruh kolom aktif (minimal 64/BL, melebar otomatis hingga kolom terisi terakhir maks 96)
+      let maxUsedCols = 64;
+      for (let r = 0; r < rawMatrix.length; r++) {
+        const row = rawMatrix[r];
+        if (!Array.isArray(row)) continue;
+        for (let c = Math.min(row.length, 96) - 1; c >= maxUsedCols; c--) {
+          const val = row[c];
+          if (val !== undefined && val !== null && String(val).trim() !== '') {
+            maxUsedCols = c + 1;
+            break;
+          }
+        }
+      }
       const ctapMatrix = rawMatrix.map((row) =>
-        Array.isArray(row) ? row.slice(0, 64) : []
+        Array.isArray(row) ? row.slice(0, maxUsedCols) : []
       );
       parsedSheets['CTAP'] = normalizeGenericSheetRows(ctapMatrix);
+    } else if (upperName === 'MASTER') {
+      parsedSheets['MASTER'] = normalizeGenericSheetRows(rawMatrix);
+      hasExactMaster = true;
     } else {
       const jsonRows = normalizeGenericSheetRows(rawMatrix);
+      const monthOrder = getMonthSheetOrder(upperName);
       if (upperName === 'DETAIL PAR') {
         parsedSheets['DETAIL PAR'] = jsonRows;
         hasExactDetailPar = true;
@@ -1933,7 +2298,10 @@ export function parseWorkbookArrayBuffer(
         hasExactLainLain = true;
       } else if (upperName in parsedSheets) {
         (parsedSheets as unknown as Record<string, unknown>)[upperName] = jsonRows;
-      } else if (upperName.includes('PAR')) {
+      } else if (
+        upperName.includes('PAR') ||
+        isDelinquencyParSheetName(upperName)
+      ) {
         if (!hasExactDetailPar && parsedSheets['DETAIL PAR'].length === 0) {
           parsedSheets['DETAIL PAR'] = jsonRows;
         }
@@ -1949,14 +2317,56 @@ export function parseWorkbookArrayBuffer(
       } else if (upperName.includes('ADM')) {
         parsedSheets['ADM'] = jsonRows;
       } else if (upperName.includes('BULAN')) {
-        parsedSheets['BULANAN'] = normalizeRekapSheetRows(rawMatrix, 'BULANAN');
+        if (!hasExactBulanan) {
+          parsedSheets['BULANAN'] = normalizeRekapSheetRows(rawMatrix, 'BULANAN');
+        }
       } else if (upperName.includes('TAHUN')) {
-        parsedSheets['TAHUNAN'] = normalizeRekapSheetRows(rawMatrix, 'TAHUNAN');
+        if (!hasExactTahunan) {
+          parsedSheets['TAHUNAN'] = normalizeRekapSheetRows(rawMatrix, 'TAHUNAN');
+        }
+      } else if (
+        upperName.includes('REKAP STAF') ||
+        upperName.includes('REKAP STAFF')
+      ) {
+        rekapStafFallbackMatrix = rawMatrix;
+      } else if (monthOrder > 0) {
+        monthFallbackCandidates.push({ order: monthOrder, rawMatrix, jsonRows });
+      } else if (upperName.includes('MASTER')) {
+        if (!hasExactMaster && parsedSheets['MASTER'].length === 0) {
+          parsedSheets['MASTER'] = jsonRows;
+        }
       } else if (!hasExactLainLain && parsedSheets['LAIN-LAIN'].length === 0) {
         parsedSheets['LAIN-LAIN'] = jsonRows;
       }
     }
   });
+
+  // Fallback jika file Progres Berjalan (mis. PROGRES_DESEMBER_1_revisi.xlsx) memakai nama bulan / REKAP STAF alih-alih BULANAN
+  if (parsedSheets['BULANAN'].length === 0) {
+    if (monthFallbackCandidates.length > 0) {
+      const sorted = [...monthFallbackCandidates].sort(
+        (a, b) => b.order - a.order
+      );
+      for (const cand of sorted) {
+        const normalized = normalizeRekapSheetRows(cand.rawMatrix, 'BULANAN');
+        if (normalized.length > 0) {
+          parsedSheets['BULANAN'] = normalized;
+          break;
+        }
+      }
+    } else if (rekapStafFallbackMatrix) {
+      parsedSheets['BULANAN'] = normalizeRekapSheetRows(
+        rekapStafFallbackMatrix,
+        'BULANAN'
+      );
+    }
+  }
+  if (parsedSheets['TAHUNAN'].length === 0 && rekapStafFallbackMatrix) {
+    parsedSheets['TAHUNAN'] = normalizeRekapSheetRows(
+      rekapStafFallbackMatrix,
+      'TAHUNAN'
+    );
+  }
 
   return {
     sheets: parsedSheets,

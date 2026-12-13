@@ -1,3 +1,4 @@
+import type { GenericSheetRow } from '../types/branch';
 import { formatNumberID, formatRupiah } from './formatters';
 
 export interface ParsedCalendarDate {
@@ -11,17 +12,36 @@ export type ParMovementType = 'NAIK' | 'TURUN' | 'OS_BERKURANG' | 'OTHER';
 export interface ParTrafficInputRow {
   ketPar: string;
   totalBalance: number;
+  rawTotalBalance?: unknown;
   rawTanggal: unknown;
   alasanPar: string;
+  officerName?: string;
+}
+
+export interface MasterWeekDefinition {
+  weekNumber: number; // 1..5
+  weekKey: string; // e.g. 'M1'
+  shortLabel: string; // e.g. 'M1'
+  label: string; // e.g. 'Minggu ke-1'
+  dateRangeLabel: string; // e.g. '1–5 Des'
+  fullDateRangeLabel: string; // e.g. '1–5 Des 2026'
+  fullLabel: string; // e.g. 'Minggu ke-1 (1–5 Des)'
+  startDate: ParsedCalendarDate;
+  endDate: ParsedCalendarDate;
+  startEpoch: number;
+  endEpoch: number;
 }
 
 export interface WeeklyParTrafficBucket {
   weekNumber: number;
   weekKey: string; // e.g. 'M1'
   shortLabel: string; // e.g. 'M1'
+  label: string; // e.g. 'Minggu ke-1'
   dateRangeLabel: string; // e.g. '1–5 Des'
-  fullLabel: string; // e.g. 'M1 (1–5 Des)'
+  fullDateRangeLabel: string; // e.g. '1–5 Des 2026'
+  fullLabel: string; // e.g. 'Minggu ke-1 (1–5 Des)'
   totalCases: number;
+  totalOsAbs: number;
   naikCases: number;
   naikOs: number;
   naikOsSigned: number;
@@ -31,17 +51,34 @@ export interface WeeklyParTrafficBucket {
   osBerkurangCases: number;
   osBerkurangOs: number;
   osBerkurangOsSigned: number;
+  totalPenurunanCases: number;
+  totalPenurunanOs: number;
+  totalPenurunanOsSigned: number;
+  otherCases: number;
   netCases: number;
   netOs: number;
 }
 
 export interface WeeklyParTrafficResult {
   hasDatedRows: boolean;
+  sourceMode: 'MASTER' | 'CALENDAR_FALLBACK';
   activeYear: number | null;
   activeMonthIndex: number | null;
   activeMonthLabel: string;
   totalDatedCases: number;
   undatedCases: number;
+  outOfRangeCases: number;
+  totalNaikCases: number;
+  totalNaikOs: number;
+  totalTurunCases: number;
+  totalTurunOs: number;
+  totalOsBerkurangCases: number;
+  totalOsBerkurangOs: number;
+  totalPenurunanCases: number;
+  totalPenurunanOs: number;
+  totalPenurunanOsSigned: number;
+  totalNetCases: number;
+  totalNetOs: number;
   weeks: WeeklyParTrafficBucket[];
   peakNaikWeek: WeeklyParTrafficBucket | null;
   peakRecoveryWeek: WeeklyParTrafficBucket | null;
@@ -143,6 +180,14 @@ const MONTH_NAME_TO_INDEX: Record<string, number> = {
   december: 11,
 };
 
+const ROMAN_WEEK_TO_NUMBER: Record<string, number> = {
+  I: 1,
+  II: 2,
+  III: 3,
+  IV: 4,
+  V: 5,
+};
+
 function makeValidCalendarDate(
   year: number,
   monthIndex: number,
@@ -155,7 +200,14 @@ function makeValidCalendarDate(
   ) {
     return null;
   }
-  if (year < 1990 || year > 2100 || monthIndex < 0 || monthIndex > 11 || day < 1 || day > 31) {
+  if (
+    year < 1990 ||
+    year > 2100 ||
+    monthIndex < 0 ||
+    monthIndex > 11 ||
+    day < 1 ||
+    day > 31
+  ) {
     return null;
   }
   const dt = new Date(Date.UTC(year, monthIndex, day));
@@ -170,10 +222,55 @@ function makeValidCalendarDate(
   return { year, monthIndex, day };
 }
 
+export function calendarDateToEpoch(d: ParsedCalendarDate): number {
+  return Date.UTC(d.year, d.monthIndex, d.day);
+}
+
+function formatDateRangeShort(
+  start: ParsedCalendarDate,
+  end: ParsedCalendarDate
+): string {
+  const startMon = ID_SHORT_MONTHS[start.monthIndex] || '';
+  const endMon = ID_SHORT_MONTHS[end.monthIndex] || '';
+  if (
+    start.year === end.year &&
+    start.monthIndex === end.monthIndex &&
+    start.day === end.day
+  ) {
+    return `${start.day} ${startMon}`;
+  }
+  if (start.year === end.year && start.monthIndex === end.monthIndex) {
+    return `${start.day}–${end.day} ${startMon}`;
+  }
+  return `${start.day} ${startMon}–${end.day} ${endMon}`;
+}
+
+function formatDateRangeFull(
+  start: ParsedCalendarDate,
+  end: ParsedCalendarDate
+): string {
+  const startMon = ID_SHORT_MONTHS[start.monthIndex] || '';
+  const endMon = ID_SHORT_MONTHS[end.monthIndex] || '';
+  if (
+    start.year === end.year &&
+    start.monthIndex === end.monthIndex &&
+    start.day === end.day
+  ) {
+    return `${start.day} ${startMon} ${start.year}`;
+  }
+  if (start.year === end.year && start.monthIndex === end.monthIndex) {
+    return `${start.day}–${end.day} ${startMon} ${start.year}`;
+  }
+  if (start.year === end.year) {
+    return `${start.day} ${startMon} – ${end.day} ${endMon} ${end.year}`;
+  }
+  return `${start.day} ${startMon} ${start.year} – ${end.day} ${endMon} ${end.year}`;
+}
+
 /**
- * Mem-parsing nilai tanggal transaksi PAR (Kolom AV).
- * Mendukung Excel serial date (angka maupun string), DD/MM/YYYY, DD-MM-YYYY,
- * YYYY-MM-DD, serta teks bulan Indonesia/Inggris (mis. "08 Des 2025").
+ * Mem-parsing nilai tanggal transaksi PAR (Kolom AV) maupun tanggal rentang minggu di sheet MASTER (Kolom E & F).
+ * Mendukung Excel serial date (angka maupun string), Date object, ISO YYYY-MM-DD(THH:mm...),
+ * DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, serta teks bulan Indonesia/Inggris (mis. "08 Des 2025", "Des 8, 2025").
  */
 export function parseParTransactionDate(val: unknown): ParsedCalendarDate | null {
   if (val === null || val === undefined || val === '') return null;
@@ -204,7 +301,15 @@ export function parseParTransactionDate(val: unknown): ParsedCalendarDate | null
     .replace(/\u00A0/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!raw || raw === '-' || raw === '—') return null;
+  if (
+    !raw ||
+    raw === '-' ||
+    raw === '—' ||
+    raw === '0' ||
+    raw.startsWith('=')
+  ) {
+    return null;
+  }
 
   // Numeric Excel serial string (e.g. "45996" or "45996.5")
   if (/^\d{5}(?:\.\d+)?$/.test(raw)) {
@@ -221,11 +326,11 @@ export function parseParTransactionDate(val: unknown): ParsedCalendarDate | null
     }
   }
 
-  // Strip optional leading weekday name e.g. "Senin, 08 Des 2025"
-  const withoutWeekday = raw.replace(/^[A-Za-z]+,\s*/, '');
+  // Strip optional leading weekday name e.g. "Senin, 08 Des 2025" or "Jum'at / 05 Des 2026"
+  const withoutWeekday = raw.replace(/^[A-Za-z']+[\s,/-]+(?=\d|[A-Za-z]{3,}\s+\d)/, '');
 
-  // ISO format YYYY-MM-DD or YYYY/MM/DD (optionally with time)
-  const isoMatch = withoutWeekday.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+  // ISO format YYYY-MM-DD or YYYY/MM/DD (optionally with time e.g. T00:00:00Z)
+  const isoMatch = withoutWeekday.match(/^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})(?:[T\s].*)?$/);
   if (isoMatch) {
     return makeValidCalendarDate(
       parseInt(isoMatch[1], 10),
@@ -252,9 +357,9 @@ export function parseParTransactionDate(val: unknown): ParsedCalendarDate | null
     }
   }
 
-  // Text month format: "08 Des 2025" or "8-Dec-2025" or "8 Desember 25"
+  // Text month format: "08 Des 2025", "8-Dec-2025", "8 Desember 25", "08 Des 2025 10:30"
   const textMatch = withoutWeekday.match(
-    /^(\d{1,2})[\s/-]+([A-Za-z]{3,})[\s/-]+(\d{2,4})/
+    /^(\d{1,2})[\s/.,-]+([A-Za-z]{3,})[\s/.,-]+(\d{2,4})(?:\s.*)?$/
   );
   if (textMatch) {
     const day = parseInt(textMatch[1], 10);
@@ -268,11 +373,176 @@ export function parseParTransactionDate(val: unknown): ParsedCalendarDate | null
     }
   }
 
+  // US/Month-first text format: "Dec 08, 2025" or "Desember 8 2025"
+  const mdyTextMatch = withoutWeekday.match(
+    /^([A-Za-z]{3,})[\s/.,-]+(\d{1,2})[\s,/-]+(\d{2,4})(?:\s.*)?$/
+  );
+  if (mdyTextMatch) {
+    const monStr = mdyTextMatch[1].toLowerCase();
+    const monIdx =
+      MONTH_NAME_TO_INDEX[monStr] ?? MONTH_NAME_TO_INDEX[monStr.slice(0, 3)];
+    const day = parseInt(mdyTextMatch[2], 10);
+    let year = parseInt(mdyTextMatch[3], 10);
+    if (year < 100) year += 2000;
+    if (monIdx !== undefined) {
+      return makeValidCalendarDate(year, monIdx, day);
+    }
+  }
+
   return null;
 }
 
 /**
- * Rumus kalender kerja asli berbasis awal pekan hari Senin:
+ * Mengidentifikasi nomor minggu (1 s.d. 5) dari label di Kolom D sheet MASTER,
+ * misal "Minggu ke-1", "minggu ke 2", "Minggu 3", "M4", "Pekan 5", "Minggu I".
+ */
+function parseMasterWeekNumber(rawLabel: unknown): number | null {
+  if (rawLabel === null || rawLabel === undefined || rawLabel === '') return null;
+  if (typeof rawLabel === 'number' && Number.isInteger(rawLabel)) {
+    return rawLabel >= 1 && rawLabel <= 5 ? rawLabel : null;
+  }
+
+  const text = String(rawLabel)
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return null;
+
+  // Match plain "1".."5" or "ke-1".."ke-5"
+  const plainMatch = text.match(/^(?:ke\s*[-.:]?\s*)?([1-5])$/i);
+  if (plainMatch) {
+    return parseInt(plainMatch[1], 10);
+  }
+
+  // Match "minggu ke-1", "minggu ke 1", "minggu 1", "mgg 1", "pekan 1", "week 1", "m1", "w1"
+  const digitMatch = text.match(
+    /^(?:(?:minggu|mgg|pekan|week)\s*(?:ke)?\s*[-.:]?\s*|[mw]\s*[-.:]?\s*)([1-5])(?:\b|$)/i
+  );
+  if (digitMatch) {
+    return parseInt(digitMatch[1], 10);
+  }
+
+  // Match Roman numerals e.g. "Minggu ke-I", "Minggu II", "Pekan IV"
+  const romanMatch = text.match(
+    /^(?:minggu|mgg|pekan|week)\s*(?:ke)?\s*[-.:]?\s*(I{1,3}|IV|V)\b/i
+  );
+  if (romanMatch) {
+    const num = ROMAN_WEEK_TO_NUMBER[romanMatch[1].toUpperCase()];
+    if (num) return num;
+  }
+
+  // Fallback: any phrase containing "minggu"/"pekan"/"week" and a single digit 1..5
+  if (/(?:minggu|mgg|pekan|week)/i.test(text)) {
+    const anyDigit = text.match(/\b([1-5])\b/);
+    if (anyDigit) {
+      return parseInt(anyDigit[1], 10);
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Membaca daftar rentang minggu (minggu ke-1 s.d. minggu ke-5) dari sheet MASTER:
+ * - Kolom D (index 3): nama/definisi minggu (minggu ke-1 .. minggu ke-5)
+ * - Kolom E (index 4): tanggal awal minggu
+ * - Kolom F (index 5): tanggal akhir minggu
+ *
+ * Baris minggu yang tanggal awal atau tanggal akhirnya masih kosong / tidak valid diabaikan secara otomatis.
+ */
+export function extractMasterWeekDefinitions(
+  masterRows?: GenericSheetRow[] | null
+): MasterWeekDefinition[] {
+  if (!masterRows || masterRows.length === 0) return [];
+
+  const candidateTuples: [unknown, unknown, unknown][] = [];
+
+  // Sertakan Row 1 (_colHeaders) bila sheet MASTER langsung dimulai dari baris 1 tanpa judul
+  const firstHeaders = masterRows[0]?._colHeaders;
+  if (Array.isArray(firstHeaders) && firstHeaders.length >= 6) {
+    candidateTuples.push([firstHeaders[3], firstHeaders[4], firstHeaders[5]]);
+  }
+
+  for (const row of masterRows) {
+    const cols = row?._cols;
+    if (Array.isArray(cols) && cols.length >= 6) {
+      candidateTuples.push([cols[3], cols[4], cols[5]]);
+    }
+  }
+
+  const byWeekNum = new Map<number, MasterWeekDefinition>();
+
+  for (const [rawWeekLabel, rawStart, rawEnd] of candidateTuples) {
+    const weekNumber = parseMasterWeekNumber(rawWeekLabel);
+    if (!weekNumber || weekNumber < 1 || weekNumber > 5) continue;
+    if (byWeekNum.has(weekNumber)) continue;
+
+    const parsedStart = parseParTransactionDate(rawStart);
+    const parsedEnd = parseParTransactionDate(rawEnd);
+    // Abaikan baris minggu yang tanggal awal atau tanggal akhirnya masih kosong
+    if (!parsedStart || !parsedEnd) continue;
+
+    const e1 = calendarDateToEpoch(parsedStart);
+    const e2 = calendarDateToEpoch(parsedEnd);
+    const startDate = e1 <= e2 ? parsedStart : parsedEnd;
+    const endDate = e1 <= e2 ? parsedEnd : parsedStart;
+    const startEpoch = Math.min(e1, e2);
+    const endEpoch = Math.max(e1, e2);
+
+    const weekKey = `M${weekNumber}`;
+    const label = `Minggu ke-${weekNumber}`;
+    const dateRangeLabel = formatDateRangeShort(startDate, endDate);
+    const fullDateRangeLabel = formatDateRangeFull(startDate, endDate);
+
+    byWeekNum.set(weekNumber, {
+      weekNumber,
+      weekKey,
+      shortLabel: weekKey,
+      label,
+      dateRangeLabel,
+      fullDateRangeLabel,
+      fullLabel: `${label} (${dateRangeLabel})`,
+      startDate,
+      endDate,
+      startEpoch,
+      endEpoch,
+    });
+  }
+
+  return Array.from(byWeekNum.values()).sort(
+    (a, b) => a.weekNumber - b.weekNumber
+  );
+}
+
+/**
+ * Menentukan weekKey ('M1'..'M5') untuk sebuah tanggal transaksi PAR.
+ * Bila definisi rentang minggu dari sheet MASTER tersedia, pencocokan dilakukan
+ * berdasarkan rentang [startEpoch, endEpoch] sheet MASTER; bila belum ada,
+ * otomatis fallback ke rumus kalender kerja Senin–Jumat.
+ */
+export function resolveParTransactionWeekKey(
+  parsedDate: ParsedCalendarDate | null,
+  masterWeeks?: MasterWeekDefinition[] | null
+): string | null {
+  if (!parsedDate) return null;
+
+  if (masterWeeks && masterWeeks.length > 0) {
+    const txEpoch = calendarDateToEpoch(parsedDate);
+    const matched = masterWeeks.find(
+      (w) => txEpoch >= w.startEpoch && txEpoch <= w.endEpoch
+    );
+    return matched ? matched.weekKey : null;
+  }
+
+  return `M${getCalendarWorkweekNumber(
+    parsedDate.year,
+    parsedDate.monthIndex,
+    parsedDate.day
+  )}`;
+}
+
+/**
+ * Rumus kalender kerja asli berbasis awal pekan hari Senin (digunakan hanya sebagai fallback bila sheet MASTER belum tersedia):
  * offset = (hariTanggal1 === 0 ? 7 : hariTanggal1) - 1
  * mingguKe = Math.ceil((tanggal + offset) / 7)
  */
@@ -293,7 +563,9 @@ export function getMonthWorkweekDefinitions(
   weekNumber: number;
   weekKey: string;
   shortLabel: string;
+  label: string;
   dateRangeLabel: string;
+  fullDateRangeLabel: string;
   fullLabel: string;
 }[] {
   const daysInMonth = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
@@ -304,7 +576,9 @@ export function getMonthWorkweekDefinitions(
     weekNumber: number;
     weekKey: string;
     shortLabel: string;
+    label: string;
     dateRangeLabel: string;
+    fullDateRangeLabel: string;
     fullLabel: string;
   }[] = [];
 
@@ -328,25 +602,109 @@ export function getMonthWorkweekDefinitions(
       startDay === endDay
         ? `${startDay} ${shortMonth}`
         : `${startDay}–${endDay} ${shortMonth}`;
+    const fullDateRangeLabel = `${dateRangeLabel} ${year}`;
     const weekKey = `M${weekNo}`;
+    const label = `Minggu ke-${weekNo}`;
 
     result.push({
       weekNumber: weekNo,
       weekKey,
       shortLabel: weekKey,
+      label,
       dateRangeLabel,
-      fullLabel: `${weekKey} (${dateRangeLabel})`,
+      fullDateRangeLabel,
+      fullLabel: `${label} (${dateRangeLabel})`,
     });
   }
 
   return result;
 }
 
+/**
+ * Normalisasi nama staf (Kolom AM) dengan trim + collapse spasi + case-insensitive key
+ * agar variasi penulisan seperti "Dahlia" dan "DAHLIA" selalu digabung menjadi satu staf.
+ */
+export function normalizeParStaffKey(rawName: unknown): string {
+  const cleaned = String(rawName ?? '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === '-' || cleaned === '—') return '';
+  return cleaned.toUpperCase();
+}
+
+export function formatCanonicalParStaffName(rawName: unknown): string {
+  const cleaned = String(rawName ?? '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned === '-' || cleaned === '—') return '-';
+  // Jika seluruh huruf kapital atau seluruh huruf kecil, rapikan ke Title Case agar konsisten
+  if (cleaned === cleaned.toUpperCase() || cleaned === cleaned.toLowerCase()) {
+    return cleaned
+      .toLowerCase()
+      .replace(/(^|[\s./-])([a-z])/g, (_, sep: string, ch: string) => sep + ch.toUpperCase());
+  }
+  return cleaned;
+}
+
+export function isEmptyParKeterangan(ketPar: unknown): boolean {
+  const cleaned = String(ketPar ?? '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (
+    !cleaned ||
+    cleaned === '-' ||
+    cleaned === '—' ||
+    cleaned === '--' ||
+    cleaned === '0'
+  );
+}
+
+export function isEmptyParNominal(rawVal: unknown): boolean {
+  if (rawVal === null || rawVal === undefined) return true;
+  if (typeof rawVal === 'number') return !Number.isFinite(rawVal);
+  const text = String(rawVal)
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u2212\u2013\u2014]/g, '-')
+    .trim();
+  if (!text || text === '-' || text === '--' || text.startsWith('=')) {
+    return true;
+  }
+  return !/\d/.test(text);
+}
+
+/**
+ * Memastikan baris transaksi PAR memiliki keterangan PAR (Kolom AJ) dan nominal (Kolom AI) yang valid.
+ * Baris dengan nominal kosong atau keterangan kosong diabaikan secara konsisten.
+ */
+export function hasValidParChangeRow(
+  ketPar: unknown,
+  rawTotalBalance?: unknown,
+  fallbackBalance?: number
+): boolean {
+  if (isEmptyParKeterangan(ketPar)) return false;
+  if (rawTotalBalance !== undefined) {
+    if (isEmptyParNominal(rawTotalBalance)) return false;
+  } else if (
+    fallbackBalance === undefined ||
+    !Number.isFinite(fallbackBalance)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function classifyParMovement(
   ketPar: string,
   totalBalance: number
 ): ParMovementType {
+  if (isEmptyParKeterangan(ketPar)) {
+    return 'OTHER';
+  }
   const upper = String(ketPar || '')
+    .replace(/\u00A0/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .toUpperCase();
@@ -374,123 +732,124 @@ export function classifyParMovement(
   return 'OTHER';
 }
 
-export function buildWeeklyParTraffic(
-  rows: ParTrafficInputRow[]
-): WeeklyParTrafficResult {
-  const parsedWithRows = rows.map((row) => ({
-    row,
-    parsedDate: parseParTransactionDate(row.rawTanggal),
-  }));
-
-  const monthCounts = new Map<
-    string,
-    { year: number; monthIndex: number; count: number }
-  >();
-
-  parsedWithRows.forEach(({ parsedDate }) => {
-    if (!parsedDate) return;
-    const key = `${parsedDate.year}-${String(parsedDate.monthIndex).padStart(2, '0')}`;
-    const existing = monthCounts.get(key);
-    if (existing) {
-      existing.count += 1;
-    } else {
-      monthCounts.set(key, {
-        year: parsedDate.year,
-        monthIndex: parsedDate.monthIndex,
-        count: 1,
-      });
-    }
-  });
-
-  if (monthCounts.size === 0) {
-    return {
-      hasDatedRows: false,
-      activeYear: null,
-      activeMonthIndex: null,
-      activeMonthLabel: '',
-      totalDatedCases: 0,
-      undatedCases: rows.length,
-      weeks: [],
-      peakNaikWeek: null,
-      peakRecoveryWeek: null,
-      latestActiveWeek: null,
-      summaryText:
-        'Belum ada data tanggal transaksi PAR yang tercatat untuk membentuk grafik mingguan.',
-    };
+/**
+ * Mem-parsing nilai nominal Kolom AI secara aman (angka Excel, format negatif "-1.500.000",
+ * format akuntansi "(1.500.000)", maupun angka berkoma) agar besaran Math.abs(nominal) selalu akurat.
+ */
+export function parseParSignedAmount(
+  rawVal: unknown,
+  fallbackNumber: number
+): number {
+  if (typeof rawVal === 'number') {
+    return Number.isFinite(rawVal) ? rawVal : 0;
+  }
+  if (rawVal === null || rawVal === undefined || rawVal === '') {
+    return Number.isFinite(fallbackNumber) ? fallbackNumber : 0;
   }
 
-  // Pick dominant active month (tie-breaking by most recent year-month)
-  const activeMonth = Array.from(monthCounts.values()).sort((a, b) => {
-    if (b.count !== a.count) return b.count - a.count;
-    if (b.year !== a.year) return b.year - a.year;
-    return b.monthIndex - a.monthIndex;
-  })[0];
+  const text = String(rawVal)
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u2212\u2013\u2014]/g, '-')
+    .trim();
+  if (!text || text === '-') return 0;
 
-  const weekDefs = getMonthWorkweekDefinitions(
-    activeMonth.year,
-    activeMonth.monthIndex
-  );
+  const isAccountingNeg = /^\(.*\)$/.test(text);
+  const hasLeadingMinus =
+    /(?:^|\s)-\s*(?:rp\.?\s*)?\d/i.test(text) || /^rp\.?\s*-/i.test(text);
+  const isNeg = isAccountingNeg || hasLeadingMinus;
 
-  const buckets: WeeklyParTrafficBucket[] = weekDefs.map((def) => ({
-    ...def,
-    totalCases: 0,
-    naikCases: 0,
-    naikOs: 0,
-    naikOsSigned: 0,
-    turunCases: 0,
-    turunOs: 0,
-    turunOsSigned: 0,
-    osBerkurangCases: 0,
-    osBerkurangOs: 0,
-    osBerkurangOsSigned: 0,
-    netCases: 0,
-    netOs: 0,
-  }));
+  let digitsPart = text.replace(/[^\d.,]/g, '');
+  if (!digitsPart) {
+    return Number.isFinite(fallbackNumber) ? fallbackNumber : 0;
+  }
 
-  let totalDatedCases = 0;
-  let undatedCases = 0;
-
-  parsedWithRows.forEach(({ row, parsedDate }) => {
-    if (!parsedDate) {
-      undatedCases += 1;
-      return;
+  // Handle Indonesian thousands dots (e.g. "1.500.000" or "1.500.000,50") vs US commas ("1,500,000.50")
+  if (digitsPart.includes('.') && digitsPart.includes(',')) {
+    if (digitsPart.lastIndexOf(',') > digitsPart.lastIndexOf('.')) {
+      digitsPart = digitsPart.replace(/\./g, '').replace(',', '.');
+    } else {
+      digitsPart = digitsPart.replace(/,/g, '');
     }
-
-    const weekNo = getCalendarWorkweekNumber(
-      parsedDate.year,
-      parsedDate.monthIndex,
-      parsedDate.day
-    );
-    const bucket = buckets[weekNo - 1];
-    if (!bucket) {
-      undatedCases += 1;
-      return;
+  } else if (digitsPart.includes('.')) {
+    // Multiple dots or dot followed by exactly 3 digits -> thousands separator
+    if ((digitsPart.match(/\./g) || []).length > 1 || /\.\d{3}$/.test(digitsPart)) {
+      digitsPart = digitsPart.replace(/\./g, '');
     }
-
-    totalDatedCases += 1;
-    bucket.totalCases += 1;
-    bucket.netOs += row.totalBalance;
-
-    const movement = classifyParMovement(row.ketPar, row.totalBalance);
-    const absBal = Math.abs(row.totalBalance);
-
-    if (movement === 'NAIK') {
-      bucket.naikCases += 1;
-      bucket.naikOs += absBal;
-      bucket.naikOsSigned += row.totalBalance;
-    } else if (movement === 'TURUN') {
-      bucket.turunCases += 1;
-      bucket.turunOs += absBal;
-      bucket.turunOsSigned += row.totalBalance;
-    } else if (movement === 'OS_BERKURANG') {
-      bucket.osBerkurangCases += 1;
-      bucket.osBerkurangOs += absBal;
-      bucket.osBerkurangOsSigned += row.totalBalance;
+  } else if (digitsPart.includes(',')) {
+    if ((digitsPart.match(/,/g) || []).length > 1 || /,\d{3}$/.test(digitsPart)) {
+      digitsPart = digitsPart.replace(/,/g, '');
+    } else {
+      digitsPart = digitsPart.replace(',', '.');
     }
-    bucket.netCases = bucket.naikCases - bucket.turunCases;
-  });
+  }
 
-  const activeMonthLabel = `${ID_FULL_MONTHS[activeMonth.monthIndex]} ${activeMonth.year}`;
+  const parsed = parseFloat(digitsPart);
+  if (!Number.isFinite(parsed)) {
+    return Number.isFinite(fallbackNumber) ? fallbackNumber : 0;
+  }
+  return isNeg ? -Math.abs(parsed) : Math.abs(parsed);
+}
+
+function accumulateRowIntoBucket(
+  bucket: WeeklyParTrafficBucket,
+  row: ParTrafficInputRow
+): void {
+  const signedBal =
+    row.rawTotalBalance !== undefined
+      ? parseParSignedAmount(row.rawTotalBalance, row.totalBalance)
+      : Number.isFinite(row.totalBalance)
+      ? row.totalBalance
+      : 0;
+  const absBal = Math.abs(signedBal);
+
+  bucket.totalCases += 1;
+  bucket.totalOsAbs += absBal;
+  bucket.netOs += signedBal;
+
+  const movement = classifyParMovement(row.ketPar, signedBal);
+  if (movement === 'NAIK') {
+    bucket.naikCases += 1;
+    bucket.naikOs += absBal;
+    bucket.naikOsSigned += signedBal;
+  } else if (movement === 'TURUN') {
+    bucket.turunCases += 1;
+    bucket.turunOs += absBal;
+    bucket.turunOsSigned += signedBal;
+  } else if (movement === 'OS_BERKURANG') {
+    bucket.osBerkurangCases += 1;
+    bucket.osBerkurangOs += absBal;
+    bucket.osBerkurangOsSigned += signedBal;
+  } else {
+    bucket.otherCases += 1;
+  }
+
+  bucket.totalPenurunanCases = bucket.turunCases + bucket.osBerkurangCases;
+  bucket.totalPenurunanOs = bucket.turunOs + bucket.osBerkurangOs;
+  bucket.totalPenurunanOsSigned =
+    bucket.turunOsSigned + bucket.osBerkurangOsSigned;
+  bucket.netCases = bucket.naikCases - bucket.turunCases;
+}
+
+function finalizeTrafficSummary(params: {
+  sourceMode: 'MASTER' | 'CALENDAR_FALLBACK';
+  activeYear: number | null;
+  activeMonthIndex: number | null;
+  activeMonthLabel: string;
+  totalDatedCases: number;
+  undatedCases: number;
+  outOfRangeCases: number;
+  buckets: WeeklyParTrafficBucket[];
+}): WeeklyParTrafficResult {
+  const {
+    sourceMode,
+    activeYear,
+    activeMonthIndex,
+    activeMonthLabel,
+    totalDatedCases,
+    undatedCases,
+    outOfRangeCases,
+    buckets,
+  } = params;
 
   const naikCandidates = buckets.filter((b) => b.naikCases > 0 || b.naikOs > 0);
   const peakNaikWeek =
@@ -536,28 +895,316 @@ export function buildWeeklyParTraffic(
     );
   }
 
+  const totalNaikCases = buckets.reduce((s, b) => s + b.naikCases, 0);
+  const totalNaikOs = buckets.reduce((s, b) => s + b.naikOs, 0);
+  const totalTurunCases = buckets.reduce((s, b) => s + b.turunCases, 0);
+  const totalTurunOs = buckets.reduce((s, b) => s + b.turunOs, 0);
+  const totalOsBerkurangCases = buckets.reduce(
+    (s, b) => s + b.osBerkurangCases,
+    0
+  );
+  const totalOsBerkurangOs = buckets.reduce((s, b) => s + b.osBerkurangOs, 0);
+  const totalPenurunanCases = totalTurunCases + totalOsBerkurangCases;
+  const totalPenurunanOs = totalTurunOs + totalOsBerkurangOs;
+  const totalPenurunanOsSigned = buckets.reduce(
+    (s, b) => s + b.totalPenurunanOsSigned,
+    0
+  );
+  const totalNetCases = totalNaikCases - totalTurunCases;
+  const totalNetOs = buckets.reduce((s, b) => s + b.netOs, 0);
+
+  const periodDesc = activeMonthLabel ? `periode ${activeMonthLabel}` : 'periode berjalan';
   const summaryText =
     summaryParts.length > 0
-      ? `Naik-turun PAR periode ${activeMonthLabel} (${formatNumberID(
+      ? `Traffic PAR ${periodDesc} (${formatNumberID(
           totalDatedCases
-        )} transaksi): ${summaryParts.join('; ')}.`
-      : `Naik-turun PAR periode ${activeMonthLabel} mencatat ${formatNumberID(
+        )} transaksi · Naik Kotor ${formatRupiah(totalNaikOs)}, Penurunan ${formatRupiah(
+          totalPenurunanOs === 0 ? 0 : -totalPenurunanOs
+        )}, Net ${totalNetOs > 0 ? '+' : ''}${formatRupiah(totalNetOs)}): ${summaryParts.join('; ')}.`
+      : totalDatedCases > 0
+      ? `Traffic PAR ${periodDesc} mencatat ${formatNumberID(
           totalDatedCases
-        )} transaksi mingguan.`;
+        )} transaksi mingguan (Net ${totalNetOs > 0 ? '+' : ''}${formatRupiah(totalNetOs)}).`
+      : `Belum ada transaksi PAR yang masuk dalam rentang minggu ${periodDesc}.`;
 
   return {
-    hasDatedRows: true,
-    activeYear: activeMonth.year,
-    activeMonthIndex: activeMonth.monthIndex,
+    hasDatedRows: buckets.length > 0,
+    sourceMode,
+    activeYear,
+    activeMonthIndex,
     activeMonthLabel,
     totalDatedCases,
     undatedCases,
+    outOfRangeCases,
+    totalNaikCases,
+    totalNaikOs,
+    totalTurunCases,
+    totalTurunOs,
+    totalOsBerkurangCases,
+    totalOsBerkurangOs,
+    totalPenurunanCases,
+    totalPenurunanOs,
+    totalPenurunanOsSigned,
+    totalNetCases,
+    totalNetOs,
     weeks: buckets,
     peakNaikWeek,
     peakRecoveryWeek,
     latestActiveWeek,
     summaryText,
   };
+}
+
+function buildMasterPeriodLabel(masterWeeks: MasterWeekDefinition[]): {
+  activeYear: number | null;
+  activeMonthIndex: number | null;
+  activeMonthLabel: string;
+} {
+  if (masterWeeks.length === 0) {
+    return { activeYear: null, activeMonthIndex: null, activeMonthLabel: '' };
+  }
+
+  // Hitung bulan dominan berdasarkan tanggal awal & akhir minggu
+  const monthVotes = new Map<
+    string,
+    { year: number; monthIndex: number; count: number }
+  >();
+  masterWeeks.forEach((w) => {
+    [w.startDate, w.endDate].forEach((d) => {
+      const k = `${d.year}-${String(d.monthIndex).padStart(2, '0')}`;
+      const existing = monthVotes.get(k);
+      if (existing) existing.count += 1;
+      else monthVotes.set(k, { year: d.year, monthIndex: d.monthIndex, count: 1 });
+    });
+  });
+
+  const dominant = Array.from(monthVotes.values()).sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    if (b.year !== a.year) return b.year - a.year;
+    return b.monthIndex - a.monthIndex;
+  })[0];
+
+  const first = masterWeeks[0].startDate;
+  const last = masterWeeks[masterWeeks.length - 1].endDate;
+
+  let activeMonthLabel: string;
+  if (first.year === last.year && first.monthIndex === last.monthIndex) {
+    activeMonthLabel = `${ID_FULL_MONTHS[first.monthIndex]} ${first.year}`;
+  } else if (first.year === last.year) {
+    activeMonthLabel = `${ID_SHORT_MONTHS[first.monthIndex]}–${ID_SHORT_MONTHS[last.monthIndex]} ${last.year}`;
+  } else {
+    activeMonthLabel = `${ID_SHORT_MONTHS[first.monthIndex]} ${first.year} – ${ID_SHORT_MONTHS[last.monthIndex]} ${last.year}`;
+  }
+
+  return {
+    activeYear: dominant?.year ?? first.year,
+    activeMonthIndex: dominant?.monthIndex ?? first.monthIndex,
+    activeMonthLabel,
+  };
+}
+
+export function buildWeeklyParTraffic(
+  rows: ParTrafficInputRow[],
+  masterRows?: GenericSheetRow[] | null
+): WeeklyParTrafficResult {
+  // Abaikan baris transaksi yang nominal (Kolom AI) atau keterangan PAR (Kolom AJ)-nya kosong
+  const validRows = rows.filter((row) =>
+    hasValidParChangeRow(row.ketPar, row.rawTotalBalance, row.totalBalance)
+  );
+
+  const parsedWithRows = validRows.map((row) => ({
+    row,
+    parsedDate: parseParTransactionDate(row.rawTanggal),
+  }));
+
+  // 1. Prioritas Utama: Gunakan rentang minggu dari sheet MASTER (Kolom D, E, F)
+  const masterWeeks = extractMasterWeekDefinitions(masterRows);
+  if (masterWeeks.length > 0) {
+    const buckets: WeeklyParTrafficBucket[] = masterWeeks.map((def) => ({
+      weekNumber: def.weekNumber,
+      weekKey: def.weekKey,
+      shortLabel: def.shortLabel,
+      label: def.label,
+      dateRangeLabel: def.dateRangeLabel,
+      fullDateRangeLabel: def.fullDateRangeLabel,
+      fullLabel: def.fullLabel,
+      totalCases: 0,
+      totalOsAbs: 0,
+      naikCases: 0,
+      naikOs: 0,
+      naikOsSigned: 0,
+      turunCases: 0,
+      turunOs: 0,
+      turunOsSigned: 0,
+      osBerkurangCases: 0,
+      osBerkurangOs: 0,
+      osBerkurangOsSigned: 0,
+      totalPenurunanCases: 0,
+      totalPenurunanOs: 0,
+      totalPenurunanOsSigned: 0,
+      otherCases: 0,
+      netCases: 0,
+      netOs: 0,
+    }));
+
+    let totalDatedCases = 0;
+    let undatedCases = 0;
+    let outOfRangeCases = 0;
+
+    parsedWithRows.forEach(({ row, parsedDate }) => {
+      if (!parsedDate) {
+        undatedCases += 1;
+        return;
+      }
+
+      const txEpoch = calendarDateToEpoch(parsedDate);
+      const matchedIdx = masterWeeks.findIndex(
+        (w) => txEpoch >= w.startEpoch && txEpoch <= w.endEpoch
+      );
+      if (matchedIdx < 0) {
+        outOfRangeCases += 1;
+        return;
+      }
+
+      totalDatedCases += 1;
+      accumulateRowIntoBucket(buckets[matchedIdx], row);
+    });
+
+    const periodInfo = buildMasterPeriodLabel(masterWeeks);
+
+    return finalizeTrafficSummary({
+      sourceMode: 'MASTER',
+      activeYear: periodInfo.activeYear,
+      activeMonthIndex: periodInfo.activeMonthIndex,
+      activeMonthLabel: periodInfo.activeMonthLabel,
+      totalDatedCases,
+      undatedCases,
+      outOfRangeCases,
+      buckets,
+    });
+  }
+
+  // 2. Fallback: Kalender kerja Senin–Jumat bila sheet MASTER belum tersedia / kosong
+  const monthCounts = new Map<
+    string,
+    { year: number; monthIndex: number; count: number }
+  >();
+
+  parsedWithRows.forEach(({ parsedDate }) => {
+    if (!parsedDate) return;
+    const key = `${parsedDate.year}-${String(parsedDate.monthIndex).padStart(2, '0')}`;
+    const existing = monthCounts.get(key);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      monthCounts.set(key, {
+        year: parsedDate.year,
+        monthIndex: parsedDate.monthIndex,
+        count: 1,
+      });
+    }
+  });
+
+  if (monthCounts.size === 0) {
+    return {
+      hasDatedRows: false,
+      sourceMode: 'CALENDAR_FALLBACK',
+      activeYear: null,
+      activeMonthIndex: null,
+      activeMonthLabel: '',
+      totalDatedCases: 0,
+      undatedCases: validRows.length,
+      outOfRangeCases: 0,
+      totalNaikCases: 0,
+      totalNaikOs: 0,
+      totalTurunCases: 0,
+      totalTurunOs: 0,
+      totalOsBerkurangCases: 0,
+      totalOsBerkurangOs: 0,
+      totalPenurunanCases: 0,
+      totalPenurunanOs: 0,
+      totalPenurunanOsSigned: 0,
+      totalNetCases: 0,
+      totalNetOs: 0,
+      weeks: [],
+      peakNaikWeek: null,
+      peakRecoveryWeek: null,
+      latestActiveWeek: null,
+      summaryText:
+        'Belum ada data tanggal transaksi PAR yang tercatat untuk membentuk grafik mingguan.',
+    };
+  }
+
+  // Pick dominant active month (tie-breaking by most recent year-month)
+  const activeMonth = Array.from(monthCounts.values()).sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    if (b.year !== a.year) return b.year - a.year;
+    return b.monthIndex - a.monthIndex;
+  })[0];
+
+  const weekDefs = getMonthWorkweekDefinitions(
+    activeMonth.year,
+    activeMonth.monthIndex
+  );
+
+  const buckets: WeeklyParTrafficBucket[] = weekDefs.map((def) => ({
+    ...def,
+    totalCases: 0,
+    totalOsAbs: 0,
+    naikCases: 0,
+    naikOs: 0,
+    naikOsSigned: 0,
+    turunCases: 0,
+    turunOs: 0,
+    turunOsSigned: 0,
+    osBerkurangCases: 0,
+    osBerkurangOs: 0,
+    osBerkurangOsSigned: 0,
+    totalPenurunanCases: 0,
+    totalPenurunanOs: 0,
+    totalPenurunanOsSigned: 0,
+    otherCases: 0,
+    netCases: 0,
+    netOs: 0,
+  }));
+
+  let totalDatedCases = 0;
+  let undatedCases = 0;
+  let outOfRangeCases = 0;
+
+  parsedWithRows.forEach(({ row, parsedDate }) => {
+    if (!parsedDate) {
+      undatedCases += 1;
+      return;
+    }
+
+    const weekNo = getCalendarWorkweekNumber(
+      parsedDate.year,
+      parsedDate.monthIndex,
+      parsedDate.day
+    );
+    const bucket = buckets[weekNo - 1];
+    if (!bucket) {
+      outOfRangeCases += 1;
+      return;
+    }
+
+    totalDatedCases += 1;
+    accumulateRowIntoBucket(bucket, row);
+  });
+
+  const activeMonthLabel = `${ID_FULL_MONTHS[activeMonth.monthIndex]} ${activeMonth.year}`;
+
+  return finalizeTrafficSummary({
+    sourceMode: 'CALENDAR_FALLBACK',
+    activeYear: activeMonth.year,
+    activeMonthIndex: activeMonth.monthIndex,
+    activeMonthLabel,
+    totalDatedCases,
+    undatedCases,
+    outOfRangeCases,
+    buckets,
+  });
 }
 
 function isEmptyReason(val: string): boolean {
@@ -660,9 +1307,10 @@ export function buildParRootCauseAnalysis(
 
   const items: ParRootCauseItem[] = Array.from(groupMap.entries())
     .map(([key, data]) => {
-      const bestLabel = Array.from(data.labelVotes.entries()).sort(
-        (a, b) => b[1] - a[1]
-      )[0]?.[0] || key;
+      const bestLabel =
+        Array.from(data.labelVotes.entries()).sort(
+          (a, b) => b[1] - a[1]
+        )[0]?.[0] || key;
 
       return {
         key,

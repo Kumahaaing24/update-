@@ -33,6 +33,7 @@ export type PencairanFilter = 'ALL' | 'NON_UMUM' | 'KHUSUS';
 
 export type SettingsSection =
   | 'menu'
+  | 'profile'
   | 'texthome'
   | 'staff'
   | 'upload'
@@ -58,6 +59,7 @@ export interface OwnerConfig {
   nik: string;
   name: string;
   email?: string;
+  branchName?: string;
 }
 
 export interface StaffMember {
@@ -112,6 +114,7 @@ export interface ExcelSheetsMap {
   'LAIN-LAIN': GenericSheetRow[];
   'SPL': GenericSheetRow[];
   'CTAP': GenericSheetRow[];
+  'MASTER': GenericSheetRow[];
 }
 
 export interface ExcelDataState {
@@ -121,6 +124,122 @@ export interface ExcelDataState {
   sharedAtLabel?: string;
   sharedByName?: string;
   sheets: ExcelSheetsMap;
+}
+
+export type AnnualMonthKey =
+  | 'JANUARI'
+  | 'FEBRUARI'
+  | 'MARET'
+  | 'APRIL'
+  | 'MEI'
+  | 'JUNI'
+  | 'JULI'
+  | 'AGUSTUS'
+  | 'SEPTEMBER'
+  | 'OKTOBER'
+  | 'NOVEMBER'
+  | 'DESEMBER';
+
+export interface AnnualStaffMonthRecord {
+  staffName: string;
+  normalizedName: string;
+  team: string;
+  parBaru: number;
+  osBerkurang: number;
+  parSelesai: number;
+  osPerubahan: number;
+  nonUmum: number;
+  tpk: number;
+  osPokokTpk: number;
+  netAnggota: number;
+  jumlahMonitoring: number;
+  transPar: number;
+  totalPoin: number;
+  pctOsPar: number;
+  targetPar: number;
+  osPar: number;
+  disburse: number;
+  outstanding: number;
+  klien: number;
+  colZValue: number | string | null;
+  rekapStafOsPerubahan?: number;
+}
+
+export interface AnnualMonthSummary {
+  monthKey: AnnualMonthKey;
+  monthIndex: number;
+  monthLabel: string;
+  shortLabel: string;
+  sheetName: string;
+  hasData: boolean;
+  staffCount: number;
+  branchTotal: AnnualStaffMonthRecord;
+  staffRows: AnnualStaffMonthRecord[];
+  colZHeader: string;
+  rekapOsPerubahan?: number;
+  rekapHasRow?: boolean;
+}
+
+export interface AnnualRekapSheetInfo {
+  sheetName: string;
+  rowCount: number;
+  summaryLabel?: string;
+}
+
+export interface AnnualDelinquencyBucket {
+  naikParCount: number;
+  naikParOs: number;
+  turunParCount: number;
+  turunParOs: number;
+  osBerkurangCount: number;
+  osBerkurangOs: number;
+}
+
+export interface AnnualDelinquencyStaffBucket extends AnnualDelinquencyBucket {
+  staffName: string;
+  normalizedName: string;
+}
+
+export interface AnnualDelinquencyMonthSummary {
+  monthKey: AnnualMonthKey;
+  branchTotal: AnnualDelinquencyBucket;
+  staffBuckets: AnnualDelinquencyStaffBucket[];
+}
+
+export interface AnnualDelinquencySummary {
+  sheetName: string;
+  totalMatchedRows: number;
+  hasMonthMapping: boolean;
+  overallTotal: AnnualDelinquencyBucket;
+  overallByStaff: AnnualDelinquencyStaffBucket[];
+  byMonth: Partial<Record<AnnualMonthKey, AnnualDelinquencyMonthSummary>>;
+}
+
+export interface AnnualRekapStafTableRow {
+  rowIndex: number;
+  cols: (string | number)[];
+}
+
+export interface AnnualProgressData {
+  fileName: string;
+  uploadedAt: string;
+  shareRevision?: number;
+  sharedAtLabel?: string;
+  sharedByName?: string;
+  detectedYear?: string;
+  months: AnnualMonthSummary[];
+  populatedMonthKeys: AnnualMonthKey[];
+  rekapSheets: AnnualRekapSheetInfo[];
+  rekapBulananSheetName?: string;
+  rekapStafSheetName?: string;
+  rekapStafRows?: AnnualStaffMonthRecord[];
+  rekapStafTableHeaders?: string[];
+  rekapStafTableHeaderRow?: number;
+  rekapStafTableRows?: AnnualRekapStafTableRow[];
+  splSheetName?: string;
+  splTableHeaders?: string[];
+  splTableRows?: AnnualRekapStafTableRow[];
+  delinquencySummary?: AnnualDelinquencySummary;
 }
 
 export interface LainLainRangeConfig {

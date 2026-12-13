@@ -6,6 +6,8 @@ import {
   BarChart3,
   Bell,
   BellRing,
+  Building2,
+  Calendar,
   ChevronDown,
   ChevronRight,
   Check,
@@ -15,6 +17,7 @@ import {
   KeyRound,
   LogOut,
   Mail,
+  Pencil,
   RefreshCw,
   Search,
   Send,
@@ -42,6 +45,7 @@ import type {
 import type {
   AdmChecklistMap,
   AdminNotification,
+  AnnualProgressData,
   ExcelDataState,
   LoanCategory,
   LoanProduct,
@@ -114,6 +118,7 @@ interface SettingsModalProps {
   profile: UserProfile;
   ownerConfig: OwnerConfig;
   excelData: ExcelDataState;
+  annualProgressData?: AnnualProgressData;
   admChecklist?: AdmChecklistMap;
   staffList: StaffMember[];
   marginTables: MarginTables;
@@ -131,7 +136,14 @@ interface SettingsModalProps {
   registeredAccounts: RegisteredAccount[];
   branchAccessCode: string;
   onUpdateAccessCode: (nextCode: string, isReset?: boolean) => Promise<boolean> | boolean;
-  onUpdateOwner: (next: { nik: string; name: string; email?: string }) => boolean;
+  onUpdateOwner: (next: {
+    nik: string;
+    name: string;
+    email?: string;
+    branchName?: string;
+    accessCode?: string;
+    mode?: 'email_only' | 'branch_only' | 'transfer';
+  }) => Promise<boolean> | boolean;
   onRepairLoginIndexes?: () => Promise<RebuildLoginIndexesResult | null>;
   onUpdateStaffPosition?: (index: number, position: string) => void;
   onLogout: () => void;
@@ -186,10 +198,12 @@ interface SettingsModalProps {
   ) => void;
   onToggleSaveSession: (enabled: boolean) => void;
   onUploadExcelFile: (file: File) => void;
+  onUploadAnnualExcelFile?: (file: File) => void;
   onBroadcastResultsToStaff?: () => void | Promise<void>;
   isBroadcastingResults?: boolean;
   broadcastError?: string | null;
   onClearExcelData: () => void;
+  onClearAnnualProgressData?: () => void | Promise<void>;
   onResetStaffList: () => void;
   notificationSettings: NotificationSettings;
   onUpdateNotificationSettings: (patch: Partial<NotificationSettings>) => void;
@@ -207,6 +221,7 @@ export function SettingsModal({
   profile,
   ownerConfig,
   excelData,
+  annualProgressData,
   admChecklist = {},
   staffList,
   marginTables,
@@ -246,10 +261,12 @@ export function SettingsModal({
   onSwitchAccountRole,
   onToggleSaveSession,
   onUploadExcelFile,
+  onUploadAnnualExcelFile,
   onBroadcastResultsToStaff,
   isBroadcastingResults = false,
   broadcastError = null,
   onClearExcelData,
+  onClearAnnualProgressData,
   onResetStaffList,
   notificationSettings,
   onUpdateNotificationSettings,
@@ -285,16 +302,28 @@ export function SettingsModal({
     number | null
   >(null);
   const [confirmResetStaff, setConfirmResetStaff] = useState(false);
+  const [uploadMode, setUploadMode] = useState<'berjalan' | 'tahunan'>('berjalan');
   const [confirmClearExcel, setConfirmClearExcel] = useState(false);
+  const [confirmClearAnnual, setConfirmClearAnnual] = useState(false);
   const [excelInputResetKey, setExcelInputResetKey] = useState(0);
+  const [annualInputResetKey, setAnnualInputResetKey] = useState(0);
   const excelFileInputRef = useRef<HTMLInputElement | null>(null);
+  const annualFileInputRef = useRef<HTMLInputElement | null>(null);
   const [staffAddError, setStaffAddError] = useState<string | null>(null);
-  const [editingOwner, setEditingOwner] = useState(false);
+  const [ownerActionMode, setOwnerActionMode] = useState<
+    'none' | 'email' | 'branch' | 'transfer'
+  >('none');
+  const [ownerFormError, setOwnerFormError] = useState<string | null>(null);
   const [draftOwnerNik, setDraftOwnerNik] = useState(ownerConfig.nik);
   const [draftOwnerName, setDraftOwnerName] = useState(ownerConfig.name);
   const [draftOwnerEmail, setDraftOwnerEmail] = useState(
     ownerConfig.email || ''
   );
+  const [draftBranchName, setDraftBranchName] = useState(
+    ownerConfig.branchName || ''
+  );
+  const [draftTransferAccessCode, setDraftTransferAccessCode] =
+    useState(branchAccessCode);
   const [transferPickNik, setTransferPickNik] = useState('');
   const [draftAccessCode, setDraftAccessCode] = useState(branchAccessCode);
   const [accessCodeError, setAccessCodeError] = useState<string | null>(null);
@@ -307,6 +336,7 @@ export function SettingsModal({
   const [requestingNotifPerm, setRequestingNotifPerm] = useState(false);
   const [confirmStaffLogoutOpen, setConfirmStaffLogoutOpen] = useState(false);
   const [repairingLoginIndexes, setRepairingLoginIndexes] = useState(false);
+  const [savingOwner, setSavingOwner] = useState(false);
   const [repairIndexFeedback, setRepairIndexFeedback] = useState<{
     ok: boolean;
     message: string;
@@ -334,7 +364,11 @@ export function SettingsModal({
     return out;
   });
 
+  const onMarkAllNotifReadRef = useRef(onMarkAllNotifRead);
+  onMarkAllNotifReadRef.current = onMarkAllNotifRead;
+
   useEffect(() => {
+    if (!open) return;
     setConfirmDeleteCloudUid(null);
     setConfirmDeleteLocalIdx(null);
     setConfirmResetStaff(false);
@@ -344,11 +378,14 @@ export function SettingsModal({
     setBrowserNotifPermission(readBrowserNotificationPermission());
     setStaffAddError(null);
     setAccessCodeError(null);
-    setEditingOwner(false);
+    setOwnerActionMode('none');
+    setOwnerFormError(null);
     setTransferPickNik('');
     setDraftOwnerNik(ownerConfig.nik);
     setDraftOwnerName(ownerConfig.name);
     setDraftOwnerEmail(ownerConfig.email || '');
+    setDraftBranchName(ownerConfig.branchName || '');
+    setDraftTransferAccessCode(branchAccessCode);
     setDraftAccessCode(branchAccessCode);
     if (section === 'staff') {
       setStaffSubTab('list');
@@ -360,19 +397,6 @@ export function SettingsModal({
     }
     if (section === 'texthome') {
       setEditMotivation(profile.motivation);
-    } else if (
-      section === 'notif' &&
-      (cloudAccessStatus === 'ADMIN' ||
-        normalizeNik(profile.nik) === normalizeNik(ownerConfig.nik) ||
-        String(profile.role || '').toUpperCase().includes('MANAGER') ||
-        String(profile.role || '').toUpperCase().includes('MANAJER') ||
-        String(profile.role || '').toUpperCase().includes('ADMIN') ||
-        String(profile.position || '').toUpperCase().includes('MANAGER') ||
-        String(profile.position || '').toUpperCase().includes('MANAJER') ||
-        String(profile.position || '').toUpperCase().includes('ADMIN') ||
-        profile.accessMode === 'FULL')
-    ) {
-      onMarkAllNotifRead();
     } else if (section === 'margin') {
       const nextDraft = {} as Record<LoanProduct, Record<TenorWeeks, string>>;
       PRODUCTS.forEach((p) => {
@@ -388,18 +412,41 @@ export function SettingsModal({
     open,
     section,
     marginTab,
-    profile,
+    profile.motivation,
     marginTables,
-    ownerConfig,
+    ownerConfig.nik,
+    ownerConfig.name,
+    ownerConfig.email,
+    ownerConfig.branchName,
     branchAccessCode,
-    onMarkAllNotifRead,
   ]);
 
   useEffect(() => {
-    if (open && section === 'notif') {
-      setNotifTab('riwayat');
+    if (!open || section !== 'notif') return;
+    setNotifTab('riwayat');
+    const canMarkRead =
+      cloudAccessStatus === 'ADMIN' ||
+      normalizeNik(profile.nik) === normalizeNik(ownerConfig.nik) ||
+      String(profile.role || '').toUpperCase().includes('MANAGER') ||
+      String(profile.role || '').toUpperCase().includes('MANAJER') ||
+      String(profile.role || '').toUpperCase().includes('ADMIN') ||
+      String(profile.position || '').toUpperCase().includes('MANAGER') ||
+      String(profile.position || '').toUpperCase().includes('MANAJER') ||
+      String(profile.position || '').toUpperCase().includes('ADMIN') ||
+      profile.accessMode === 'FULL';
+    if (canMarkRead) {
+      onMarkAllNotifReadRef.current();
     }
-  }, [open, section]);
+  }, [
+    open,
+    section,
+    cloudAccessStatus,
+    profile.nik,
+    profile.role,
+    profile.position,
+    profile.accessMode,
+    ownerConfig.nik,
+  ]);
 
   useEffect(() => {
     setIsStandaloneOrApk(detectStandaloneOrApk());
@@ -535,8 +582,9 @@ export function SettingsModal({
 
   const sectionTitles: Record<SettingsSection, string> = {
     menu: 'Pengaturan',
+    profile: 'Profil',
     texthome: 'Text Home',
-    staff: 'Daftar Staf & Kode Akses',
+    staff: 'Daftar Staf',
     upload: 'Upload Data Excel / CSV',
     notif: 'Pengaturan Notifikasi',
     margin: 'Editor Table Margin (%)',
@@ -637,7 +685,7 @@ export function SettingsModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={
@@ -648,13 +696,17 @@ export function SettingsModal({
     >
       <div
         className={`w-full max-w-md ${
-          section === 'staff' || section === 'notif' || section === 'account'
+          section === 'profile' ||
+          section === 'staff' ||
+          section === 'notif' ||
+          section === 'account' ||
+          section === 'upload'
             ? 'sm:max-w-3xl lg:max-w-4xl'
             : 'sm:max-w-2xl'
-        } max-h-[85vh] overflow-y-auto overflow-x-hidden bg-white border border-slate-200 shadow-2xl rounded-2xl flex flex-col animate-view relative`}
+        } max-h-[90dvh] sm:max-h-[85vh] overflow-y-auto overflow-x-hidden bg-white border border-slate-200 shadow-2xl rounded-2xl flex flex-col animate-view relative`}
       >
         {/* Header */}
-        <div className="sticky top-0 z-20 shrink-0 px-5 py-4 flex items-center justify-between bg-[#0f5c63] text-white">
+        <div className="sticky top-0 z-20 shrink-0 px-4 sm:px-5 py-3.5 sm:py-4 flex items-center justify-between bg-[#0f5c63] text-white">
           <div className="flex items-center gap-3">
             {section !== 'menu' ? (
               <button
@@ -685,10 +737,31 @@ export function SettingsModal({
         </div>
 
         {/* Body */}
-        <div className="p-4 sm:p-5 flex-1 space-y-3 bg-white">
+        <div className="p-3.5 sm:p-5 flex-1 space-y-3 bg-white min-w-0">
           {section === 'menu' && (
             <div className="space-y-2.5">
-              {/* 1. Text home (Khusus Manajer) */}
+              {/* 1. Profil (Khusus Manajer) */}
+              {isManagerView && (
+                <button
+                  type="button"
+                  onClick={() => onChangeSection('profile')}
+                  className="w-full text-left p-3.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] text-white transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-11 h-11 rounded-lg bg-white text-[#0f5c63] flex items-center justify-center shrink-0">
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0 text-left">
+                      <div className="text-base sm:text-lg font-bold text-white leading-tight">
+                        Profil
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-5 h-5 text-[#5eead4] shrink-0" />
+                </button>
+              )}
+
+              {/* 2. Text home (Khusus Manajer) */}
               {isManagerView && (
                 <button
                   type="button"
@@ -709,7 +782,7 @@ export function SettingsModal({
                 </button>
               )}
 
-              {/* 3. Daftar staf & Kode Akses (Khusus Manajer) */}
+              {/* 3. Daftar Staf (Khusus Manajer) */}
               {isManagerView && (
                 <button
                   type="button"
@@ -722,7 +795,7 @@ export function SettingsModal({
                     </div>
                     <div className="min-w-0 text-left">
                       <div className="text-base sm:text-lg font-bold text-white leading-tight">
-                        Daftar staf &amp; Kode Akses{' '}
+                        Daftar Staf{' '}
                         {hasCloudManagerAccess &&
                           pendingCloudRequests.length > 0 && (
                             <span className="ml-1 text-xs sm:text-sm text-amber-300 font-mono">
@@ -1012,7 +1085,8 @@ export function SettingsModal({
           )}
 
           {!isManagerView &&
-            (section === 'texthome' ||
+            (section === 'profile' ||
+              section === 'texthome' ||
               section === 'staff' ||
               section === 'upload' ||
               section === 'margin') && (
@@ -1052,6 +1126,713 @@ export function SettingsModal({
                 </button>
               </div>
             )}
+
+          {isManagerView && section === 'profile' && (() => {
+            const displayedOwnerEmail =
+              ownerConfig.email ||
+              (hasPrimaryOwnerAuthority ? cloudUserEmail || '' : '') ||
+              BOOTSTRAP_ADMIN_EMAIL;
+            const displayedBranchName = (ownerConfig.branchName || '').trim();
+
+            return (
+              <div className="space-y-3.5 sm:space-y-4 min-w-0">
+                {/* Kartu 1: Pemilik & Manajer Cabang + Nama Cabang */}
+                <div className="p-3.5 sm:p-5 rounded-xl bg-white border border-slate-200 space-y-3.5 sm:space-y-4 min-w-0">
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 sm:gap-3 min-w-0">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
+                        <ShieldCheck className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-teal-800">
+                          Pemilik &amp; Manajer Cabang
+                        </div>
+                        <div className="text-base font-extrabold text-slate-900 mt-0.5 break-words leading-snug">
+                          {ownerConfig.name || '-'}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                          Identitas kepemilikan cabang dan akun login Manajer Cabang aktif.
+                        </div>
+                      </div>
+                    </div>
+
+                    {!hasPrimaryOwnerAuthority && (
+                      <span className="self-start px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-bold shrink-0">
+                        Pemilik Utama Terkunci
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Ringkasan 4 Field Profil: Nama Pemilik, NIK, Email, Nama Cabang */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+                    <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50/90 border border-slate-200/80 min-w-0 overflow-hidden">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        Nama Pemilik
+                      </div>
+                      <div className="text-sm font-extrabold text-slate-900 mt-1 break-words leading-snug">
+                        {ownerConfig.name || '-'}
+                      </div>
+                    </div>
+
+                    <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50/90 border border-slate-200/80 min-w-0 overflow-hidden">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        NIK Pemilik
+                      </div>
+                      <div className="text-sm font-mono font-bold text-slate-900 mt-1 break-all leading-snug">
+                        {ownerConfig.nik || '-'}
+                      </div>
+                    </div>
+
+                    <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50/90 border border-slate-200/80 min-w-0 overflow-hidden">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        Email Pemilik
+                      </div>
+                      <div className="flex items-start gap-2 text-xs sm:text-sm font-semibold text-slate-800 mt-1 min-w-0">
+                        <Mail className="w-4 h-4 text-teal-800 shrink-0 mt-0.5" />
+                        <span className="break-all leading-snug min-w-0">
+                          {displayedOwnerEmail || 'Belum diatur'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="p-3 sm:p-3.5 rounded-xl bg-slate-50/90 border border-slate-200/80 flex items-center justify-between gap-2.5 min-w-0 overflow-hidden">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          Nama Cabang
+                        </div>
+                        <div className="flex items-start gap-2 text-xs sm:text-sm font-bold text-slate-900 mt-1 min-w-0">
+                          <Building2 className="w-4 h-4 text-teal-800 shrink-0 mt-0.5" />
+                          <span
+                            className={`break-words leading-snug min-w-0 ${
+                              displayedBranchName
+                                ? 'text-slate-900'
+                                : 'text-slate-400 font-medium'
+                            }`}
+                          >
+                            {displayedBranchName || 'Belum diisi'}
+                          </span>
+                        </div>
+                      </div>
+                      {hasPrimaryOwnerAuthority && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOwnerFormError(null);
+                            setDraftBranchName(ownerConfig.branchName || '');
+                            setOwnerActionMode((prev) =>
+                              prev === 'branch' ? 'none' : 'branch'
+                            );
+                          }}
+                          className="inline-flex items-center justify-center gap-1 min-h-[36px] px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 active:bg-slate-100 text-teal-800 text-xs font-bold transition-colors cursor-pointer shrink-0"
+                          title="Edit Nama Cabang"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Aksi Pemilik Utama: Edit / Ganti Email Pemilik & Ganti / Pindah Pemilik */}
+                  {hasPrimaryOwnerAuthority ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOwnerFormError(null);
+                          setDraftOwnerEmail(
+                            ownerConfig.email || cloudUserEmail || ''
+                          );
+                          setDraftBranchName(ownerConfig.branchName || '');
+                          setOwnerActionMode((prev) =>
+                            prev === 'email' ? 'none' : 'email'
+                          );
+                        }}
+                        className={`w-full min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 sm:py-2 rounded-xl sm:rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          ownerActionMode === 'email'
+                            ? 'bg-teal-50 border border-teal-700 text-teal-900'
+                            : 'bg-white border border-teal-700 text-teal-800 hover:bg-teal-50 active:bg-teal-50'
+                        }`}
+                      >
+                        <Mail className="w-4 h-4 shrink-0" />
+                        <span className="text-center leading-tight">
+                          {ownerActionMode === 'email'
+                            ? 'Tutup Form Email'
+                            : 'Edit / Ganti Email Pemilik'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOwnerFormError(null);
+                          setDraftOwnerNik(ownerConfig.nik);
+                          setDraftOwnerName(ownerConfig.name);
+                          setDraftOwnerEmail(
+                            ownerConfig.email || cloudUserEmail || ''
+                          );
+                          setDraftBranchName(ownerConfig.branchName || '');
+                          setDraftTransferAccessCode(branchAccessCode);
+                          setTransferPickNik('');
+                          setOwnerActionMode((prev) =>
+                            prev === 'transfer' ? 'none' : 'transfer'
+                          );
+                        }}
+                        className="w-full min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 sm:py-2 rounded-xl sm:rounded-lg bg-teal-800 hover:bg-teal-900 active:bg-teal-900 text-white text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        <RefreshCw className="w-4 h-4 shrink-0" />
+                        <span className="text-center leading-tight">
+                          {ownerActionMode === 'transfer'
+                            ? 'Tutup Form Pindah Pemilik'
+                            : 'Ganti / Pindah Pemilik'}
+                        </span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-slate-500 pt-2 border-t border-slate-100 leading-relaxed break-words">
+                      Hak perubahan profil pemilik utama terkunci untuk akun Manajer Cabang
+                      {ownerConfig.email ? ` (${ownerConfig.email})` : ''}.
+                    </div>
+                  )}
+
+                  {/* Form Cepat: Edit Nama Cabang */}
+                  {hasPrimaryOwnerAuthority && ownerActionMode === 'branch' && (
+                    <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs min-w-0">
+                      <div>
+                        <div className="text-sm sm:text-xs font-extrabold text-slate-900">
+                          Edit Nama Cabang
+                        </div>
+                        <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                          Nama cabang akan tampil otomatis pada sapaan Beranda (contoh: Selamat datang di Batu Licin).
+                        </p>
+                      </div>
+                      {ownerFormError && (
+                        <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                          <span className="leading-snug">{ownerFormError}</span>
+                        </div>
+                      )}
+                      <div>
+                        <label className="block text-xs sm:text-[11px] font-bold text-slate-700 mb-1.5">
+                          Nama Cabang
+                        </label>
+                        <input
+                          type="text"
+                          value={draftBranchName}
+                          onChange={(e) => {
+                            setDraftBranchName(e.target.value);
+                            if (ownerFormError) setOwnerFormError(null);
+                          }}
+                          placeholder="Contoh: Batu Licin"
+                          maxLength={120}
+                          className="w-full min-h-[44px] sm:min-h-[38px] text-sm sm:text-xs px-3 py-2.5 sm:py-2 rounded-xl sm:rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                        />
+                      </div>
+                      <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOwnerActionMode('none');
+                            setOwnerFormError(null);
+                          }}
+                          className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl sm:rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingOwner}
+                          onClick={async () => {
+                            setSavingOwner(true);
+                            setOwnerFormError(null);
+                            try {
+                              const ok = await onUpdateOwner({
+                                nik: ownerConfig.nik,
+                                name: ownerConfig.name,
+                                email: ownerConfig.email || cloudUserEmail || '',
+                                branchName: draftBranchName.trim(),
+                                mode: 'branch_only',
+                              });
+                              if (ok) {
+                                setOwnerActionMode('none');
+                              }
+                            } finally {
+                              setSavingOwner(false);
+                            }
+                          }}
+                          className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl sm:rounded-lg bg-teal-800 hover:bg-teal-900 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                        >
+                          {savingOwner ? 'Menyimpan...' : 'Simpan Nama Cabang'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Form 1: Edit / Ganti Email Pemilik (Tanpa Reset Data Cabang) */}
+                  {hasPrimaryOwnerAuthority && ownerActionMode === 'email' && (
+                    <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs min-w-0">
+                      <div>
+                        <div className="text-sm sm:text-xs font-extrabold text-slate-900">
+                          Edit / Ganti Email Pemilik
+                        </div>
+                        <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                          Ganti email login akun pemilik saat ini jika email lama bermasalah. Nama Pemilik, NIK, dan seluruh data cabang tetap aman tanpa dihapus atau direset.
+                        </p>
+                      </div>
+
+                      {ownerFormError && (
+                        <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                          <span className="leading-snug">{ownerFormError}</span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="min-w-0">
+                          <label className="block text-xs sm:text-[11px] font-bold text-slate-700 mb-1.5">
+                            Email Pemilik Baru (Login Google)
+                          </label>
+                          <input
+                            type="email"
+                            value={draftOwnerEmail}
+                            onChange={(e) => {
+                              setDraftOwnerEmail(e.target.value);
+                              if (ownerFormError) setOwnerFormError(null);
+                            }}
+                            placeholder="email.baru@gmail.com"
+                            className="w-full min-h-[44px] sm:min-h-[38px] text-sm sm:text-xs px-3 py-2.5 sm:py-2 rounded-xl sm:rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <label className="block text-xs sm:text-[11px] font-bold text-slate-700 mb-1.5">
+                            Nama Cabang (Opsional)
+                          </label>
+                          <input
+                            type="text"
+                            value={draftBranchName}
+                            onChange={(e) => setDraftBranchName(e.target.value)}
+                            placeholder="Contoh: Batu Licin"
+                            maxLength={120}
+                            className="w-full min-h-[44px] sm:min-h-[38px] text-sm sm:text-xs px-3 py-2.5 sm:py-2 rounded-xl sm:rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOwnerActionMode('none');
+                            setOwnerFormError(null);
+                          }}
+                          className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl sm:rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingOwner}
+                          onClick={async () => {
+                            const cleanMail = draftOwnerEmail
+                              .trim()
+                              .toLowerCase();
+                            if (
+                              !cleanMail ||
+                              !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanMail)
+                            ) {
+                              setOwnerFormError(
+                                'Masukkan alamat email Google pemilik yang valid.'
+                              );
+                              return;
+                            }
+                            setSavingOwner(true);
+                            setOwnerFormError(null);
+                            try {
+                              const ok = await onUpdateOwner({
+                                nik: ownerConfig.nik,
+                                name: ownerConfig.name,
+                                email: cleanMail,
+                                branchName: draftBranchName.trim(),
+                                mode: 'email_only',
+                              });
+                              if (ok) {
+                                setOwnerActionMode('none');
+                              }
+                            } finally {
+                              setSavingOwner(false);
+                            }
+                          }}
+                          className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl sm:rounded-lg bg-teal-800 hover:bg-teal-900 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                        >
+                          {savingOwner
+                            ? 'Menyimpan...'
+                            : 'Simpan Email Pemilik'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Form 2: Ganti / Pindah Pemilik Penuh */}
+                  {hasPrimaryOwnerAuthority &&
+                    ownerActionMode === 'transfer' && (
+                      <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs min-w-0">
+                        <div>
+                          <div className="text-sm sm:text-xs font-extrabold text-slate-900">
+                            Ganti / Pindah Pemilik Cabang
+                          </div>
+                          <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                            Pindahtangankan kepemilikan penuh cabang ke Manajer Cabang baru beserta NIK, Email, Nama Cabang, dan Kode Akses Cabang tanpa menghapus data cabang.
+                          </p>
+                        </div>
+
+                        {ownerFormError && (
+                          <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+                            <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                            <span className="leading-snug">{ownerFormError}</span>
+                          </div>
+                        )}
+
+                        <div className="min-w-0">
+                          <label className="block text-xs sm:text-[11px] font-bold text-slate-700 mb-1.5">
+                            Pindahkan ke Staf Terdaftar (Opsional)
+                          </label>
+                          <select
+                            value={transferPickNik}
+                            onChange={(e) => {
+                              const pickedNik = e.target.value;
+                              setTransferPickNik(pickedNik);
+                              const found = staffList.find(
+                                (st) =>
+                                  normalizeNik(st.nik) ===
+                                  normalizeNik(pickedNik)
+                              );
+                              if (found) {
+                                setDraftOwnerNik(found.nik);
+                                setDraftOwnerName(found.name);
+                                if (found.email) {
+                                  setDraftOwnerEmail(found.email);
+                                }
+                              }
+                            }}
+                            className="w-full min-h-[44px] sm:min-h-[38px] text-sm sm:text-xs px-3 py-2.5 sm:py-2 rounded-xl sm:rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                          >
+                            <option value="">
+                              -- Pilih staf atau isi manual di bawah --
+                            </option>
+                            {staffList
+                              .filter(
+                                (st) =>
+                                  Boolean(st.nik) &&
+                                  normalizeNik(st.nik) !==
+                                    normalizeNik(ownerConfig.nik)
+                              )
+                              .map((st, idx) => (
+                                <option
+                                  key={`${st.nik}_${idx}`}
+                                  value={st.nik}
+                                >
+                                  {st.name} (NIK: {st.nik} · {st.position})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="min-w-0">
+                            <label className="block text-xs sm:text-[11px] font-bold text-slate-700 mb-1.5">
+                              Nama Pemilik Baru
+                            </label>
+                            <input
+                              type="text"
+                              value={draftOwnerName}
+                              onChange={(e) => {
+                                setDraftOwnerName(e.target.value);
+                                if (ownerFormError) setOwnerFormError(null);
+                              }}
+                              placeholder="Nama lengkap pemilik"
+                              className="w-full min-h-[44px] sm:min-h-[38px] text-sm sm:text-xs px-3 py-2.5 sm:py-2 rounded-xl sm:rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <label className="block text-xs sm:text-[11px] font-bold text-slate-700 mb-1.5">
+                              NIK Pemilik Baru
+                            </label>
+                            <input
+                              type="text"
+                              value={draftOwnerNik}
+                              onChange={(e) => {
+                                setDraftOwnerNik(e.target.value);
+                                if (ownerFormError) setOwnerFormError(null);
+                              }}
+                              placeholder="002446/2016"
+                              className="w-full min-h-[44px] sm:min-h-[38px] text-sm sm:text-xs font-mono px-3 py-2.5 sm:py-2 rounded-xl sm:rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <label className="block text-xs sm:text-[11px] font-bold text-slate-700 mb-1.5">
+                              Email Pemilik (Login Google)
+                            </label>
+                            <input
+                              type="email"
+                              value={draftOwnerEmail}
+                              onChange={(e) => {
+                                setDraftOwnerEmail(e.target.value);
+                                if (ownerFormError) setOwnerFormError(null);
+                              }}
+                              placeholder="email.pemilik@gmail.com"
+                              className="w-full min-h-[44px] sm:min-h-[38px] text-sm sm:text-xs px-3 py-2.5 sm:py-2 rounded-xl sm:rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <label className="block text-xs sm:text-[11px] font-bold text-slate-700 mb-1.5">
+                              Nama Cabang
+                            </label>
+                            <input
+                              type="text"
+                              value={draftBranchName}
+                              onChange={(e) =>
+                                setDraftBranchName(e.target.value)
+                              }
+                              placeholder="Contoh: Batu Licin"
+                              maxLength={120}
+                              className="w-full min-h-[44px] sm:min-h-[38px] text-sm sm:text-xs px-3 py-2.5 sm:py-2 rounded-xl sm:rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="min-w-0">
+                          <label className="block text-xs sm:text-[11px] font-bold text-slate-700 mb-1.5">
+                            Kode Akses Cabang
+                          </label>
+                          <input
+                            type="text"
+                            value={draftTransferAccessCode}
+                            onChange={(e) => {
+                              setDraftTransferAccessCode(
+                                e.target.value.toUpperCase()
+                              );
+                              if (ownerFormError) setOwnerFormError(null);
+                            }}
+                            placeholder="Contoh: KMD2026"
+                            maxLength={32}
+                            className="w-full min-h-[44px] sm:min-h-[38px] text-sm sm:text-xs font-mono font-bold tracking-wider uppercase px-3 py-2.5 sm:py-2 rounded-xl sm:rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
+                          />
+                        </div>
+
+                        <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOwnerActionMode('none');
+                              setOwnerFormError(null);
+                              setTransferPickNik('');
+                            }}
+                            className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl sm:rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingOwner}
+                            onClick={async () => {
+                              const cleanNik = draftOwnerNik.trim();
+                              const cleanName = draftOwnerName.trim();
+                              const cleanMail = draftOwnerEmail
+                                .trim()
+                                .toLowerCase();
+                              const cleanCode = draftTransferAccessCode
+                                .trim()
+                                .replace(/\s+/g, '')
+                                .toUpperCase();
+                              if (!cleanNik || !cleanName) {
+                                setOwnerFormError(
+                                  'Nama Pemilik dan NIK Pemilik tidak boleh kosong.'
+                                );
+                                return;
+                              }
+                              if (
+                                !cleanMail ||
+                                !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanMail)
+                              ) {
+                                setOwnerFormError(
+                                  'Masukkan alamat email Google pemilik yang valid.'
+                                );
+                                return;
+                              }
+                              if (cleanCode.length < 3) {
+                                setOwnerFormError(
+                                  'Kode Akses Cabang minimal 3 karakter huruf atau angka.'
+                                );
+                                return;
+                              }
+                              setSavingOwner(true);
+                              setOwnerFormError(null);
+                              try {
+                                const ok = await onUpdateOwner({
+                                  nik: cleanNik,
+                                  name: cleanName,
+                                  email: cleanMail,
+                                  branchName: draftBranchName.trim(),
+                                  accessCode: cleanCode,
+                                  mode: 'transfer',
+                                });
+                                if (ok) {
+                                  setOwnerActionMode('none');
+                                  setTransferPickNik('');
+                                  setDraftAccessCode(cleanCode);
+                                }
+                              } finally {
+                                setSavingOwner(false);
+                              }
+                            }}
+                            className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-4 py-2 rounded-xl sm:rounded-lg bg-teal-800 hover:bg-teal-900 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                          >
+                            {savingOwner
+                              ? 'Menyimpan...'
+                              : 'Simpan / Pindahkan Pemilik'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                </div>
+
+                {/* Kartu 2: Kode Akses Cabang */}
+                <div className="p-3.5 sm:p-5 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-3.5 min-w-0">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 min-w-0">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
+                        <KeyRound className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-teal-800">
+                          Kode Akses Cabang
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                          Dipakai staf resmi cabang saat masuk aplikasi.
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="w-full sm:w-auto flex items-center justify-between sm:justify-end gap-2 px-3 py-2 sm:p-0 rounded-xl sm:rounded-none bg-teal-50/70 sm:bg-transparent border border-teal-100 sm:border-0 min-w-0">
+                      <span className="sm:px-3 sm:py-1.5 sm:rounded-lg sm:bg-slate-50 sm:border sm:border-slate-200 font-mono text-sm font-extrabold text-teal-900 tracking-wider break-all min-w-0">
+                        {branchAccessCode}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(
+                              branchAccessCode
+                            );
+                            setCopiedAccessCode(true);
+                            setTimeout(
+                              () => setCopiedAccessCode(false),
+                              2000
+                            );
+                          } catch {
+                            // ignore clipboard error
+                          }
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 active:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer transition-colors shrink-0"
+                        title="Salin Kode Akses"
+                      >
+                        {copiedAccessCode ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-teal-800" />
+                            <span className="text-teal-800">Tersalin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Salin</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {accessCodeError && (
+                    <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                      <span className="leading-snug">{accessCodeError}</span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      type="text"
+                      value={draftAccessCode}
+                      onChange={(e) => {
+                        setDraftAccessCode(e.target.value.toUpperCase());
+                        if (accessCodeError) setAccessCodeError(null);
+                      }}
+                      placeholder="Contoh: BATULICIN2026"
+                      maxLength={32}
+                      className="w-full sm:flex-1 min-w-0 min-h-[44px] sm:min-h-[40px] text-sm sm:text-xs font-mono font-bold tracking-wider uppercase px-3 py-2.5 sm:py-2 rounded-xl sm:rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-teal-800"
+                    />
+                    <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={savingAccessCode}
+                        onClick={async () => {
+                          const clean = draftAccessCode
+                            .trim()
+                            .replace(/\s+/g, '')
+                            .toUpperCase();
+                          if (clean.length < 3) {
+                            setAccessCodeError(
+                              'Kode Akses minimal 3 karakter huruf atau angka.'
+                            );
+                            return;
+                          }
+                          setSavingAccessCode(true);
+                          try {
+                            const ok = await onUpdateAccessCode(clean, false);
+                            if (ok) {
+                              setDraftAccessCode(clean);
+                            }
+                          } finally {
+                            setSavingAccessCode(false);
+                          }
+                        }}
+                        className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center px-3.5 py-2 rounded-xl sm:rounded-lg bg-teal-800 hover:bg-teal-900 active:bg-teal-900 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        {savingAccessCode ? 'Menyimpan...' : 'Simpan Kode'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingAccessCode}
+                        onClick={async () => {
+                          const randomSuffix = Math.floor(
+                            1000 + Math.random() * 9000
+                          );
+                          const resetCode = `KMD${randomSuffix}`;
+                          setSavingAccessCode(true);
+                          try {
+                            const ok = await onUpdateAccessCode(
+                              resetCode,
+                              true
+                            );
+                            if (ok) {
+                              setDraftAccessCode(resetCode);
+                              setAccessCodeError(null);
+                            }
+                          } finally {
+                            setSavingAccessCode(false);
+                          }
+                        }}
+                        className="w-full sm:w-auto min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl sm:rounded-lg bg-white border border-slate-200 hover:bg-slate-50 active:bg-slate-100 disabled:opacity-60 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                        title="Buat Kode Akses baru secara otomatis"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                        <span>Reset Kode</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* SUB-PANEL: TEXT HOME */}
           {isManagerView && section === 'texthome' && (
@@ -1122,333 +1903,6 @@ export function SettingsModal({
 
               return (
                 <div className="space-y-4">
-                  {/* Header Ringkas 2 Kolom: Profil Pemilik & Kode Akses Cabang */}
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                    {/* Kolom Kiri: Pemilik Aplikasi & Manajer Cabang */}
-                    <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-3">
-                      <div className="flex items-start justify-between gap-2.5">
-                        <div className="flex items-start gap-2.5 min-w-0">
-                          <div className="w-9 h-9 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
-                            <ShieldCheck className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="text-[11px] font-bold uppercase tracking-wider text-teal-800">
-                              Pemilik &amp; Manajer Cabang
-                            </div>
-                            <div className="text-sm font-extrabold text-slate-900 mt-0.5 truncate">
-                              {ownerConfig.name}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-600 mt-0.5">
-                              <span className="font-mono font-semibold text-slate-700">
-                                NIK {ownerConfig.nik}
-                              </span>
-                              {(ownerConfig.email ||
-                                (hasPrimaryOwnerAuthority
-                                  ? cloudUserEmail
-                                  : '')) && (
-                                <span className="inline-flex items-center gap-1 text-slate-600 truncate">
-                                  <Mail className="w-3 h-3 text-teal-800 shrink-0" />
-                                  <span className="truncate">
-                                    {ownerConfig.email ||
-                                      (hasPrimaryOwnerAuthority
-                                        ? cloudUserEmail
-                                        : BOOTSTRAP_ADMIN_EMAIL)}
-                                  </span>
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        {hasPrimaryOwnerAuthority ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDraftOwnerNik(ownerConfig.nik);
-                              setDraftOwnerName(ownerConfig.name);
-                              setDraftOwnerEmail(
-                                ownerConfig.email || cloudUserEmail || ''
-                              );
-                              setTransferPickNik('');
-                              setEditingOwner((prev) => !prev);
-                            }}
-                            className="px-2.5 py-1.5 rounded-lg bg-teal-800 hover:bg-teal-900 text-white text-[11px] font-bold transition-colors cursor-pointer shrink-0"
-                          >
-                            {editingOwner ? 'Tutup Form' : 'Ganti / Pindah Pemilik'}
-                          </button>
-                        ) : (
-                          <span className="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-bold shrink-0">
-                            Pemilik Utama Terkunci
-                          </span>
-                        )}
-                      </div>
-
-                      {!hasPrimaryOwnerAuthority && (
-                        <div className="text-[11px] text-slate-500 pt-2 border-t border-slate-100">
-                          Hak kepemilikan utama terkunci untuk akun Manajer (
-                          {BOOTSTRAP_ADMIN_EMAIL}).
-                        </div>
-                      )}
-
-                      {hasPrimaryOwnerAuthority && editingOwner && (
-                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
-                          <div>
-                            <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                              Pindahkan ke Staf Terdaftar (Opsional)
-                            </label>
-                            <select
-                              value={transferPickNik}
-                              onChange={(e) => {
-                                const pickedNik = e.target.value;
-                                setTransferPickNik(pickedNik);
-                                const found = staffList.find(
-                                  (st) =>
-                                    normalizeNik(st.nik) ===
-                                    normalizeNik(pickedNik)
-                                );
-                                if (found) {
-                                  setDraftOwnerNik(found.nik);
-                                  setDraftOwnerName(found.name);
-                                  if (found.email) {
-                                    setDraftOwnerEmail(found.email);
-                                  }
-                                }
-                              }}
-                              className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
-                            >
-                              <option value="">
-                                -- Pilih staf atau isi manual di bawah --
-                              </option>
-                              {staffList
-                                .filter(
-                                  (st) =>
-                                    Boolean(st.nik) &&
-                                    normalizeNik(st.nik) !==
-                                      normalizeNik(ownerConfig.nik)
-                                )
-                                .map((st, idx) => (
-                                  <option key={`${st.nik}_${idx}`} value={st.nik}>
-                                    {st.name} (NIK: {st.nik} · {st.position})
-                                  </option>
-                                ))}
-                            </select>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            <div>
-                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                NIK Pemilik
-                              </label>
-                              <input
-                                type="text"
-                                value={draftOwnerNik}
-                                onChange={(e) => setDraftOwnerNik(e.target.value)}
-                                placeholder="002446/2016"
-                                className="w-full text-xs font-mono px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                Nama Lengkap
-                              </label>
-                              <input
-                                type="text"
-                                value={draftOwnerName}
-                                onChange={(e) =>
-                                  setDraftOwnerName(e.target.value)
-                                }
-                                placeholder="Nama pemilik"
-                                className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                                Email Login
-                              </label>
-                              <input
-                                type="email"
-                                value={draftOwnerEmail}
-                                onChange={(e) =>
-                                  setDraftOwnerEmail(e.target.value)
-                                }
-                                placeholder="email@gmail.com"
-                                className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white outline-none focus:border-teal-800"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingOwner(false);
-                                setTransferPickNik('');
-                              }}
-                              className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold cursor-pointer"
-                            >
-                              Batal
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const ok = onUpdateOwner({
-                                  nik: draftOwnerNik,
-                                  name: draftOwnerName,
-                                  email: draftOwnerEmail,
-                                });
-                                if (ok) {
-                                  setEditingOwner(false);
-                                  setTransferPickNik('');
-                                }
-                              }}
-                              className="px-3 py-1.5 rounded-lg bg-teal-800 hover:bg-teal-900 text-white font-bold cursor-pointer"
-                            >
-                              Simpan / Pindahkan Pemilik
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Kolom Kanan: Pengaturan Kode Akses Masuk Aplikasi */}
-                    <div className="p-3.5 sm:p-4 rounded-xl bg-white border border-slate-200 flex flex-col justify-between gap-2.5">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="flex items-start gap-2.5">
-                          <div className="w-9 h-9 rounded-lg bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0">
-                            <KeyRound className="w-4 h-4" />
-                          </div>
-                          <div>
-                            <div className="text-[11px] font-bold uppercase tracking-wider text-teal-800">
-                              Kode Akses Cabang
-                            </div>
-                            <div className="text-[11px] text-slate-500 mt-0.5">
-                              Dipakai staf resmi cabang saat masuk aplikasi.
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 font-mono text-xs font-extrabold text-teal-800 tracking-wider">
-                            {branchAccessCode}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await navigator.clipboard.writeText(
-                                  branchAccessCode
-                                );
-                                setCopiedAccessCode(true);
-                                setTimeout(
-                                  () => setCopiedAccessCode(false),
-                                  2000
-                                );
-                              } catch {
-                                // ignore clipboard error
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-bold cursor-pointer transition-colors"
-                            title="Salin Kode Akses"
-                          >
-                            {copiedAccessCode ? (
-                              <>
-                                <Check className="w-3 h-3 text-teal-800" />
-                                <span className="text-teal-800">Tersalin</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3 h-3" />
-                                <span>Salin</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      </div>
-
-                      {accessCodeError && (
-                        <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] flex items-center gap-1.5">
-                          <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
-                          <span>{accessCodeError}</span>
-                        </div>
-                      )}
-
-                      <div className="flex flex-col sm:flex-row gap-2">
-                        <input
-                          type="text"
-                          value={draftAccessCode}
-                          onChange={(e) => {
-                            setDraftAccessCode(e.target.value.toUpperCase());
-                            if (accessCodeError) setAccessCodeError(null);
-                          }}
-                          placeholder="Contoh: BATULICIN2026"
-                          maxLength={32}
-                          className="flex-1 min-w-0 text-xs font-mono font-bold tracking-wider uppercase px-3 py-2 rounded-lg border border-slate-200 bg-slate-50/70 focus:bg-white outline-none focus:border-teal-800"
-                        />
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={savingAccessCode}
-                            onClick={async () => {
-                              const clean = draftAccessCode
-                                .trim()
-                                .replace(/\s+/g, '')
-                                .toUpperCase();
-                              if (clean.length < 3) {
-                                setAccessCodeError(
-                                  'Kode Akses minimal 3 karakter huruf atau angka.'
-                                );
-                                return;
-                              }
-                              setSavingAccessCode(true);
-                              try {
-                                const ok = await onUpdateAccessCode(
-                                  clean,
-                                  false
-                                );
-                                if (ok) {
-                                  setDraftAccessCode(clean);
-                                }
-                              } finally {
-                                setSavingAccessCode(false);
-                              }
-                            }}
-                            className="px-3 py-2 rounded-lg bg-teal-800 hover:bg-teal-900 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
-                          >
-                            {savingAccessCode ? 'Menyimpan...' : 'Simpan Kode'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingAccessCode}
-                            onClick={async () => {
-                              const randomSuffix = Math.floor(
-                                1000 + Math.random() * 9000
-                              );
-                              const resetCode = `KMD${randomSuffix}`;
-                              setSavingAccessCode(true);
-                              try {
-                                const ok = await onUpdateAccessCode(
-                                  resetCode,
-                                  true
-                                );
-                                if (ok) {
-                                  setDraftAccessCode(resetCode);
-                                  setAccessCodeError(null);
-                                }
-                              } finally {
-                                setSavingAccessCode(false);
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
-                            title="Buat Kode Akses baru secara otomatis"
-                          >
-                            <RefreshCw className="w-3.5 h-3.5" />
-                            <span>Reset Kode</span>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
                   {/* Navigasi Sub-Tab Bersih (3 Tab) */}
                   <div
                     role="tablist"
@@ -2682,158 +3136,451 @@ export function SettingsModal({
             })()}
 
           {/* SUB-PANEL: UPLOAD EXCEL / CSV */}
-          {isManagerView && section === 'upload' && (
-            <div className="space-y-4">
-              <div className="p-5 sm:p-6 rounded-2xl border-2 border-dashed border-teal-500/70 bg-teal-50/40 text-center space-y-3">
-                <div className="w-11 h-11 rounded-xl bg-teal-800 text-white mx-auto flex items-center justify-center">
-                  <Upload className="w-5 h-5" />
-                </div>
-                <div className="font-extrabold text-slate-900 text-sm">
-                  Unggah File FORMAT LAPORAN.xlsx / CSV
-                </div>
-                <label className="inline-block cursor-pointer px-5 py-2.5 rounded-xl bg-teal-800 hover:bg-teal-900 text-white font-bold text-xs sm:text-sm transition-colors">
-                  Pilih File Excel / CSV
-                  <input
-                    key={excelInputResetKey}
-                    ref={excelFileInputRef}
-                    type="file"
-                    accept=".xlsx,.xls,.csv"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) onUploadExcelFile(file);
-                      e.target.value = '';
+          {isManagerView && section === 'upload' && (() => {
+            const populatedAnnualMonths = (annualProgressData?.months || []).filter(
+              (m) => m.hasData
+            );
+            const hasAnyShareableData = Boolean(
+              excelData.fileName || annualProgressData?.fileName
+            );
+
+            return (
+              <div className="space-y-4">
+                {/* Pilihan Mode Upload: Progres Berjalan vs Progres Tahunan */}
+                <div
+                  role="tablist"
+                  aria-label="Mode Upload Data Excel"
+                  className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 border border-slate-200"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={uploadMode === 'berjalan'}
+                    onClick={() => {
+                      setUploadMode('berjalan');
+                      setConfirmClearAnnual(false);
                     }}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
-                <div className="font-bold text-slate-800">
-                  Status Database Laporan Saat Ini:
-                </div>
-                {excelData.fileName ? (
-                  <div className="text-slate-600 space-y-1">
-                    <div>
-                      File aktif: <strong>{excelData.fileName}</strong>
-                    </div>
-                    <div>
-                      Waktu unggah: <strong>{excelData.uploadedAt}</strong>
-                    </div>
-                    {excelData.sharedAtLabel ? (
-                      <div className="text-[#0f5c63] font-semibold">
-                        Terakhir dibagikan ke semua staf:{' '}
-                        <strong>{excelData.sharedAtLabel}</strong>
-                      </div>
-                    ) : (
-                      <div>
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]">
-                          Belum dibagikan ke staf
-                        </span>
-                      </div>
+                    className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+                      uploadMode === 'berjalan'
+                        ? 'bg-white text-teal-900 shadow-xs border border-slate-200'
+                        : 'text-slate-600 hover:text-slate-900 border border-transparent'
+                    }`}
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Progres Berjalan</span>
+                    {excelData.fileName && (
+                      <span
+                        className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                        title="File aktif tersedia"
+                      />
                     )}
-                    <div>
-                      Rincian: PAR ({excelData.sheets['DETAIL PAR'].length}),
-                      Pencairan (
-                      {
-                        getSheetRowsCaseInsensitive(
-                          excelData.sheets,
-                          'DETAIL PENCAIRAN dan TPK'
-                        ).length
-                      }
-                      ),
-                      Monitoring ({excelData.sheets['DETAIL MONITORING'].length}),
-                      ADM ({excelData.sheets['ADM'].length}), Bulanan (
-                      {excelData.sheets['BULANAN'].length}), Tahunan (
-                      {excelData.sheets['TAHUNAN'].length})
-                    </div>
-                  </div>
-                ) : (
-                  <div className="text-slate-500">Belum ada file diunggah.</div>
-                )}
-
-                <div className="grid grid-cols-2 gap-2.5 pt-1">
-                  {onBroadcastResultsToStaff && (
-                    <button
-                      type="button"
-                      disabled={!excelData.fileName || isBroadcastingResults}
-                      onClick={() => void onBroadcastResultsToStaff()}
-                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-50 text-white font-bold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <Send className="w-4 h-4 shrink-0" />
-                      <span>
-                        {isBroadcastingResults
-                          ? 'Membagikan...'
-                          : 'Bagikan ke Staf'}
-                      </span>
-                    </button>
-                  )}
+                  </button>
 
                   <button
                     type="button"
-                    onClick={() => setConfirmClearExcel(true)}
-                    className={`inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border font-bold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap ${
-                      confirmClearExcel
-                        ? 'bg-rose-200 border-rose-300 text-rose-800'
-                        : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
-                    } ${!onBroadcastResultsToStaff ? 'col-span-2' : ''}`}
+                    role="tab"
+                    aria-selected={uploadMode === 'tahunan'}
+                    onClick={() => {
+                      setUploadMode('tahunan');
+                      setConfirmClearExcel(false);
+                    }}
+                    className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+                      uploadMode === 'tahunan'
+                        ? 'bg-white text-teal-900 shadow-xs border border-slate-200'
+                        : 'text-slate-600 hover:text-slate-900 border border-transparent'
+                    }`}
                   >
-                    <Trash2 className="w-4 h-4 shrink-0" />
-                    <span>Hapus Data Lama</span>
+                    <Calendar className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Progres Tahunan</span>
+                    {populatedAnnualMonths.length > 0 && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold tabular-nums shrink-0 ${
+                          uploadMode === 'tahunan'
+                            ? 'bg-teal-50 text-teal-800 border border-teal-200'
+                            : 'bg-slate-200/80 text-slate-700'
+                        }`}
+                      >
+                        {populatedAnnualMonths.length} bln
+                      </span>
+                    )}
                   </button>
                 </div>
 
-                {broadcastError && (
-                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-rose-900">
-                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                    <div className="min-w-0 space-y-1">
-                      <div className="text-xs font-bold text-rose-800">
-                        Gagal Membagikan Hasil
+                {uploadMode === 'berjalan' ? (
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
+                    <div className="md:col-span-5 p-5 sm:p-6 rounded-2xl border-2 border-dashed border-teal-500/70 bg-teal-50/40 flex flex-col items-center justify-center gap-3 text-center min-h-[168px]">
+                      <div className="w-11 h-11 rounded-xl bg-teal-800 text-white flex items-center justify-center shrink-0">
+                        <Upload className="w-5 h-5" />
                       </div>
-                      <div className="text-[11px] font-mono text-rose-700 break-words select-text leading-relaxed">
-                        {broadcastError}
+                      <label className="inline-block cursor-pointer px-4 sm:px-5 py-2.5 rounded-xl bg-teal-800 hover:bg-teal-900 text-white font-bold text-xs sm:text-sm transition-colors">
+                        Pilih File Progres Berjalan
+                        <input
+                          key={excelInputResetKey}
+                          ref={excelFileInputRef}
+                          type="file"
+                          accept=".xlsx,.xls,.csv"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) onUploadExcelFile(file);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="md:col-span-7 min-w-0 p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between gap-3 text-xs">
+                      <div className="space-y-3 min-w-0">
+                        <div className="font-bold text-slate-800">
+                          Status Database Progres Berjalan:
+                        </div>
+                        {excelData.fileName ? (
+                          <div className="text-slate-600 space-y-1">
+                            <div>
+                              File aktif:{' '}
+                              <strong className="text-slate-900 break-all">
+                                {excelData.fileName}
+                              </strong>
+                            </div>
+                            <div>
+                              Waktu unggah: <strong>{excelData.uploadedAt}</strong>
+                            </div>
+                            {excelData.sharedAtLabel ? (
+                              <div className="text-[#0f5c63] font-semibold">
+                                Terakhir dibagikan ke semua staf:{' '}
+                                <strong>{excelData.sharedAtLabel}</strong>
+                              </div>
+                            ) : (
+                              <div>
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]">
+                                  Belum dibagikan ke staf
+                                </span>
+                              </div>
+                            )}
+                            <div className="leading-relaxed">
+                              Rincian: PAR ({excelData.sheets['DETAIL PAR'].length}),
+                              Pencairan (
+                              {
+                                getSheetRowsCaseInsensitive(
+                                  excelData.sheets,
+                                  'DETAIL PENCAIRAN dan TPK'
+                                ).length
+                              }
+                              ),
+                              Monitoring ({excelData.sheets['DETAIL MONITORING'].length}),
+                              ADM ({excelData.sheets['ADM'].length}), Bulanan (
+                              {excelData.sheets['BULANAN'].length}), Tahunan (
+                              {excelData.sheets['TAHUNAN'].length})
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="text-slate-500">
+                            Belum ada file Progres Berjalan diunggah.
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                          {onBroadcastResultsToStaff && (
+                            <button
+                              type="button"
+                              disabled={!hasAnyShareableData || isBroadcastingResults}
+                              onClick={() => void onBroadcastResultsToStaff()}
+                              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-50 text-white font-bold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Send className="w-4 h-4 shrink-0" />
+                              <span>
+                                {isBroadcastingResults
+                                  ? 'Membagikan...'
+                                  : 'Bagikan ke Staf'}
+                              </span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearExcel(true)}
+                            className={`inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border font-bold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap ${
+                              confirmClearExcel
+                                ? 'bg-rose-200 border-rose-300 text-rose-800'
+                                : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                            } ${!onBroadcastResultsToStaff ? 'sm:col-span-2' : ''}`}
+                          >
+                            <Trash2 className="w-4 h-4 shrink-0" />
+                            <span>Hapus Data Lama</span>
+                          </button>
+                        </div>
+
+                        {broadcastError && (
+                          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-rose-900">
+                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                            <div className="min-w-0 space-y-1">
+                              <div className="text-xs font-bold text-rose-800">
+                                Gagal Membagikan Hasil
+                              </div>
+                              <div className="text-[11px] font-mono text-rose-700 break-words select-text leading-relaxed">
+                                {broadcastError}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {confirmClearExcel && (
+                          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
+                            <div className="text-xs font-semibold text-rose-900 leading-relaxed">
+                              Hapus data file Excel/CSV Progres Berjalan dan laporan turunan file
+                              tersebut (sheet cabang, status checklist ADM/Monitoring,
+                              dan log penyelesaian)? Data Progres Tahunan, inputan menu Target, Daftar
+                              Staf, email Google, kode akses cabang, dan sesi login
+                              aktif tetap aman dan tidak terhapus.
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmClearExcel(false);
+                                  if (excelFileInputRef.current) {
+                                    excelFileInputRef.current.value = '';
+                                  }
+                                  setExcelInputResetKey((prev) => prev + 1);
+                                  onClearExcelData();
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-bold text-xs cursor-pointer"
+                              >
+                                Ya, Hapus Data Laporan
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmClearExcel(false)}
+                                className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-bold text-xs cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
-                )}
-
-                {confirmClearExcel && (
-                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
-                    <div className="text-xs font-semibold text-rose-900 leading-relaxed">
-                      Hapus data file Excel/CSV dan laporan turunan file
-                      tersebut (sheet cabang, status checklist ADM/Monitoring,
-                      dan log penyelesaian)? Data inputan menu Target, Daftar
-                      Staf, email Google, kode akses cabang, dan sesi login
-                      aktif tetap aman dan tidak terhapus.
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
+                    <div className="md:col-span-5 p-5 sm:p-6 rounded-2xl border-2 border-dashed border-emerald-600/70 bg-emerald-50/40 flex flex-col items-center justify-center gap-3 text-center min-h-[168px]">
+                      <div className="w-11 h-11 rounded-xl bg-[#004d4d] text-white flex items-center justify-center shrink-0">
+                        <Calendar className="w-5 h-5" />
+                      </div>
+                      <label className="inline-block cursor-pointer px-4 sm:px-5 py-2.5 rounded-xl bg-[#004d4d] hover:bg-[#003b3b] text-white font-bold text-xs sm:text-sm transition-colors">
+                        Pilih File Progres Tahunan
+                        <input
+                          key={annualInputResetKey}
+                          ref={annualFileInputRef}
+                          type="file"
+                          accept=".xlsx,.xls"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file && onUploadAnnualExcelFile) {
+                              onUploadAnnualExcelFile(file);
+                            }
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmClearExcel(false);
-                          if (excelFileInputRef.current) {
-                            excelFileInputRef.current.value = '';
-                          }
-                          setExcelInputResetKey((prev) => prev + 1);
-                          onClearExcelData();
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-bold text-xs cursor-pointer"
-                      >
-                        Ya, Hapus Data Laporan
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmClearExcel(false)}
-                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-bold text-xs cursor-pointer"
-                      >
-                        Batal
-                      </button>
+
+                    <div className="md:col-span-7 min-w-0 p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between gap-3 text-xs">
+                      <div className="space-y-3 min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-bold text-slate-800">
+                            Status Database Progres Tahunan:
+                          </div>
+                          {annualProgressData?.detectedYear && (
+                            <span className="px-2 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-teal-900 font-bold text-[11px] tabular-nums">
+                              Tahun {annualProgressData.detectedYear}
+                            </span>
+                          )}
+                        </div>
+
+                        {annualProgressData?.fileName ? (
+                          <div className="space-y-3 text-slate-600">
+                            <div className="space-y-1">
+                              <div>
+                                File aktif:{' '}
+                                <strong className="text-slate-900 break-all">
+                                  {annualProgressData.fileName}
+                                </strong>
+                              </div>
+                              <div>
+                                Waktu unggah:{' '}
+                                <strong>{annualProgressData.uploadedAt}</strong>
+                              </div>
+                              {annualProgressData.sharedAtLabel ? (
+                                <div className="text-[#0f5c63] font-semibold">
+                                  Terakhir dibagikan ke semua staf:{' '}
+                                  <strong>{annualProgressData.sharedAtLabel}</strong>
+                                </div>
+                              ) : (
+                                <div>
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]">
+                                    Belum dibagikan ke staf
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Ringkasan Bulan Terdeteksi (JANUARI–DESEMBER) */}
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-bold text-slate-700">
+                                  Bulan Terisi ({populatedAnnualMonths.length}/12)
+                                </span>
+                                <span className="text-slate-500">
+                                  {populatedAnnualMonths.length === 0
+                                    ? 'Belum ada angka capaian'
+                                    : populatedAnnualMonths.length === 1
+                                    ? `Baseline: ${populatedAnnualMonths[0].monthLabel}`
+                                    : `${populatedAnnualMonths[0].shortLabel} – ${
+                                        populatedAnnualMonths[
+                                          populatedAnnualMonths.length - 1
+                                        ].shortLabel
+                                      }`}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
+                                {annualProgressData.months.map((m) => (
+                                  <div
+                                    key={m.monthKey}
+                                    className={`px-2 py-1.5 rounded-lg border text-center transition-colors ${
+                                      m.hasData
+                                        ? 'bg-[#0f5c63] border-[#0f5c63] text-white'
+                                        : 'bg-white border-slate-200 text-slate-400'
+                                    }`}
+                                    title={
+                                      m.hasData
+                                        ? `${m.monthLabel}: ${m.staffCount} staf terdeteksi`
+                                        : `${m.monthLabel}: belum terisi (dilewati)`
+                                    }
+                                  >
+                                    <div className="text-[11px] font-bold leading-tight">
+                                      {m.shortLabel}
+                                    </div>
+                                    <div
+                                      className={`text-[9px] tabular-nums mt-0.5 ${
+                                        m.hasData
+                                          ? 'text-teal-100'
+                                          : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {m.hasData ? `${m.staffCount} staf` : 'Kosong'}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                              {annualProgressData.rekapSheets.length > 0 && (
+                                <div className="text-[11px] text-slate-500 pt-0.5">
+                                  Sheet rekap terdeteksi:{' '}
+                                  <strong className="text-slate-700">
+                                    {annualProgressData.rekapSheets
+                                      .map((r) => r.sheetName)
+                                      .join(', ')}
+                                  </strong>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="text-slate-500 leading-relaxed">
+                            Belum ada file Progres Tahunan diunggah. Unggah file rekap berisi sheet JANUARI–DESEMBER untuk melihat analisa pergerakan bulanan di menu <strong>Progres → Tahunan</strong>.
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                          {onBroadcastResultsToStaff && (
+                            <button
+                              type="button"
+                              disabled={!hasAnyShareableData || isBroadcastingResults}
+                              onClick={() => void onBroadcastResultsToStaff()}
+                              className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-50 text-white font-bold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Send className="w-4 h-4 shrink-0" />
+                              <span>
+                                {isBroadcastingResults
+                                  ? 'Membagikan...'
+                                  : 'Bagikan ke Staf'}
+                              </span>
+                            </button>
+                          )}
+
+                          {onClearAnnualProgressData && (
+                            <button
+                              type="button"
+                              disabled={!annualProgressData?.fileName}
+                              onClick={() => setConfirmClearAnnual(true)}
+                              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border font-bold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                                confirmClearAnnual
+                                  ? 'bg-rose-200 border-rose-300 text-rose-800'
+                                  : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                              } ${!onBroadcastResultsToStaff ? 'sm:col-span-2' : ''}`}
+                            >
+                              <Trash2 className="w-4 h-4 shrink-0" />
+                              <span>Hapus Data Tahunan</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {broadcastError && (
+                          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-rose-900">
+                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                            <div className="min-w-0 space-y-1">
+                              <div className="text-xs font-bold text-rose-800">
+                                Gagal Membagikan Hasil
+                              </div>
+                              <div className="text-[11px] font-mono text-rose-700 break-words select-text leading-relaxed">
+                                {broadcastError}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {confirmClearAnnual && onClearAnnualProgressData && (
+                          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
+                            <div className="text-xs font-semibold text-rose-900 leading-relaxed">
+                              Hapus data rekap Progres Tahunan (JANUARI–DESEMBER)? Data Progres Berjalan, Target, Daftar Staf, dan pengaturan cabang lainnya tetap aman dan tidak terpengaruh.
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmClearAnnual(false);
+                                  if (annualFileInputRef.current) {
+                                    annualFileInputRef.current.value = '';
+                                  }
+                                  setAnnualInputResetKey((prev) => prev + 1);
+                                  void onClearAnnualProgressData();
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-bold text-xs cursor-pointer"
+                              >
+                                Ya, Hapus Data Tahunan
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmClearAnnual(false)}
+                                className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-bold text-xs cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* SUB-PANEL: NOTIFIKASI */}
           {hasFullAccessOrManager && section === 'notif' && (
@@ -3304,16 +4051,16 @@ export function SettingsModal({
                 subtitle="Kolom jenis pinjaman & judul terkunci"
                 maxHeightClass="max-h-[420px]"
               >
-                <table className="w-full min-w-[540px] text-xs text-left border-collapse">
+                <table className="w-full min-w-[660px] text-xs sm:text-[13px] text-left border-collapse">
                   <thead className="bg-amber-400 text-slate-900 font-extrabold sticky top-0 z-20">
-                    <tr>
-                      <th className="py-2.5 px-3 border-b border-amber-500 whitespace-nowrap sticky left-0 z-30 bg-amber-400 border-r border-amber-500/80 sticky-col-shadow">
+                    <tr className="text-[11px] sm:text-xs">
+                      <th className="py-3 px-3.5 text-center border-b border-amber-500 whitespace-nowrap sticky left-0 z-30 bg-amber-400 border-r border-amber-500/80 sticky-col-shadow">
                         {getCustomHeader('settings_margin', 'jenisPinjaman', 'JENIS PINJAMAN')}
                       </th>
                       {TENORS.map((t) => (
                         <th
                           key={t}
-                          className="py-2.5 px-2 text-center border-b border-amber-500 font-mono whitespace-nowrap"
+                          className="py-3 px-3 text-center border-b border-amber-500 tabular-nums whitespace-nowrap min-w-[88px]"
                         >
                           {getCustomHeader('settings_margin', `tenor_${t}`, `${t} Mgg`)}
                         </th>
@@ -3323,11 +4070,11 @@ export function SettingsModal({
                   <tbody className="divide-y divide-slate-200 bg-white">
                     {PRODUCTS.map((prod) => (
                       <tr key={prod}>
-                        <td className="py-2 px-3 font-bold text-slate-800 bg-slate-50 whitespace-nowrap sticky left-0 z-10 border-r border-slate-200 sticky-col-shadow">
+                        <td className="py-2.5 px-3.5 text-center font-bold text-slate-900 bg-slate-50 whitespace-nowrap sticky left-0 z-10 border-r border-slate-200 sticky-col-shadow">
                           {prod}
                         </td>
                         {TENORS.map((t) => (
-                          <td key={t} className="p-1.5 text-center">
+                          <td key={t} className="p-2 text-center">
                             <input
                               type="text"
                               value={draftMargins[prod]?.[t] ?? ''}
@@ -3341,7 +4088,7 @@ export function SettingsModal({
                                 }))
                               }
                               placeholder="-"
-                              className="w-14 text-center py-1.5 px-1 rounded-lg border border-slate-200 focus:border-teal-700 outline-none font-mono font-bold text-slate-800"
+                              className="w-[74px] text-center py-1.5 px-2 rounded-lg border border-slate-200 focus:border-teal-700 outline-none text-[15px] sm:text-base font-bold tabular-nums tracking-[-0.015em] text-slate-900"
                             />
                           </td>
                         ))}

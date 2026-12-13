@@ -42,9 +42,11 @@ import {
   formatRupiah,
   parseNumericValue,
 } from '../utils/formatters';
+import { hasValidParChangeRow } from '../utils/parTrafficAnalytics';
 
 interface HomeViewProps {
   profile: UserProfile;
+  branchName?: string;
   excelData: ExcelDataState;
   admChecklist: AdmChecklistMap;
   adminNotifications: AdminNotification[];
@@ -57,19 +59,23 @@ interface HomeViewProps {
   onOpenSettingsSection: (section: SettingsSection) => void;
 }
 
+const EMPTY_HOME_ASSIGNED_TARGETS: ManagerAssignedTarget[] = [];
+
 export function HomeView({
   profile,
+  branchName,
   excelData,
   admChecklist,
   adminNotifications,
   cloudAccessStatus,
-  managerAssignedTargets = [],
+  managerAssignedTargets = EMPTY_HOME_ASSIGNED_TARGETS,
   monitoringColumns,
   parColumns,
   pencairanColumns,
   onNavigate,
   onOpenSettingsSection,
 }: HomeViewProps) {
+  const cleanBranchName = (branchName || '').trim();
   const sheets = excelData.sheets;
   const sessionFilter = useMemo(
     () => createGlobalStaffSessionFilter(profile, cloudAccessStatus),
@@ -77,11 +83,16 @@ export function HomeView({
   );
 
   const par = getSheetRowsCaseInsensitive(sheets, 'DETAIL PAR').filter((r) => {
-    const { clientName: client, officerName: officer } = getParRowFields(
-      r,
-      parColumns
-    );
-    if (isSummaryRow(client)) return false;
+    const {
+      clientName: client,
+      officerName: officer,
+      ketPar,
+      rawTotalBalance,
+    } = getParRowFields(r, parColumns);
+    if (isSummaryRow(client) || isSummaryRow(officer) || isSummaryRow(ketPar)) {
+      return false;
+    }
+    if (!hasValidParChangeRow(ketPar, rawTotalBalance)) return false;
     return sessionFilter.matches(officer);
   });
 
@@ -365,10 +376,12 @@ export function HomeView({
       {/* Hero Sambutan Bersih (Clean Canvas + Soft Mint Info Strip) */}
       <div className="space-y-4">
         <div className="space-y-1.5 max-w-2xl">
-          <div className="text-lg sm:text-xl font-bold text-slate-900 font-display">
-            Selamat datang
+          <div className="text-lg sm:text-xl font-bold text-slate-900 font-display text-balance break-words">
+            {cleanBranchName
+              ? `Selamat datang di ${cleanBranchName}`
+              : 'Selamat datang'}
           </div>
-          <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-[#0f5c63] text-balance font-display">
+          <h1 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-[#0f5c63] text-balance break-words font-display">
             {profile.name}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line max-w-xl pt-0.5">

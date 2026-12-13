@@ -120,6 +120,7 @@ export const EMPTY_SHEETS: ExcelSheetsMap = {
   'LAIN-LAIN': [],
   SPL: [],
   CTAP: [],
+  MASTER: [],
 };
 
 export const DEFAULT_BRANCH_NOTES: string[] = [

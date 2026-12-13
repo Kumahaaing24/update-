@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   EyeOff,
@@ -52,6 +52,8 @@ interface TableCustomizeModalProps {
   onResetExtra?: () => void;
 }
 
+const EMPTY_BUILTIN_COLUMNS: TableBuiltinColumnDef[] = [];
+
 export function TableCustomizeModal({
   open,
   onClose,
@@ -63,7 +65,7 @@ export function TableCustomizeModal({
   defaultHeaderRow = 1,
   defaultDataStartRow = 2,
   rangeNative = false,
-  builtinColumns = [],
+  builtinColumns = EMPTY_BUILTIN_COLUMNS,
   getSaveExtraConfig,
   getResetExtraConfig,
   onSaveExtra,
@@ -103,7 +105,12 @@ export function TableCustomizeModal({
   );
   const [saving, setSaving] = useState(false);
 
-  // Sync draft state whenever modal opens
+  const builtinColumnsRef = useRef<TableBuiltinColumnDef[]>(builtinColumns);
+  builtinColumnsRef.current = builtinColumns;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // Sync draft state whenever modal opens or target table changes
   useEffect(() => {
     if (!open) return;
     const current = tableCustomizations[tableId];
@@ -119,8 +126,9 @@ export function TableCustomizeModal({
     const nextMapping: Record<string, string> = current?.customMapping
       ? { ...current.customMapping }
       : {};
-    if (!rangeNative && builtinColumns.length > 0) {
-      builtinColumns.forEach((c) => {
+    const cols = builtinColumnsRef.current;
+    if (!rangeNative && cols.length > 0) {
+      cols.forEach((c) => {
         if (c.colLetter && !nextMapping[c.key]) {
           nextMapping[c.key] = c.colLetter;
         }
@@ -137,17 +145,16 @@ export function TableCustomizeModal({
     defaultEndCol,
     defaultHeaderRow,
     defaultDataStartRow,
-    builtinColumns,
   ]);
 
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [open, onClose]);
+  }, [open]);
 
   const previewConfig = useMemo<TableCustomizationEntry>(
     () =>

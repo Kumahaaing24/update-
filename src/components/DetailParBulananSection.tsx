@@ -588,7 +588,7 @@ export function DetailParBulananSection({
                     yAxisId="os"
                     orientation="right"
                     width={62}
-                    tickFormatter={(v: number) => formatCompactRupiahAxis(v)}
+                    tickFormatter={formatCompactRupiahAxis}
                     tick={{ fontSize: 10, fill: '#ea580c', fontWeight: 600 }}
                     axisLine={false}
                     tickLine={false}
@@ -654,7 +654,7 @@ export function DetailParBulananSection({
                   yAxisId="os"
                   orientation="right"
                   width={62}
-                  tickFormatter={(v: number) => formatCompactRupiahAxis(v)}
+                  tickFormatter={formatCompactRupiahAxis}
                   tick={{ fontSize: 10, fill: '#dc2626', fontWeight: 600 }}
                   axisLine={false}
                   tickLine={false}
@@ -719,7 +719,7 @@ export function DetailParBulananSection({
                   yAxisId="os"
                   orientation="right"
                   width={62}
-                  tickFormatter={(v: number) => formatCompactRupiahAxis(v)}
+                  tickFormatter={formatCompactRupiahAxis}
                   tick={{ fontSize: 10, fill: '#ea580c', fontWeight: 600 }}
                   axisLine={false}
                   tickLine={false}
@@ -788,7 +788,7 @@ export function DetailParBulananSection({
                     yAxisId="os"
                     orientation="right"
                     width={62}
-                    tickFormatter={(v: number) => formatCompactRupiahAxis(v)}
+                    tickFormatter={formatCompactRupiahAxis}
                     tick={{ fontSize: 10, fill: '#ea580c', fontWeight: 600 }}
                     axisLine={false}
                     tickLine={false}
@@ -957,130 +957,130 @@ export function DetailParBulananSection({
             { key: 'agtPar', defaultLabel: 'Agt PAR', lockMapping: true },
           ]}
         >
-          <table className="w-max min-w-full text-left border-collapse text-[11px]">
+          <table className="w-max min-w-full text-left border-collapse text-xs sm:text-[13px]">
             <thead className="bg-[#004d4d] text-white sticky top-0 z-20">
               {/* Baris Header Grup */}
-              <tr className="border-b border-teal-700/80">
+              <tr className="border-b border-teal-700/80 text-[11px] sm:text-xs">
                 <th
                   rowSpan={2}
-                  className="py-2 px-2 text-center font-bold sticky left-0 z-30 bg-[#004d4d] border-r border-teal-700/70 w-[44px] min-w-[44px] max-w-[44px]"
+                  className="py-2.5 px-2 text-center font-bold sticky left-0 z-30 bg-[#004d4d] border-r border-teal-700/70 w-[48px] min-w-[48px] max-w-[48px]"
                 >
                   {getCustomHeader('par_rekap_bulanan', 'no', 'No')}
                 </th>
                 <th
                   rowSpan={2}
-                  className="py-2 px-3 text-left font-bold sticky left-[44px] z-30 bg-[#004d4d] border-r border-teal-700/80 min-w-[155px] sticky-col-shadow-dark"
+                  className="py-2.5 px-3.5 text-center font-bold sticky left-[48px] z-30 bg-[#004d4d] border-r border-teal-700/80 min-w-[168px] sticky-col-shadow-dark"
                 >
                   {getCustomHeader('par_rekap_bulanan', 'namaStaf', 'Nama Staf')}
                 </th>
-                <th rowSpan={2} className="py-2 px-2.5 text-right font-bold border-r border-teal-700/70">
+                <th rowSpan={2} className="py-2.5 px-3.5 text-center font-bold border-r border-teal-700/70 min-w-[92px]">
                   {getCustomHeader('par_rekap_bulanan', 'rekPar', 'Rek PAR')}
                 </th>
-                <th rowSpan={2} className="py-2 px-2.5 text-right font-bold border-r border-teal-700/70">
+                <th rowSpan={2} className="py-2.5 px-3.5 text-center font-bold border-r border-teal-700/70 min-w-[92px]">
                   {getCustomHeader('par_rekap_bulanan', 'agtPar', 'Agt PAR')}
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Minggu Ke-1
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Minggu Ke-2
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Minggu Ke-3
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Minggu Ke-4
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Minggu Ke-5
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Tidak Bergerak
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Belum Ketutup Tunggakan
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Tidak Full / Nabung
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70 bg-rose-900/40">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70 bg-rose-900/40">
                   Belum Bayar
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Sulit Ketemu
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Belum Tau
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70 bg-rose-900/40">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70 bg-rose-900/40">
                   Kabur / Pindah
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70 bg-orange-800/50">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70 bg-orange-800/50">
                   PAR Baru
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70 bg-[#003838]">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70 bg-[#003838]">
                   Total Status PAR
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Senin
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Selasa
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Rabu
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Kamis
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Jumat
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Khusus
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Non Top-Up
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   Reguler
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70 bg-[#003838]">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70 bg-[#003838]">
                   Total Top-Up / Reguler
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   P.Umum
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   P.Mikro Bisnis
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   P.Arta
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   P.Renovasi
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold border-r border-teal-700/70">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold border-r border-teal-700/70">
                   PPD
                 </th>
-                <th colSpan={2} className="py-1.5 px-2 text-center font-bold">
+                <th colSpan={2} className="py-2 px-2.5 text-center font-bold">
                   P.Sanitasi
                 </th>
               </tr>
 
               {/* Baris Subheader */}
-              <tr className="bg-[#003f3f] text-[10px] text-teal-100">
+              <tr className="bg-[#003f3f] text-[10px] sm:text-[11px] text-teal-100">
                 {/* Tahap 1 - 5 */}
-                <th className="py-1.5 px-2 text-right font-semibold">Setor</th>
-                <th className="py-1.5 px-2 text-right font-semibold border-r border-teal-700/70">Tab</th>
-                <th className="py-1.5 px-2 text-right font-semibold">Setor</th>
-                <th className="py-1.5 px-2 text-right font-semibold border-r border-teal-700/70">Tab</th>
-                <th className="py-1.5 px-2 text-right font-semibold">Setor</th>
-                <th className="py-1.5 px-2 text-right font-semibold border-r border-teal-700/70">Tab</th>
-                <th className="py-1.5 px-2 text-right font-semibold">Setor</th>
-                <th className="py-1.5 px-2 text-right font-semibold border-r border-teal-700/70">Tab</th>
-                <th className="py-1.5 px-2 text-right font-semibold">Setor</th>
-                <th className="py-1.5 px-2 text-right font-semibold border-r border-teal-700/70">Tab</th>
+                <th className="py-2 px-3 text-center font-semibold min-w-[74px]">Setor</th>
+                <th className="py-2 px-3 text-center font-semibold border-r border-teal-700/70 min-w-[74px]">Tab</th>
+                <th className="py-2 px-3 text-center font-semibold min-w-[74px]">Setor</th>
+                <th className="py-2 px-3 text-center font-semibold border-r border-teal-700/70 min-w-[74px]">Tab</th>
+                <th className="py-2 px-3 text-center font-semibold min-w-[74px]">Setor</th>
+                <th className="py-2 px-3 text-center font-semibold border-r border-teal-700/70 min-w-[74px]">Tab</th>
+                <th className="py-2 px-3 text-center font-semibold min-w-[74px]">Setor</th>
+                <th className="py-2 px-3 text-center font-semibold border-r border-teal-700/70 min-w-[74px]">Tab</th>
+                <th className="py-2 px-3 text-center font-semibold min-w-[74px]">Setor</th>
+                <th className="py-2 px-3 text-center font-semibold border-r border-teal-700/70 min-w-[74px]">Tab</th>
 
                 {/* 9 Status (P–AG) + 5 Hari (AI–AR) + 4 Top-Up/Reguler (AS–AZ) + 6 Produk (BA–BL) = 24 pairs */}
                 {Array.from({ length: 24 }).map((_, idx) => (
@@ -1089,16 +1089,16 @@ export function DetailParBulananSection({
                     colSpan={2}
                     className="p-0"
                   >
-                    <div className="grid grid-cols-[54px_112px] border-r border-teal-700/70">
-                      <span className="py-1.5 px-2 text-right font-semibold">Client</span>
-                      <span className="py-1.5 px-2 text-right font-semibold">Outstanding</span>
+                    <div className="grid grid-cols-[76px_162px] border-r border-teal-700/70">
+                      <span className="py-2 px-2.5 text-center font-semibold">Client</span>
+                      <span className="py-2 px-3 text-center font-semibold">Outstanding</span>
                     </div>
                   </th>
                 ))}
               </tr>
             </thead>
 
-            <tbody className="divide-y divide-slate-100 text-slate-700">
+            <tbody className="divide-y divide-slate-100 text-slate-800">
               {tableFilteredRows.length === 0 ? (
                 <tr>
                   <td colSpan={62} className="py-8 text-center text-slate-400">
@@ -1108,48 +1108,48 @@ export function DetailParBulananSection({
               ) : (
                 tableFilteredRows.map((row) => (
                   <tr key={row.rowKey} className="group hover:bg-teal-50/40 transition-colors">
-                    <td className="py-2 px-2 text-center font-mono tabular-nums text-slate-500 sticky left-0 z-10 bg-white group-hover:bg-teal-50 border-r border-slate-100 w-[44px] min-w-[44px] max-w-[44px]">
+                    <td className="py-3 px-2 text-center text-xs sm:text-[13px] font-semibold tabular-nums text-slate-500 sticky left-0 z-10 bg-white group-hover:bg-teal-50 border-r border-slate-100 w-[48px] min-w-[48px] max-w-[48px]">
                       {row.no}
                     </td>
-                    <td className="py-2 px-3 font-bold text-slate-900 sticky left-[44px] z-10 bg-white group-hover:bg-teal-50 border-r border-slate-200 whitespace-nowrap sticky-col-shadow">
+                    <td className="py-3 px-3.5 text-center text-xs sm:text-[13px] font-bold text-slate-900 sticky left-[48px] z-10 bg-white group-hover:bg-teal-50 border-r border-slate-200 whitespace-nowrap sticky-col-shadow">
                       {row.namaStaf}
                     </td>
-                    <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold">
+                    <td className="py-3 px-3.5 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900 whitespace-nowrap">
                       {formatNumberID(row.jmlRekeningPar)}
                     </td>
-                    <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold border-r border-slate-100">
+                    <td className="py-3 px-3.5 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900 border-r border-slate-100 whitespace-nowrap">
                       {formatNumberID(row.jmlAnggotaPar)}
                     </td>
 
                     {/* Tahap 1 - 5 */}
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-[#004d4d] font-semibold">
+                    <td className="py-3 px-3 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] text-[#004d4d] font-bold whitespace-nowrap">
                       {formatNumberID(row.tahap1Setor)}
                     </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-orange-600 border-r border-slate-100">
+                    <td className="py-3 px-3 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-orange-600 border-r border-slate-100 whitespace-nowrap">
                       {formatNumberID(row.tahap1Tab)}
                     </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-[#004d4d] font-semibold">
+                    <td className="py-3 px-3 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] text-[#004d4d] font-bold whitespace-nowrap">
                       {formatNumberID(row.tahap2Setor)}
                     </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-orange-600 border-r border-slate-100">
+                    <td className="py-3 px-3 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-orange-600 border-r border-slate-100 whitespace-nowrap">
                       {formatNumberID(row.tahap2Tab)}
                     </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-[#004d4d] font-semibold">
+                    <td className="py-3 px-3 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] text-[#004d4d] font-bold whitespace-nowrap">
                       {formatNumberID(row.tahap3Setor)}
                     </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-orange-600 border-r border-slate-100">
+                    <td className="py-3 px-3 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-orange-600 border-r border-slate-100 whitespace-nowrap">
                       {formatNumberID(row.tahap3Tab)}
                     </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-[#004d4d] font-semibold">
+                    <td className="py-3 px-3 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] text-[#004d4d] font-bold whitespace-nowrap">
                       {formatNumberID(row.tahap4Setor)}
                     </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-orange-600 border-r border-slate-100">
+                    <td className="py-3 px-3 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-orange-600 border-r border-slate-100 whitespace-nowrap">
                       {formatNumberID(row.tahap4Tab)}
                     </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-[#004d4d] font-semibold">
+                    <td className="py-3 px-3 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] text-[#004d4d] font-bold whitespace-nowrap">
                       {formatNumberID(row.tahap5Setor)}
                     </td>
-                    <td className="py-2 px-2 text-right font-mono tabular-nums text-orange-600 border-r border-slate-100">
+                    <td className="py-3 px-3 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-orange-600 border-r border-slate-100 whitespace-nowrap">
                       {formatNumberID(row.tahap5Tab)}
                     </td>
 
@@ -1181,15 +1181,15 @@ export function DetailParBulananSection({
                       [row.pSanitasiClient, row.pSanitasiOs, false],
                     ].map(([clientVal, osVal, highlight], pairIdx) => (
                       <td key={`cell-pair-${pairIdx}`} colSpan={2} className="p-0">
-                        <div className="grid grid-cols-[54px_112px] border-r border-slate-100">
-                          <span className="py-2 px-2 text-right font-mono tabular-nums font-semibold">
+                        <div className="grid grid-cols-[76px_162px] border-r border-slate-100">
+                          <span className="py-3 px-2.5 text-center text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900 whitespace-nowrap">
                             {formatNumberID(clientVal as number)}
                           </span>
                           <span
-                            className={`py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
+                            className={`py-3 px-3 text-right text-[15px] sm:text-base tabular-nums tracking-[-0.015em] whitespace-nowrap ${
                               highlight && (osVal as number) > 0
                                 ? 'text-rose-600 font-extrabold'
-                                : 'text-slate-700'
+                                : 'text-slate-900 font-bold'
                             }`}
                           >
                             {formatRupiah(osVal as number)}
@@ -1205,47 +1205,47 @@ export function DetailParBulananSection({
             {tableFilteredRows.length > 0 && (
               <tfoot className="bg-[#003838] text-white font-extrabold border-t-2 border-teal-500 sticky bottom-0 z-20">
                 <tr>
-                  <td className="py-2.5 px-2 text-center sticky left-0 z-30 bg-[#003838] border-r border-teal-700/70 w-[44px] min-w-[44px] max-w-[44px]">
+                  <td className="py-3 px-2 text-center sticky left-0 z-30 bg-[#003838] border-r border-teal-700/70 w-[48px] min-w-[48px] max-w-[48px]">
                     —
                   </td>
-                  <td className="py-2.5 px-3 text-left sticky left-[44px] z-30 bg-[#003838] border-r border-teal-700/80 whitespace-nowrap sticky-col-shadow-dark">
+                  <td className="py-3 px-3.5 text-center text-xs sm:text-[13px] sticky left-[48px] z-30 bg-[#003838] border-r border-teal-700/80 whitespace-nowrap sticky-col-shadow-dark">
                     TOTAL ({tableFilteredRows.length} Staf)
                   </td>
-                  <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                  <td className="py-3 px-3.5 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                     {formatNumberID(tableTotals.jmlRekeningPar)}
                   </td>
-                  <td className="py-2.5 px-2.5 text-right font-mono tabular-nums border-r border-teal-700/70">
+                  <td className="py-3 px-3.5 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] border-r border-teal-700/70 whitespace-nowrap">
                     {formatNumberID(tableTotals.jmlAnggotaPar)}
                   </td>
 
-                  <td className="py-2.5 px-2 text-right font-mono tabular-nums">
+                  <td className="py-3 px-3 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                     {formatNumberID(tableTotals.tahap1Setor)}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono tabular-nums text-orange-300 border-r border-teal-700/70">
+                  <td className="py-3 px-3 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] text-orange-300 border-r border-teal-700/70 whitespace-nowrap">
                     {formatNumberID(tableTotals.tahap1Tab)}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono tabular-nums">
+                  <td className="py-3 px-3 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                     {formatNumberID(tableTotals.tahap2Setor)}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono tabular-nums text-orange-300 border-r border-teal-700/70">
+                  <td className="py-3 px-3 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] text-orange-300 border-r border-teal-700/70 whitespace-nowrap">
                     {formatNumberID(tableTotals.tahap2Tab)}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono tabular-nums">
+                  <td className="py-3 px-3 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                     {formatNumberID(tableTotals.tahap3Setor)}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono tabular-nums text-orange-300 border-r border-teal-700/70">
+                  <td className="py-3 px-3 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] text-orange-300 border-r border-teal-700/70 whitespace-nowrap">
                     {formatNumberID(tableTotals.tahap3Tab)}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono tabular-nums">
+                  <td className="py-3 px-3 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                     {formatNumberID(tableTotals.tahap4Setor)}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono tabular-nums text-orange-300 border-r border-teal-700/70">
+                  <td className="py-3 px-3 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] text-orange-300 border-r border-teal-700/70 whitespace-nowrap">
                     {formatNumberID(tableTotals.tahap4Tab)}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono tabular-nums">
+                  <td className="py-3 px-3 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                     {formatNumberID(tableTotals.tahap5Setor)}
                   </td>
-                  <td className="py-2.5 px-2 text-right font-mono tabular-nums text-orange-300 border-r border-teal-700/70">
+                  <td className="py-3 px-3 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] text-orange-300 border-r border-teal-700/70 whitespace-nowrap">
                     {formatNumberID(tableTotals.tahap5Tab)}
                   </td>
 
@@ -1276,11 +1276,11 @@ export function DetailParBulananSection({
                     [tableTotals.pSanitasiClient, tableTotals.pSanitasiOs],
                   ].map(([totClient, totOs], pairIdx) => (
                     <td key={`tot-pair-${pairIdx}`} colSpan={2} className="p-0">
-                      <div className="grid grid-cols-[54px_112px] border-r border-teal-700/70">
-                        <span className="py-2.5 px-2 text-right font-mono tabular-nums">
+                      <div className="grid grid-cols-[76px_162px] border-r border-teal-700/70">
+                        <span className="py-3 px-2.5 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                           {formatNumberID(totClient)}
                         </span>
-                        <span className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap text-orange-200">
+                        <span className="py-3 px-3 text-right text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap text-orange-200">
                           {formatRupiah(totOs)}
                         </span>
                       </div>

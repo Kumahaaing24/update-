@@ -82,6 +82,9 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
+const EMPTY_MANAGER_ASSIGNED_TARGETS: ManagerAssignedTarget[] = [];
+const EMPTY_CUSTOM_OBROLAN_SCRIPTS: CustomObrolanScriptsMap = {};
+
 export function AnalisaView({
   sheets,
   profile,
@@ -91,8 +94,8 @@ export function AnalisaView({
   monitoringColumns,
   parThresholds,
   staffTargets,
-  managerAssignedTargets = [],
-  customObrolanScripts = {},
+  managerAssignedTargets = EMPTY_MANAGER_ASSIGNED_TARGETS,
+  customObrolanScripts = EMPTY_CUSTOM_OBROLAN_SCRIPTS,
   onSaveCustomObrolanScripts,
   isReadOnlyGuest = false,
   onNavigate,

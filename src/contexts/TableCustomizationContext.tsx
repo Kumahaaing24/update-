@@ -53,6 +53,7 @@ const DEFAULT_EMPTY_SHEETS: ExcelSheetsMap = {
   'LAIN-LAIN': [],
   SPL: [],
   CTAP: [],
+  MASTER: [],
 };
 
 const DEFAULT_EMPTY_PROFILE: UserProfile = {

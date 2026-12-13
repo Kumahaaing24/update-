@@ -1,6 +1,9 @@
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -29,6 +32,20 @@ import { TableCustomizeModal } from './TableCustomizeModal';
 interface LockableScreenOrientation {
   lock?: (orientation: string) => Promise<void>;
   unlock?: () => void;
+}
+
+export interface FullscreenPortalContextValue {
+  isFullscreen: boolean;
+  isCssLandscape: boolean;
+}
+
+const FullscreenPortalContext = createContext<FullscreenPortalContextValue>({
+  isFullscreen: false,
+  isCssLandscape: false,
+});
+
+export function useFullscreenPortalContext(): FullscreenPortalContextValue {
+  return useContext(FullscreenPortalContext);
 }
 
 function getIsPortraitViewport(): boolean {
@@ -146,6 +163,12 @@ export function useLandscapeFullscreen(isOpen: boolean, onClose: () => void) {
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (
+          typeof document !== 'undefined' &&
+          document.querySelector('[data-topmost-modal="true"]')
+        ) {
+          return;
+        }
         onCloseRef.current();
       }
     };
@@ -208,21 +231,26 @@ export function FullscreenTablePortal({
     onClose();
   };
 
+  const portalContextValue = useMemo<FullscreenPortalContextValue>(
+    () => ({ isFullscreen: true, isCssLandscape }),
+    [isCssLandscape]
+  );
+
   if (!open || typeof document === 'undefined') return null;
 
   const modalInner = (
-    <>
-      <div className="bg-[#08383d] text-white px-3.5 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between border-b border-cyan-800 shrink-0 gap-2.5">
-        <div className="min-w-0">
+    <FullscreenPortalContext.Provider value={portalContextValue}>
+      <div className="bg-[#08383d] text-white px-2.5 sm:px-6 py-2 sm:py-3 flex items-center justify-between border-b border-cyan-800 shrink-0 gap-2">
+        <div className="min-w-0 flex-1">
           <h3 className="text-xs sm:text-base font-extrabold leading-tight truncate">
             {title}
           </h3>
-          <p className="text-[11px] sm:text-xs text-cyan-200 truncate">
+          <p className="text-[10.5px] sm:text-xs text-cyan-200 truncate">
             {subtitle}
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           {headerExtra}
 
           <div className="hidden sm:inline-flex items-center rounded-lg bg-[#0f5c63] border border-cyan-700 overflow-hidden">
@@ -260,7 +288,7 @@ export function FullscreenTablePortal({
             <button
               type="button"
               onClick={toggleCssLandscape}
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
                 isCssLandscape
                   ? 'bg-teal-500/25 border-teal-300/60 text-teal-100 hover:bg-teal-500/35'
                   : 'bg-[#0f5c63] border-cyan-600 text-white hover:bg-[#157078]'
@@ -272,16 +300,21 @@ export function FullscreenTablePortal({
               }
             >
               <RotateCw className="w-3.5 h-3.5 shrink-0" />
-              <span>{isCssLandscape ? 'Normal' : 'Putar Landscape'}</span>
+              <span className="hidden sm:inline">
+                {isCssLandscape ? 'Normal' : 'Putar Landscape'}
+              </span>
+              <span className="sm:hidden">
+                {isCssLandscape ? 'Normal' : 'Putar'}
+              </span>
             </button>
           )}
 
           <button
             type="button"
             onClick={handleCloseClick}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
           >
-            <X className="w-4 h-4 shrink-0" />
+            <X className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             <span>Tutup</span>
           </button>
         </div>
@@ -293,7 +326,7 @@ export function FullscreenTablePortal({
       >
         {children}
       </div>
-    </>
+    </FullscreenPortalContext.Provider>
   );
 
   if (isCssLandscape) {
@@ -396,12 +429,20 @@ export function TableFullscreenWrapper({
       <div
         className={`rounded-xl border ${borderClassName} overflow-hidden bg-white ${containerClassName}`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 sm:px-3 py-1.5 bg-slate-50/90 border-b border-slate-200/80">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center justify-between gap-2 px-2.5 sm:px-3 py-1.5 bg-slate-50/90 border-b border-slate-200/80">
+          <div
+            className={`flex items-center gap-2 min-w-0 ${
+              !toolbarLeftExtra && toolbarExtra ? 'hidden lg:flex' : ''
+            }`}
+          >
             {toolbarLeftExtra}
             <span
               className={`text-[10px] sm:text-[11px] font-semibold text-slate-500 truncate min-w-0 ${
-                toolbarLeftExtra ? 'hidden md:inline' : ''
+                toolbarLeftExtra
+                  ? 'hidden md:inline'
+                  : toolbarExtra
+                  ? 'hidden lg:inline'
+                  : ''
               }`}
             >
               {isCustomRangeOverride && activeCustomEntry
@@ -409,13 +450,13 @@ export function TableFullscreenWrapper({
                 : 'Geser ke samping · Kolom pertama & judul terkunci'}
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0 ml-auto">
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto min-w-0 max-w-full overflow-x-auto">
             {toolbarExtra}
             {canCustomizeTables && tableId && (
               <button
                 type="button"
                 onClick={() => setIsCustomizeOpen(true)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg border text-[11px] font-bold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   hasAnyCustomization
                     ? 'bg-teal-50 hover:bg-teal-100 text-[#0f5c63] border-teal-300'
                     : 'bg-white hover:bg-teal-50 text-slate-700 hover:text-[#0f5c63] border-slate-200 hover:border-teal-300'
@@ -430,7 +471,7 @@ export function TableFullscreenWrapper({
             <button
               type="button"
               onClick={() => setIsOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white hover:bg-teal-50 text-[#0f5c63] border border-slate-200 hover:border-teal-300 text-[11px] font-bold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-lg bg-white hover:bg-teal-50 text-[#0f5c63] border border-slate-200 hover:border-teal-300 text-[11px] font-bold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title={`Buka "${title}" dalam Layar Penuh (Landscape)`}
               aria-label={`Layar penuh ${title}`}
             >

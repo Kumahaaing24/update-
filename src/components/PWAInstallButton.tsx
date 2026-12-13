@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   Download,
+  HardDrive,
   RefreshCw,
   Smartphone,
   Sparkles,
@@ -304,7 +305,11 @@ export function OfflineStatusBadge() {
   );
 }
 
-export function OfflineIndicator() {
+interface OfflineIndicatorProps {
+  savedAtLabel?: string;
+}
+
+export function OfflineIndicator({ savedAtLabel }: OfflineIndicatorProps = {}) {
   const isOnline = useOnlineStatus();
 
   if (isOnline) {
@@ -315,11 +320,137 @@ export function OfflineIndicator() {
     <div
       role="status"
       aria-live="polite"
-      title="Aplikasi berjalan dari cache lokal perangkat."
+      title={
+        savedAtLabel
+          ? `Aplikasi berjalan offline dari cache lokal perangkat (tersimpan ${savedAtLabel}).`
+          : 'Aplikasi berjalan offline dari cache lokal perangkat.'
+      }
       className="fixed top-3 right-3 z-50 inline-flex items-center gap-1.5 rounded-lg bg-amber-50/95 border border-amber-300/90 px-2.5 py-1 text-[11px] font-bold text-amber-900 shadow-sm backdrop-blur-xs"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-700" />
       <span>Offline · Data Lokal</span>
+    </div>
+  );
+}
+
+interface OfflineDataStatusBannerProps {
+  isOnline: boolean;
+  fileName?: string;
+  totalRows?: number;
+  savedAtLabel?: string;
+  pendingDraftCount?: number;
+  pendingSyncCount?: number;
+  isHydratingLocal?: boolean;
+}
+
+export function OfflineDataStatusBanner({
+  isOnline,
+  fileName,
+  totalRows = 0,
+  savedAtLabel,
+  pendingDraftCount = 0,
+  pendingSyncCount = 0,
+  isHydratingLocal = false,
+}: OfflineDataStatusBannerProps) {
+  const wasOfflineRef = useRef<boolean>(!isOnline);
+  const [showReconnected, setShowReconnected] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isOnline) {
+      wasOfflineRef.current = true;
+      setShowReconnected(false);
+      return;
+    }
+
+    if (wasOfflineRef.current) {
+      wasOfflineRef.current = false;
+      setShowReconnected(true);
+      const timer = window.setTimeout(() => {
+        setShowReconnected(false);
+      }, 4500);
+      return () => window.clearTimeout(timer);
+    }
+  }, [isOnline]);
+
+  if (isOnline) {
+    if (!showReconnected) return null;
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex items-center justify-between gap-3 rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-emerald-900 shadow-xs animate-view"
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 shrink-0">
+            <Wifi className="w-3.5 h-3.5" />
+          </span>
+          <div className="min-w-0">
+            <div className="text-xs font-extrabold tracking-tight text-emerald-950">
+              Koneksi Kembali Tersambung
+            </div>
+            <div className="text-[11px] text-emerald-800 truncate">
+              Data lokal tetap aman dan siap diselaraskan otomatis dengan server.
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowReconnected(false)}
+          aria-label="Tutup pemberitahuan koneksi"
+          className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-emerald-700 hover:bg-emerald-100 shrink-0 cursor-pointer transition-colors"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    );
+  }
+
+  const totalPending = pendingDraftCount + pendingSyncCount;
+  const hasCachedExcel = Boolean(fileName) || totalRows > 0;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-amber-50/95 border border-amber-200/90 px-3.5 py-2.5 text-amber-950 shadow-xs"
+    >
+      <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+        <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-amber-200/75 text-amber-900 shrink-0 mt-0.5 sm:mt-0">
+          <WifiOff className="w-3.5 h-3.5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="text-xs font-extrabold tracking-tight text-amber-950">
+              Mode Offline · Data Tersimpan Lokal
+            </span>
+            {savedAtLabel && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-800">
+                <HardDrive className="w-3 h-3 shrink-0 text-amber-700" />
+                <span>Simpan lokal: {savedAtLabel}</span>
+              </span>
+            )}
+          </div>
+          <div className="text-[11px] text-amber-800/95 leading-snug mt-0.5 truncate">
+            {isHydratingLocal
+              ? 'Memuat data tersimpan dari penyimpanan lokal perangkat...'
+              : hasCachedExcel
+              ? `${fileName || 'Laporan Cabang'}${
+                  totalRows > 0
+                    ? ` · ${totalRows.toLocaleString('id-ID')} baris siap dilihat offline`
+                    : ' · Siap dilihat offline'
+                }`
+              : 'Aplikasi berjalan dari penyimpanan lokal perangkat. Perubahan tetap tersimpan aman.'}
+          </div>
+        </div>
+      </div>
+
+      {totalPending > 0 && (
+        <div className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 border border-amber-300/80 px-2.5 py-1 text-[11px] font-bold text-amber-900 shrink-0">
+          <span>
+            {totalPending} perubahan lokal tersimpan · tunggu sinyal
+          </span>
+        </div>
+      )}
     </div>
   );
 }

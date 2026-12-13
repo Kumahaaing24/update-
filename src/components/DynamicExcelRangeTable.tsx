@@ -37,7 +37,7 @@ export function DynamicExcelRangeTable({
   }
 
   return (
-    <table className="w-max min-w-full text-left border-collapse text-xs">
+    <table className="w-max min-w-full text-left border-collapse text-xs sm:text-[13px]">
       <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
         <tr>
           {extracted.activeColumns.map((col, cIdx) => {
@@ -45,16 +45,19 @@ export function DynamicExcelRangeTable({
               cIdx === 0
                 ? 'sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark'
                 : '';
-            const alignCls = col.isDate
-              ? 'text-center'
-              : col.isNumeric || col.isPercent
-              ? 'text-right'
-              : 'text-left';
+
+            const widthCls = col.isCurrency
+              ? 'min-w-[152px]'
+              : col.isPercent
+              ? 'min-w-[104px]'
+              : col.isNumeric
+              ? 'min-w-[96px]'
+              : '';
 
             return (
               <th
                 key={`${col.baseLetter}_${col.sourceLetter}`}
-                className={`py-2.5 px-3 font-bold whitespace-nowrap ${alignCls} ${stickyCls}`}
+                className={`py-3 px-3.5 sm:px-4 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap ${widthCls} ${stickyCls}`}
               >
                 {col.displayHeader}
               </th>
@@ -62,7 +65,7 @@ export function DynamicExcelRangeTable({
           })}
         </tr>
       </thead>
-      <tbody className="divide-y divide-slate-100 text-slate-700">
+      <tbody className="divide-y divide-slate-100 text-slate-800">
         {extracted.rows.length === 0 ? (
           <tr>
             <td
@@ -97,7 +100,7 @@ export function DynamicExcelRangeTable({
                   return (
                     <td
                       key={col.baseLetter}
-                      className={`py-2.5 px-3 text-center whitespace-nowrap ${stickyCls}`}
+                      className={`py-3 px-3.5 text-center whitespace-nowrap ${stickyCls}`}
                     >
                       {row.isSummary ? (
                         strVal || '-'
@@ -112,10 +115,12 @@ export function DynamicExcelRangeTable({
                   return (
                     <td
                       key={col.baseLetter}
-                      className={`py-2.5 px-3 ${
-                        col.isNumeric || col.isPercent
-                          ? 'text-right font-mono'
-                          : 'text-left'
+                      className={`py-3 px-3.5 sm:px-4 ${
+                        col.isCurrency
+                          ? 'text-right text-[15px] sm:text-base tabular-nums'
+                          : col.isNumeric || col.isPercent
+                          ? 'text-center text-[15px] sm:text-base tabular-nums'
+                          : 'text-center'
                       } text-slate-300 whitespace-nowrap ${stickyCls}`}
                     >
                       -
@@ -134,7 +139,9 @@ export function DynamicExcelRangeTable({
                   return (
                     <td
                       key={col.baseLetter}
-                      className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${stickyCls}`}
+                      className={`py-3 px-3.5 sm:px-4 text-center text-[15px] sm:text-base ${
+                        row.isSummary ? 'font-extrabold' : 'font-bold'
+                      } tabular-nums tracking-[-0.015em] whitespace-nowrap ${stickyCls}`}
                     >
                       {Number.isFinite(displayPct)
                         ? `${formatNumberID(displayPct, 2)}%`
@@ -149,7 +156,11 @@ export function DynamicExcelRangeTable({
                     return (
                       <td
                         key={col.baseLetter}
-                        className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${stickyCls}`}
+                        className={`py-3 px-3.5 sm:px-4 ${
+                          col.isCurrency ? 'text-right' : 'text-center'
+                        } text-[15px] sm:text-base ${
+                          row.isSummary ? 'font-extrabold' : 'font-bold'
+                        } tabular-nums tracking-[-0.015em] whitespace-nowrap ${stickyCls}`}
                       >
                         {col.isCurrency
                           ? formatRupiah(num)
@@ -162,7 +173,7 @@ export function DynamicExcelRangeTable({
                 return (
                   <td
                     key={col.baseLetter}
-                    className={`py-2.5 px-3 text-left whitespace-nowrap max-w-[280px] truncate ${stickyCls}`}
+                    className={`py-3 px-3.5 text-center whitespace-nowrap max-w-[280px] truncate ${stickyCls}`}
                     title={strVal}
                   >
                     {strVal}

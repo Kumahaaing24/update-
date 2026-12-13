@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   BarChart3,
@@ -30,9 +31,19 @@ import {
 } from '../utils/formatters';
 import {
   buildWeeklyParTraffic,
-  getCalendarWorkweekNumber,
+  classifyParMovement,
+  extractMasterWeekDefinitions,
+  formatCanonicalParStaffName,
+  hasValidParChangeRow,
+  normalizeParStaffKey,
+  parseParSignedAmount,
   parseParTransactionDate,
+  resolveParTransactionWeekKey,
 } from '../utils/parTrafficAnalytics';
+import {
+  extractDetailParRows,
+  matchesCtapStaffFilter,
+} from '../utils/detailParAnalytics';
 import { useTableCustomization } from '../contexts/TableCustomizationContext';
 import { DetailParBulananSection } from './DetailParBulananSection';
 import { TableFullscreenWrapper } from './TableFullscreenWrapper';
@@ -71,10 +82,54 @@ export function ParView({
     [parColumns]
   );
 
+  const masterRows = useMemo(
+    () => getSheetRowsCaseInsensitive(sheets, 'MASTER'),
+    [sheets]
+  );
+
+  const masterWeekDefs = useMemo(
+    () => extractMasterWeekDefinitions(masterRows),
+    [masterRows]
+  );
+
   const mappedRows = useMemo(() => {
     const rawRows = getSheetRowsCaseInsensitive(sheets, 'DETAIL PAR');
-    return rawRows
-      .map((r) => {
+    // Peta nama kanonik case-insensitive agar "Dahlia" & "DAHLIA" tidak pernah terpisah
+    const canonicalOfficerByKey = new Map<string, string>();
+    const prepared = rawRows.map((r) => {
+      const fields = getParRowFields(r, effectiveParCols);
+      const staffKey = normalizeParStaffKey(fields.officerName);
+      if (staffKey) {
+        const formatted = formatCanonicalParStaffName(fields.officerName);
+        const existing = canonicalOfficerByKey.get(staffKey);
+        // Utamakan penulisan campuran/Title Case dibanding seluruh huruf kapital
+        if (
+          !existing ||
+          (existing === existing.toUpperCase() &&
+            formatted !== formatted.toUpperCase())
+        ) {
+          canonicalOfficerByKey.set(staffKey, formatted);
+        }
+      }
+      return fields;
+    });
+
+    return prepared
+      .filter((fields) => {
+        if (
+          isSummaryRow(fields.clientName) ||
+          isSummaryRow(fields.officerName) ||
+          isSummaryRow(fields.ketPar)
+        ) {
+          return false;
+        }
+        // Abaikan baris dengan nominal (Kolom AI) atau keterangan PAR (Kolom AJ) kosong
+        if (!hasValidParChangeRow(fields.ketPar, fields.rawTotalBalance)) {
+          return false;
+        }
+        return sessionFilter.matches(fields.officerName);
+      })
+      .map((fields) => {
         const {
           clientName,
           ctr,
@@ -88,16 +143,18 @@ export function ParView({
           poin,
           rawTanggal,
           alasanPar,
-        } = getParRowFields(r, effectiveParCols);
+        } = fields;
+
+        const staffKey = normalizeParStaffKey(officerName);
+        const normalizedOfficerName =
+          (staffKey && canonicalOfficerByKey.get(staffKey)) ||
+          formatCanonicalParStaffName(officerName);
 
         const parsedTxDate = parseParTransactionDate(rawTanggal);
-        const weekKey = parsedTxDate
-          ? `M${getCalendarWorkweekNumber(
-              parsedTxDate.year,
-              parsedTxDate.monthIndex,
-              parsedTxDate.day
-            )}`
-          : null;
+        const weekKey = resolveParTransactionWeekKey(
+          parsedTxDate,
+          masterWeekDefs
+        );
 
         return {
           clientName,
@@ -106,27 +163,54 @@ export function ParView({
           rawTglCair,
           tglCairSearch: formatTwoLineDateSearchText(rawTglCair),
           loanAmt: parseNumericValue(rawLoanAmt),
-          totalBalance: parseNumericValue(rawTotalBalance),
+          totalBalance: parseParSignedAmount(
+            rawTotalBalance,
+            parseNumericValue(rawTotalBalance)
+          ),
+          rawTotalBalance,
           ketPar,
           meetingDay,
-          officerName,
+          officerName: normalizedOfficerName,
           poin,
           rawTanggal,
           alasanPar,
           weekKey,
         };
-      })
-      .filter(
-        (item) =>
-          !isSummaryRow(item.clientName) &&
-          sessionFilter.matches(item.officerName)
-      );
-  }, [sheets, sessionFilter, effectiveParCols]);
+      });
+  }, [sheets, sessionFilter, effectiveParCols, masterWeekDefs]);
 
   const weeklyTraffic = useMemo(
-    () => buildWeeklyParTraffic(mappedRows),
-    [mappedRows]
+    () => buildWeeklyParTraffic(mappedRows, masterRows),
+    [mappedRows, masterRows]
   );
+
+  // Total posisi PAR aktual dari sheet CTAP kolom AF (TOTAL CLIENT) & AG (TOTAL OSTANDING)
+  const ctapTotals = useMemo(() => {
+    const rawCtap = extractDetailParRows(
+      getSheetRowsCaseInsensitive(sheets, 'CTAP')
+    );
+    const scopedCtap = sessionFilter.isStaffRestricted
+      ? rawCtap.filter((r) =>
+          matchesCtapStaffFilter(
+            r.namaStaf,
+            sessionFilter.candidates,
+            profile.nik
+          )
+        )
+      : rawCtap;
+
+    return {
+      hasData: scopedCtap.length > 0,
+      totalKlienPar: scopedCtap.reduce(
+        (sum, r) => sum + (Number.isFinite(r.totalStatusClient) ? r.totalStatusClient : 0),
+        0
+      ),
+      totalOutstandingPar: scopedCtap.reduce(
+        (sum, r) => sum + (Number.isFinite(r.totalStatusOs) ? r.totalStatusOs : 0),
+        0
+      ),
+    };
+  }, [sheets, sessionFilter, profile.nik]);
 
   useEffect(() => {
     if (
@@ -161,17 +245,47 @@ export function ParView({
   const stats = useMemo(() => {
     const sumLoan = filtered.reduce((s, r) => s + r.loanAmt, 0);
     const sumBalance = filtered.reduce((s, r) => s + r.totalBalance, 0);
-    const naikRows = filtered.filter((r) =>
-      r.ketPar.toUpperCase().includes('NAIK')
-    );
-    const turunRows = filtered.filter((r) =>
-      r.ketPar.toUpperCase().includes('TURUN')
-    );
 
-    const agtNaikPar = naikRows.length;
-    const ostNaikPar = naikRows.reduce((s, r) => s + r.totalBalance, 0);
-    const agtTurunPar = turunRows.length;
-    const ostTurunPar = turunRows.reduce((s, r) => s + r.totalBalance, 0);
+    let agtNaikPar = 0;
+    let ostNaikPar = 0;
+    let agtTurunPar = 0;
+    let ostTurunOnly = 0;
+    let agtOsBerkurang = 0;
+    let ostOsBerkurang = 0;
+    let otherRowsCount = 0;
+    let otherRowsBalance = 0;
+
+    filtered.forEach((r) => {
+      const movement = classifyParMovement(r.ketPar, r.totalBalance);
+      if (movement === 'NAIK') {
+        agtNaikPar += 1;
+        ostNaikPar += r.totalBalance;
+      } else if (movement === 'TURUN') {
+        agtTurunPar += 1;
+        ostTurunOnly += r.totalBalance;
+      } else if (movement === 'OS_BERKURANG') {
+        agtOsBerkurang += 1;
+        ostOsBerkurang += r.totalBalance;
+      } else {
+        otherRowsCount += 1;
+        otherRowsBalance += r.totalBalance;
+      }
+    });
+
+    // Gabungan pengurangan saldo PAR: Turun PAR + OS Berkurang
+    const ostTurunCombinedSigned = ostTurunOnly + ostOsBerkurang;
+    const ostTurunPar =
+      ostTurunCombinedSigned === 0
+        ? 0
+        : -Math.abs(ostTurunCombinedSigned);
+    const ostTurunOnlyDisplay =
+      ostTurunOnly === 0 ? 0 : -Math.abs(ostTurunOnly);
+    const ostOsBerkurangDisplay =
+      ostOsBerkurang === 0 ? 0 : -Math.abs(ostOsBerkurang);
+
+    const netOstPar = sumBalance;
+    const reconciledNetOst = ostNaikPar + ostTurunPar;
+    const ostDiscrepancy = Math.round(netOstPar - reconciledNetOst);
 
     return {
       sumLoan,
@@ -179,9 +293,16 @@ export function ParView({
       agtNaikPar,
       ostNaikPar,
       agtTurunPar,
+      agtOsBerkurang,
+      ostTurunOnly: ostTurunOnlyDisplay,
+      ostOsBerkurang: ostOsBerkurangDisplay,
       ostTurunPar,
+      otherRowsCount,
+      otherRowsBalance,
+      reconciledNetOst,
+      ostDiscrepancy,
       netAgtPar: agtNaikPar - agtTurunPar,
-      netOstPar: sumBalance,
+      netOstPar,
     };
   }, [filtered]);
 
@@ -198,20 +319,20 @@ export function ParView({
         </p>
       </div>
 
-      {/* Baris Atas: 2 Hero Card Net Agt PAR & Net Ost PAR */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-        <div className="min-w-0 bg-teal-900 p-4 sm:p-5 rounded-xl text-white border border-teal-800 shadow-sm flex flex-col justify-between gap-2.5">
-          <div className="flex items-start justify-between gap-2">
+      {/* Baris Atas: 2 Hero Card Net Klien PAR & Net Ost PAR */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="min-w-0 bg-teal-900 px-3.5 py-3 sm:px-4 sm:py-3.5 rounded-xl text-white border border-teal-800 shadow-sm flex flex-col justify-between gap-1.5">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-teal-200">
-              Net Agt PAR
+              Net Klien PAR
             </span>
-            <div className="w-9 h-9 rounded-lg bg-teal-800/80 border border-teal-500/40 text-teal-200 flex items-center justify-center shrink-0">
-              <Users className="w-[18px] h-[18px]" />
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-teal-800/80 border border-teal-500/40 text-teal-200 flex items-center justify-center shrink-0">
+              <Users className="w-4 h-4" />
             </div>
           </div>
           <div className="min-w-0">
             <div
-              className={`text-2xl sm:text-3xl font-extrabold font-mono tabular-nums leading-tight ${
+              className={`text-2xl sm:text-[26px] font-extrabold font-mono tabular-nums leading-tight ${
                 stats.netAgtPar < 0
                   ? 'text-emerald-300'
                   : stats.netAgtPar > 0
@@ -221,23 +342,28 @@ export function ParView({
             >
               {stats.netAgtPar > 0 ? '+' : ''}
               {formatNumberID(stats.netAgtPar)}{' '}
-              <span className="text-xs font-sans font-normal text-teal-200">
-                Agt
+              <span className="text-xs font-sans font-semibold text-teal-200">
+                Klien
               </span>
             </div>
-            <div className="text-[11px] sm:text-xs text-teal-200/85 font-medium mt-1">
-              Selisih anggota menunggak
+            <div className="mt-1.5 pt-1.5 border-t border-teal-800/80 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-teal-200/90">
+              <span>Total Klien PAR</span>
+              <span className="font-mono font-semibold tabular-nums text-white">
+                {ctapTotals.hasData
+                  ? `${formatNumberID(ctapTotals.totalKlienPar)} Klien`
+                  : '—'}
+              </span>
             </div>
           </div>
         </div>
 
-        <div className="min-w-0 bg-teal-900 p-4 sm:p-5 rounded-xl text-white border border-teal-800 shadow-sm flex flex-col justify-between gap-2.5">
-          <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 bg-teal-900 px-3.5 py-3 sm:px-4 sm:py-3.5 rounded-xl text-white border border-teal-800 shadow-sm flex flex-col justify-between gap-1.5">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-teal-200">
               Net Ost PAR
             </span>
-            <div className="w-9 h-9 rounded-lg bg-teal-800/80 border border-teal-500/40 text-teal-200 flex items-center justify-center shrink-0">
-              <BarChart3 className="w-[18px] h-[18px]" />
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-teal-800/80 border border-teal-500/40 text-teal-200 flex items-center justify-center shrink-0">
+              <BarChart3 className="w-4 h-4" />
             </div>
           </div>
           <div className="min-w-0">
@@ -253,9 +379,40 @@ export function ParView({
               {stats.netOstPar > 0 ? '+' : ''}
               {formatRupiah(stats.netOstPar)}
             </div>
-            <div className="text-[11px] sm:text-xs text-teal-200/85 font-medium mt-1">
-              Selisih saldo bermasalah
+            <div className="mt-1.5 pt-1.5 border-t border-teal-800/80 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-teal-200/90">
+              <span>Total Outstanding PAR</span>
+              <span className="font-mono font-semibold tabular-nums text-white text-right">
+                {ctapTotals.hasData
+                  ? formatRupiah(ctapTotals.totalOutstandingPar)
+                  : '—'}
+              </span>
             </div>
+            {filtered.length > 0 && stats.ostDiscrepancy !== 0 && (
+              <div className="mt-1.5 rounded-lg bg-amber-400/15 border border-amber-300/40 px-2 py-1.5 text-[10.5px] text-amber-100 space-y-0.5">
+                <div className="flex items-center gap-1.5 font-semibold text-amber-200">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Selisih vs (Naik + Turun PAR):{' '}
+                    <span className="font-mono tabular-nums font-semibold">
+                      {stats.ostDiscrepancy > 0 ? '+' : ''}
+                      {formatRupiah(stats.ostDiscrepancy)}
+                    </span>
+                  </span>
+                </div>
+                <div className="text-[10px] text-amber-100/90 leading-snug">
+                  Hitung Naik + Turun:{' '}
+                  <span className="font-mono tabular-nums font-semibold">
+                    {stats.reconciledNetOst > 0 ? '+' : ''}
+                    {formatRupiah(stats.reconciledNetOst)}
+                  </span>
+                  {stats.otherRowsCount > 0
+                    ? ` · ${formatNumberID(stats.otherRowsCount)} baris kategori lain (${formatRupiah(
+                        stats.otherRowsBalance
+                      )})`
+                    : ' · Periksa tanda +/- nominal pada rincian'}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -298,7 +455,7 @@ export function ParView({
               {formatRupiah(stats.ostNaikPar)}
             </div>
             <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
-              Penambahan saldo PAR
+              Naik PAR
             </div>
           </div>
         </div>
@@ -323,7 +480,7 @@ export function ParView({
           </div>
         </div>
 
-        {/* Ost Turun PAR */}
+        {/* Ost Turun PAR (Gabungan Turun PAR + OS Berkurang) */}
         <div className="min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-emerald-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
           <div className="flex items-start justify-between gap-2">
             <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
@@ -334,11 +491,11 @@ export function ParView({
             </div>
           </div>
           <div className="min-w-0">
-            <div className="text-sm sm:text-lg lg:text-xl font-extrabold font-mono tabular-nums text-emerald-600 leading-tight break-words">
+            <div className="text-sm sm:text-lg lg:text-xl font-semibold font-mono tabular-nums text-emerald-600 leading-tight break-words">
               {formatRupiah(stats.ostTurunPar)}
             </div>
             <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
-              Pengurangan saldo PAR
+              Penurunan
             </div>
           </div>
         </div>
@@ -463,30 +620,30 @@ export function ParView({
             parColumns: { ...DEFAULT_PAR_COLUMNS },
           })}
         >
-          <table className="w-full min-w-[640px] text-left border-collapse text-xs">
+          <table className="w-full min-w-[700px] text-left border-collapse text-xs sm:text-[13px]">
             <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
               <tr>
-                <th className="py-3 px-3 font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark">
+                <th className="py-3 px-3.5 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[168px]">
                   {getCustomHeader('par_rincian', 'client', 'Client / Center')}
                 </th>
-                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
+                <th className="py-3 px-3.5 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap">
                   {getCustomHeader('par_rincian', 'tanggalCair', 'Tanggal Cair')}
                 </th>
-                <th className="py-3 px-3 font-bold text-right whitespace-nowrap">
+                <th className="py-3 px-3.5 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap min-w-[162px]">
                   {getCustomHeader('par_rincian', 'loanAmount', 'Loan Amount')}
                 </th>
-                <th className="py-3 px-3 font-bold text-right whitespace-nowrap">
+                <th className="py-3 px-3.5 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap min-w-[170px]">
                   {getCustomHeader('par_rincian', 'totalBalance', 'Total Balance')}
                 </th>
-                <th className="py-3 px-3 font-bold whitespace-nowrap">
+                <th className="py-3 px-3.5 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap">
                   {getCustomHeader('par_rincian', 'officerName', 'Officer Name')}
                 </th>
-                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
+                <th className="py-3 px-3.5 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap min-w-[82px]">
                   {getCustomHeader('par_rincian', 'poin', 'Poin')}
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-slate-700">
+            <tbody className="divide-y divide-slate-100 text-slate-800">
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-10 text-center text-slate-400">
@@ -500,7 +657,7 @@ export function ParView({
                       ? 'text-teal-700 font-extrabold'
                       : item.totalBalance > 0
                       ? 'text-rose-600 font-extrabold'
-                      : 'text-slate-700 font-bold';
+                      : 'text-slate-700 font-semibold';
                   const balPrefix = item.totalBalance > 0 ? '+' : '';
                   const ketUpper = item.ketPar.toUpperCase();
                   const ketStyle =
@@ -515,28 +672,28 @@ export function ParView({
                       key={`${item.ctr}_${item.clientName}_${idx}`}
                       className="group hover:bg-rose-50/30 transition-colors"
                     >
-                      <td className="py-2.5 px-3 sticky left-0 z-10 bg-white group-hover:bg-rose-50 border-r border-slate-200/80 sticky-col-shadow">
+                      <td className="py-3 px-3.5 text-center sticky left-0 z-10 bg-white group-hover:bg-rose-50 border-r border-slate-200/80 sticky-col-shadow">
                         <div className="font-bold text-slate-900">
                           {item.clientName}
                         </div>
-                        <div className="text-[11px] font-mono font-medium text-slate-500 mt-0.5">
+                        <div className="text-[11px] font-semibold tabular-nums text-slate-500 mt-0.5">
                           {formatCtrLabel(item.ctr)}
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                      <td className="py-3 px-3.5 text-center whitespace-nowrap">
                         <TwoLineDateCell value={item.rawTglCair} />
                       </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        <div className="font-mono tabular-nums font-semibold text-slate-800 leading-snug">
+                      <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                        <div className="text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900 leading-snug">
                           {formatRupiah(item.loanAmt)}
                         </div>
                         <div className="text-[11px] font-medium text-slate-500 mt-0.5 leading-snug">
                           {item.produk || '-'}
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <td className="py-3 px-3.5 text-right whitespace-nowrap">
                         <div
-                          className={`font-mono tabular-nums ${balColor} leading-snug`}
+                          className={`text-[15px] sm:text-base tabular-nums tracking-[-0.015em] ${balColor} leading-snug`}
                         >
                           {balPrefix}
                           {formatRupiah(item.totalBalance)}
@@ -549,7 +706,7 @@ export function ParView({
                           </span>
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td className="py-3 px-3.5 text-center whitespace-nowrap">
                         <div className="font-semibold text-slate-800 leading-snug">
                           {item.officerName}
                         </div>
@@ -557,7 +714,7 @@ export function ParView({
                           {item.meetingDay || '-'}
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap">
+                      <td className="py-3 px-3.5 text-center text-[15px] sm:text-base font-bold tabular-nums tracking-[-0.015em] text-slate-900 whitespace-nowrap">
                         {item.poin || '-'}
                       </td>
                     </tr>
@@ -568,15 +725,15 @@ export function ParView({
             {filtered.length > 0 && (
               <tfoot className="bg-[#08383d] text-white font-extrabold border-t-2 border-cyan-700 sticky bottom-0 z-20">
                 <tr>
-                  <td className="py-3 px-3 text-left whitespace-nowrap sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark">
+                  <td className="py-3.5 px-3.5 text-center whitespace-nowrap sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark">
                     TOTAL ({filtered.length} Kasus)
                   </td>
-                  <td className="py-3 px-3" />
-                  <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                  <td className="py-3.5 px-3.5" />
+                  <td className="py-3.5 px-3.5 text-right text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                     {formatRupiah(stats.sumLoan)}
                   </td>
                   <td
-                    className={`py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
+                    className={`py-3.5 px-3.5 text-right text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap ${
                       stats.sumBalance < 0
                         ? 'text-teal-300'
                         : stats.sumBalance > 0
@@ -587,7 +744,7 @@ export function ParView({
                     {stats.sumBalance > 0 ? '+' : ''}
                     {formatRupiah(stats.sumBalance)}
                   </td>
-                  <td colSpan={2} className="py-3 px-3 text-center text-cyan-200">
+                  <td colSpan={2} className="py-3.5 px-3.5 text-center text-cyan-200">
                     —
                   </td>
                 </tr>

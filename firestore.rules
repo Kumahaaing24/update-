@@ -49,8 +49,42 @@ service cloud.firestore {
         );
     }
 
+    function isDynamicBranchOwner() {
+      return isSignedIn() && (
+        (
+          exists(/databases/$(database)/documents/branchAccess/secret) &&
+          ('ownerEmail' in get(/databases/$(database)/documents/branchAccess/secret).data) &&
+          get(/databases/$(database)/documents/branchAccess/secret).data.ownerEmail is string &&
+          get(/databases/$(database)/documents/branchAccess/secret).data.ownerEmail != '' &&
+          get(/databases/$(database)/documents/branchAccess/secret).data.ownerEmail.lower() == request.auth.token.email.lower()
+        ) ||
+        (
+          exists(/databases/$(database)/documents/branchConfig/main) &&
+          ('ownerEmail' in get(/databases/$(database)/documents/branchConfig/main).data) &&
+          get(/databases/$(database)/documents/branchConfig/main).data.ownerEmail is string &&
+          get(/databases/$(database)/documents/branchConfig/main).data.ownerEmail != '' &&
+          get(/databases/$(database)/documents/branchConfig/main).data.ownerEmail.lower() == request.auth.token.email.lower()
+        )
+      );
+    }
+
+    function isProtectedOwnerEmail(email) {
+      return email.lower() == 'aing.kumah4@gmail.com' || (
+        exists(/databases/$(database)/documents/branchAccess/secret) &&
+        ('ownerEmail' in get(/databases/$(database)/documents/branchAccess/secret).data) &&
+        get(/databases/$(database)/documents/branchAccess/secret).data.ownerEmail is string &&
+        get(/databases/$(database)/documents/branchAccess/secret).data.ownerEmail != '' &&
+        get(/databases/$(database)/documents/branchAccess/secret).data.ownerEmail.lower() == email.lower()
+      );
+    }
+
     function isBranchManager() {
-      return isAdmin() || isBranchManagerMember();
+      return isAdmin() || isBranchManagerMember() || isDynamicBranchOwner();
+    }
+
+    function isBranchUninitialized() {
+      return !exists(/databases/$(database)/documents/branchAccess/status) ||
+        get(/databases/$(database)/documents/branchAccess/status).data.initialized != true;
     }
 
     function isMsaFsaDelegate() {
@@ -107,7 +141,7 @@ service cloud.firestore {
     }
 
     function isApprovedMember() {
-      return isAdmin() || (
+      return isBranchManager() || (
         isSignedIn() &&
         exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.active == true
@@ -115,7 +149,7 @@ service cloud.firestore {
     }
 
     function isWriteCapableMember() {
-      return isAdmin() || (
+      return isBranchManager() || (
         isSignedIn() &&
         exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.active == true &&
@@ -125,10 +159,14 @@ service cloud.firestore {
 
     function isValidBranchConfig(data) {
       return data is map
-        && data.size() <= 40
+        && data.size() <= 45
         && data.keys().hasAll(['updatedByUid', 'updatedAt'])
         && (!('name' in data) || (data.name is string && data.name.size() <= 120))
         && (!('idTitle' in data) || (data.idTitle is string && data.idTitle.size() <= 160))
+        && (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 200))
+        && (!('ownerNik' in data) || (data.ownerNik is string && data.ownerNik.size() <= 64))
+        && (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 120))
+        && (!('branchName' in data) || (data.branchName is string && data.branchName.size() <= 120))
         && (!('motivation' in data) || (data.motivation is string && data.motivation.size() <= 1000))
         && (!('lastUpdate' in data) || (data.lastUpdate is string && data.lastUpdate.size() <= 120))
         && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 200))
@@ -451,7 +489,22 @@ service cloud.firestore {
       allow create: if isValidId(docId)
         && isValidBranchConfig(incoming())
         && (
-          isManagerOrDelegate() ||
+          isBranchManager() ||
+          (
+            docId == 'main'
+            && isSignedIn()
+            && isBranchUninitialized()
+            && existsAfter(/databases/$(database)/documents/branchAccess/status)
+            && getAfter(/databases/$(database)/documents/branchAccess/status).data.initialized == true
+            && (!('ownerEmail' in incoming()) || incoming().ownerEmail.lower() == request.auth.token.email.lower())
+          ) ||
+          (
+            isMsaFsaDelegate()
+            && !('ownerEmail' in incoming())
+            && !('ownerNik' in incoming())
+            && !('ownerName' in incoming())
+            && !('branchName' in incoming())
+          ) ||
           (
             isAuthenticated()
             && incoming().keys().hasOnly(['customObrolanScripts', 'updatedByUid', 'updatedAt'])
@@ -460,7 +513,26 @@ service cloud.firestore {
       allow update: if isValidId(docId)
         && isValidBranchConfig(incoming())
         && (
-          isManagerOrDelegate() ||
+          isBranchManager() ||
+          (
+            isMsaFsaDelegate()
+            && (
+              (!('ownerEmail' in existing()) && !('ownerEmail' in incoming())) ||
+              ('ownerEmail' in existing() && 'ownerEmail' in incoming() && incoming().ownerEmail == existing().ownerEmail)
+            )
+            && (
+              (!('ownerNik' in existing()) && !('ownerNik' in incoming())) ||
+              ('ownerNik' in existing() && 'ownerNik' in incoming() && incoming().ownerNik == existing().ownerNik)
+            )
+            && (
+              (!('ownerName' in existing()) && !('ownerName' in incoming())) ||
+              ('ownerName' in existing() && 'ownerName' in incoming() && incoming().ownerName == existing().ownerName)
+            )
+            && (
+              (!('branchName' in existing()) && !('branchName' in incoming())) ||
+              ('branchName' in existing() && 'branchName' in incoming() && incoming().branchName == existing().branchName)
+            )
+          ) ||
           (
             isAuthenticated()
             && incoming().diff(existing()).affectedKeys().hasOnly(['customObrolanScripts', 'updatedByUid', 'updatedAt'])
@@ -506,22 +578,32 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         existing().uid == request.auth.uid ||
         existing().adminEmail == request.auth.token.email ||
-        (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com')
+        ((isBranchManager() || isMsaFsaDelegate()) && existing().adminEmail == 'aing.kumah4@gmail.com')
       );
       allow create: if isValidId(uid)
         && isValidApprovedMember(incoming())
         && incoming().uid == uid
         && incoming().createdAt == request.time
         && (
-          isAdmin() ||
+          isBranchManager() ||
+          (
+            isOwner(uid)
+            && isBranchUninitialized()
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && incoming().active == true
+            && incoming().accessMode == 'FULL'
+            && incoming().position.upper() == 'MANAGER CABANG'
+            && existsAfter(/databases/$(database)/documents/branchAccess/status)
+            && getAfter(/databases/$(database)/documents/branchAccess/status).data.initialized == true
+          ) ||
           (
             isMsaFsaDelegate()
-            && incoming().email.lower() != 'aing.kumah4@gmail.com'
+            && !isProtectedOwnerEmail(incoming().email)
           ) ||
           (
             isOwner(uid)
             && ('directoryId' in incoming())
-            && incoming().email == request.auth.token.email
+            && incoming().email.lower() == request.auth.token.email.lower()
             && incoming().active == true
             && exists(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId))
             && (
@@ -543,32 +625,53 @@ service cloud.firestore {
             && incoming().accessMode == get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.accessMode
             && incoming().assignedStaff == get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.assignedStaff
             && getAfter(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.boundUid == uid
-            && getAfter(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.email == request.auth.token.email
+            && getAfter(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.email.lower() == request.auth.token.email.lower()
           )
         );
       allow update: if isValidId(uid) && isValidApprovedMember(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && (
-          isAdmin() ||
+          isBranchManager() ||
           (
             isMsaFsaDelegate()
-            && existing().email.lower() != 'aing.kumah4@gmail.com'
-            && incoming().email.lower() != 'aing.kumah4@gmail.com'
+            && !isProtectedOwnerEmail(existing().email)
+            && !isProtectedOwnerEmail(incoming().email)
             && incoming().adminEmail == existing().adminEmail
           ) ||
           (
             isOwner(uid)
-            && incoming().email == existing().email
+            && incoming().email.lower() == existing().email.lower()
             && incoming().accessMode == existing().accessMode
             && incoming().assignedStaff == existing().assignedStaff
             && incoming().active == existing().active
             && incoming().diff(existing()).affectedKeys().hasOnly(['lastLogin', 'device', 'savedSession', 'updatedAt'])
+          ) ||
+          (
+            isOwner(uid)
+            && ('directoryId' in incoming())
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && incoming().email.lower() == existing().email.lower()
+            && incoming().active == true
+            && incoming().adminEmail == existing().adminEmail
+            && exists(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId))
+            && get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.email.lower() == request.auth.token.email.lower()
+            && (
+              get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.boundUid == '' ||
+              get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.boundUid == uid
+            )
+            && incoming().nik == get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.nik
+            && incoming().name == get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.name
+            && incoming().position == get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.position
+            && incoming().accessMode == get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.accessMode
+            && incoming().assignedStaff == get(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.assignedStaff
+            && getAfter(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.boundUid == uid
+            && getAfter(/databases/$(database)/documents/staffDirectory/$(incoming().directoryId)).data.email.lower() == request.auth.token.email.lower()
           )
         );
       allow delete: if isValidId(uid) && (
-        isAdmin() ||
-        (isMsaFsaDelegate() && existing().email.lower() != 'aing.kumah4@gmail.com')
+        isBranchManager() ||
+        (isMsaFsaDelegate() && !isProtectedOwnerEmail(existing().email))
       );
     }
 
@@ -577,7 +680,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         existing().uid == request.auth.uid ||
         existing().adminEmail == request.auth.token.email ||
-        (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com')
+        ((isBranchManager() || isMsaFsaDelegate()) && existing().adminEmail == 'aing.kumah4@gmail.com')
       );
       allow create: if isValidId(uid) && isOwner(uid)
         && isValidAccessRequest(incoming())
@@ -645,7 +748,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         existing().createdByUid == request.auth.uid ||
         existing().sentToAdminEmail == request.auth.token.email ||
-        ((isMsaFsaDelegate() || isTamuMember() || isFullAccessMember()) && existing().sentToAdminEmail == 'aing.kumah4@gmail.com')
+        ((isBranchManager() || isMsaFsaDelegate() || isTamuMember() || isFullAccessMember()) && existing().sentToAdminEmail == 'aing.kumah4@gmail.com')
       );
       allow create: if isValidId(targetId)
         && isWriteCapableMember()
@@ -710,7 +813,7 @@ service cloud.firestore {
       );
       allow list: if isSignedIn() && (
         existing().adminEmail == request.auth.token.email ||
-        (isAdmin() && existing().adminEmail == 'aing.kumah4@gmail.com') ||
+        (isBranchManager() && existing().adminEmail == 'aing.kumah4@gmail.com') ||
         (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com') ||
         (isFullAccessMember() && existing().adminEmail == 'aing.kumah4@gmail.com') ||
         isAssignedTargetOwner(existing())
@@ -758,7 +861,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         isBootstrappedAdmin() ||
         existing().adminEmail == request.auth.token.email ||
-        (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com') ||
+        ((isBranchManager() || isMsaFsaDelegate()) && existing().adminEmail == 'aing.kumah4@gmail.com') ||
         existing().email.lower() == request.auth.token.email.lower() ||
         existing().boundUid == request.auth.uid
       );
@@ -767,34 +870,46 @@ service cloud.firestore {
         && incoming().id == staffId
         && incoming().createdAt == request.time
         && (
-          isAdmin() ||
+          isBranchManager() ||
+          (
+            isSignedIn()
+            && isBranchUninitialized()
+            && incoming().isOwner == true
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && incoming().boundUid == request.auth.uid
+            && existsAfter(/databases/$(database)/documents/branchAccess/status)
+            && getAfter(/databases/$(database)/documents/branchAccess/status).data.initialized == true
+          ) ||
           (
             isMsaFsaDelegate()
             && incoming().isOwner == false
-            && incoming().email.lower() != 'aing.kumah4@gmail.com'
+            && !isProtectedOwnerEmail(incoming().email)
           )
         );
       allow update: if isValidId(staffId)
         && isValidStaffDirectory(incoming())
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
-        && (isAdmin() || incoming().adminEmail == existing().adminEmail)
+        && (isBranchManager() || incoming().adminEmail == existing().adminEmail)
         && (
-          isAdmin() ||
+          isBranchManager() ||
           (
             isMsaFsaDelegate()
             && existing().isOwner == false
             && incoming().isOwner == false
-            && existing().email.lower() != 'aing.kumah4@gmail.com'
-            && incoming().email.lower() != 'aing.kumah4@gmail.com'
+            && !isProtectedOwnerEmail(existing().email)
+            && !isProtectedOwnerEmail(incoming().email)
           ) ||
           (
             isSignedIn()
             && (
               (existing().email == '' && existing().boundUid == '') ||
-              (existing().email.lower() == request.auth.token.email.lower() && existing().boundUid == '')
+              (
+                existing().email.lower() == request.auth.token.email.lower() &&
+                (existing().boundUid == '' || existing().boundUid == request.auth.uid)
+              )
             )
-            && incoming().email == request.auth.token.email
+            && incoming().email.lower() == request.auth.token.email.lower()
             && incoming().boundUid == request.auth.uid
             && incoming().nik == existing().nik
             && incoming().normalizedNik == existing().normalizedNik
@@ -808,11 +923,11 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(staffId) && (
-        isAdmin() ||
+        isBranchManager() ||
         (
           isMsaFsaDelegate()
           && existing().isOwner == false
-          && existing().email.lower() != 'aing.kumah4@gmail.com'
+          && !isProtectedOwnerEmail(existing().email)
         )
       );
     }
@@ -822,12 +937,13 @@ service cloud.firestore {
         'id', 'accessCode', 'codeHash', 'ownerEmailHash', 'updatedByUid', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'id', 'accessCode', 'codeHash', 'ownerEmailHash', 'updatedByUid', 'updatedAt'
+        'id', 'accessCode', 'codeHash', 'ownerEmailHash', 'ownerEmail', 'updatedByUid', 'updatedAt'
       ])
       && data.id == 'secret'
       && data.accessCode is string && data.accessCode.size() >= 3 && data.accessCode.size() <= 32
       && isValidId(data.codeHash)
       && data.ownerEmailHash is string && data.ownerEmailHash.size() <= 128
+      && (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 200))
       && data.updatedByUid is string && data.updatedByUid == request.auth.uid
       && data.updatedAt == request.time;
     }
@@ -896,17 +1012,34 @@ service cloud.firestore {
     match /branchAccess/{docId} {
       allow get: if (docId == 'secret' && isManagerOrDelegate()) || docId == 'status';
       allow list: if false;
-      allow create: if isAdmin() && (
-        (docId == 'secret' && isValidBranchAccessSecret(incoming())) ||
-        (docId == 'status' && isValidBranchAccessStatus(incoming()))
+      allow create: if (
+        (docId == 'secret' && isValidBranchAccessSecret(incoming()) && (
+          isBranchManager() ||
+          (
+            isSignedIn() &&
+            isBranchUninitialized() &&
+            (!('ownerEmail' in incoming()) || incoming().ownerEmail.lower() == request.auth.token.email.lower())
+          )
+        )) ||
+        (docId == 'status' && isValidBranchAccessStatus(incoming()) && (
+          isBranchManager() ||
+          (isSignedIn() && isBranchUninitialized())
+        ))
       );
       allow update: if (
         (docId == 'secret' && isValidBranchAccessSecret(incoming()) && (
-          isAdmin() ||
-          (isMsaFsaDelegate() && incoming().ownerEmailHash == existing().ownerEmailHash)
+          isBranchManager() ||
+          (
+            isMsaFsaDelegate() &&
+            incoming().ownerEmailHash == existing().ownerEmailHash &&
+            (
+              (!('ownerEmail' in existing()) && !('ownerEmail' in incoming())) ||
+              ('ownerEmail' in existing() && 'ownerEmail' in incoming() && incoming().ownerEmail == existing().ownerEmail)
+            )
+          )
         )) ||
         (docId == 'status' && isValidBranchAccessStatus(incoming()) && (
-          isAdmin() ||
+          isBranchManager() ||
           (isMsaFsaDelegate() && (
             ('ownerEmailHash' in existing() && 'ownerEmailHash' in incoming() && incoming().ownerEmailHash == existing().ownerEmailHash) ||
             (!('ownerEmailHash' in existing()) && !('ownerEmailHash' in incoming())) ||
@@ -922,7 +1055,19 @@ service cloud.firestore {
     match /accessCodeIndex/{codeHash} {
       allow get: if isValidId(codeHash);
       allow list: if false;
-      allow create, update: if isValidId(codeHash)
+      allow create: if isValidId(codeHash)
+        && isValidAccessCodeIndex(incoming())
+        && incoming().id == codeHash
+        && (
+          isManagerOrDelegate() ||
+          (
+            isSignedIn()
+            && isBranchUninitialized()
+            && existsAfter(/databases/$(database)/documents/branchAccess/status)
+            && getAfter(/databases/$(database)/documents/branchAccess/status).data.initialized == true
+          )
+        );
+      allow update: if isValidId(codeHash)
         && isManagerOrDelegate()
         && isValidAccessCodeIndex(incoming())
         && incoming().id == codeHash;
@@ -936,18 +1081,25 @@ service cloud.firestore {
         && isValidStaffLoginIndex(incoming())
         && incoming().id == loginHash
         && (
-          isAdmin() ||
+          isBranchManager() ||
+          (
+            isSignedIn()
+            && isBranchUninitialized()
+            && incoming().isOwner == true
+            && existsAfter(/databases/$(database)/documents/branchAccess/status)
+            && getAfter(/databases/$(database)/documents/branchAccess/status).data.initialized == true
+          ) ||
           (isMsaFsaDelegate() && incoming().isOwner == false)
         );
       allow update: if isValidId(loginHash)
         && isValidStaffLoginIndex(incoming())
         && incoming().id == loginHash
         && (
-          isAdmin() ||
+          isBranchManager() ||
           (isMsaFsaDelegate() && existing().isOwner == false && incoming().isOwner == false)
         );
       allow delete: if isValidId(loginHash) && (
-        isAdmin() ||
+        isBranchManager() ||
         (isMsaFsaDelegate() && existing().isOwner == false)
       );
     }
@@ -956,7 +1108,7 @@ service cloud.firestore {
       allow get: if isValidId(claimId) && isManagerOrDelegate();
       allow list: if isSignedIn() && (
         existing().adminEmail == request.auth.token.email ||
-        (isMsaFsaDelegate() && existing().adminEmail == 'aing.kumah4@gmail.com')
+        ((isBranchManager() || isMsaFsaDelegate()) && existing().adminEmail == 'aing.kumah4@gmail.com')
       );
       allow create: if isValidId(claimId)
         && isValidStaffEmailClaim(incoming())
@@ -986,7 +1138,14 @@ service cloud.firestore {
         && incoming().active == true
         && incoming().createdAt == request.time
         && (
-          isAdmin() ||
+          isBranchManager() ||
+          (
+            isBranchUninitialized()
+            && incoming().boundUid == request.auth.uid
+            && incoming().isOwner == true
+            && existsAfter(/databases/$(database)/documents/branchAccess/status)
+            && getAfter(/databases/$(database)/documents/branchAccess/status).data.initialized == true
+          ) ||
           (
             incoming().boundUid == request.auth.uid
             && exists(/databases/$(database)/documents/staffDirectory/$(incoming().staffDirId))
@@ -1007,12 +1166,12 @@ service cloud.firestore {
           )
         );
       allow update: if isValidId(emailHash)
-        && isAdmin()
+        && isBranchManager()
         && isValidGoogleEmailIndex(incoming())
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(emailHash) && (
-        isAdmin() ||
+        isBranchManager() ||
         (isMsaFsaDelegate() && existing().isOwner == false)
       );
     }

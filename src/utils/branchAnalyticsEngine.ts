@@ -43,6 +43,8 @@ import {
 import {
   buildParRootCauseAnalysis,
   buildWeeklyParTraffic,
+  hasValidParChangeRow,
+  parseParSignedAmount,
   type ParRootCauseAnalysis,
   type WeeklyParTrafficResult,
 } from './parTrafficAnalytics';
@@ -657,14 +659,15 @@ export function computeBranchAnalysis({
     getSheetRowsCaseInsensitive(sheets, 'CTAP')
   );
 
-  // 4. Parse DETAIL PAR (respecting parColumns)
+  // 4. Parse DETAIL PAR (respecting parColumns; abaikan baris nominal/keterangan kosong)
   const detailParRows = getSheetRowsCaseInsensitive(sheets, 'DETAIL PAR')
     .map((r) => getParRowFields(r, effectiveParCols))
     .filter(
       (f) =>
-        Boolean(f.clientName) &&
         !isSummaryRow(f.clientName) &&
-        !isSummaryRow(f.officerName)
+        !isSummaryRow(f.officerName) &&
+        !isSummaryRow(f.ketPar) &&
+        hasValidParChangeRow(f.ketPar, f.rawTotalBalance)
     );
 
   // 5. Parse DETAIL MONITORING (respecting monitoringColumns + admChecklist)
@@ -973,17 +976,31 @@ export function computeBranchAnalysis({
 
   const detailParRowsCount = scopedDetailPar.length;
   const detailParBalance = scopedDetailPar.reduce(
-    (acc, r) => acc + parseNumericValue(r.rawTotalBalance),
+    (acc, r) =>
+      acc +
+      parseParSignedAmount(
+        r.rawTotalBalance,
+        parseNumericValue(r.rawTotalBalance)
+      ),
     0
   );
 
   const detailParTrafficInput = scopedDetailPar.map((r) => ({
     ketPar: r.ketPar,
-    totalBalance: parseNumericValue(r.rawTotalBalance),
+    totalBalance: parseParSignedAmount(
+      r.rawTotalBalance,
+      parseNumericValue(r.rawTotalBalance)
+    ),
+    rawTotalBalance: r.rawTotalBalance,
     rawTanggal: r.rawTanggal,
     alasanPar: r.alasanPar,
+    officerName: r.officerName,
   }));
-  const weeklyParTraffic = buildWeeklyParTraffic(detailParTrafficInput);
+  const masterRows = getSheetRowsCaseInsensitive(sheets, 'MASTER');
+  const weeklyParTraffic = buildWeeklyParTraffic(
+    detailParTrafficInput,
+    masterRows
+  );
   const parRootCause = buildParRootCauseAnalysis(detailParTrafficInput);
 
   const monTotal = scopedMon.length;
@@ -1250,16 +1267,12 @@ export function computeBranchAnalysis({
     ctapSum.tidakBergerakClient + ctapSum.kaburPindahClient;
   const risikoBeratOs = ctapSum.tidakBergerakOs + ctapSum.kaburPindahOs;
 
-  // Di sheet CTAP bagian Hari (AI–AR), Kategori (AS–AX), dan Produk (BA–BL),
-  // posisi kolom nominal OS dan jumlah klien pada sumber berada terbalik dari pasangan Status (P–AG).
-  // Tukar pemetaan client & os agar jumlah klien, nominal Rupiah, label Puncak/Tertinggi,
-  // serta panjang batang di menu Analisa selalu membaca variabel yang benar.
   const weekdayRaw = [
-    { key: 'senin', label: 'Senin', client: ctapSum.seninOs, os: ctapSum.seninClient },
-    { key: 'selasa', label: 'Selasa', client: ctapSum.selasaOs, os: ctapSum.selasaClient },
-    { key: 'rabu', label: 'Rabu', client: ctapSum.rabuOs, os: ctapSum.rabuClient },
-    { key: 'kamis', label: 'Kamis', client: ctapSum.kamisOs, os: ctapSum.kamisClient },
-    { key: 'jumat', label: 'Jumat', client: ctapSum.jumatOs, os: ctapSum.jumatClient },
+    { key: 'senin', label: 'Senin', client: ctapSum.seninClient, os: ctapSum.seninOs },
+    { key: 'selasa', label: 'Selasa', client: ctapSum.selasaClient, os: ctapSum.selasaOs },
+    { key: 'rabu', label: 'Rabu', client: ctapSum.rabuClient, os: ctapSum.rabuOs },
+    { key: 'kamis', label: 'Kamis', client: ctapSum.kamisClient, os: ctapSum.kamisOs },
+    { key: 'jumat', label: 'Jumat', client: ctapSum.jumatClient, os: ctapSum.jumatOs },
   ];
   const weekdayOsTotal = weekdayRaw.reduce((acc, d) => acc + d.os, 0);
   const weekdays: CtapBucketItem[] = weekdayRaw.map((d) => ({
@@ -1269,9 +1282,9 @@ export function computeBranchAnalysis({
   const peakWeekday = pickTopBucket(weekdays);
 
   const categoryRaw = [
-    { key: 'khusus', label: 'Khusus', client: ctapSum.khususOs, os: ctapSum.khususClient },
-    { key: 'nonTopUp', label: 'Non Top-Up', client: ctapSum.nonTopUpOs, os: ctapSum.nonTopUpClient },
-    { key: 'reguler', label: 'Reguler', client: ctapSum.regulerOs, os: ctapSum.regulerClient },
+    { key: 'khusus', label: 'Khusus', client: ctapSum.khususClient, os: ctapSum.khususOs },
+    { key: 'nonTopUp', label: 'Non Top-Up', client: ctapSum.nonTopUpClient, os: ctapSum.nonTopUpOs },
+    { key: 'reguler', label: 'Reguler', client: ctapSum.regulerClient, os: ctapSum.regulerOs },
   ];
   const categoryOsTotal = categoryRaw.reduce((acc, c) => acc + c.os, 0);
   const categories: CtapBucketItem[] = categoryRaw.map((c) => ({
@@ -1281,26 +1294,26 @@ export function computeBranchAnalysis({
   const peakCategory = pickTopBucket(categories);
 
   const productRaw = [
-    { key: 'pUmum', label: 'P. Umum', client: ctapSum.pUmumOs, os: ctapSum.pUmumClient },
+    { key: 'pUmum', label: 'P. Umum', client: ctapSum.pUmumClient, os: ctapSum.pUmumOs },
     {
       key: 'pMikroBisnis',
       label: 'P. Mikro Bisnis',
-      client: ctapSum.pMikroBisnisOs,
-      os: ctapSum.pMikroBisnisClient,
+      client: ctapSum.pMikroBisnisClient,
+      os: ctapSum.pMikroBisnisOs,
     },
-    { key: 'pArta', label: 'P. Arta', client: ctapSum.pArtaOs, os: ctapSum.pArtaClient },
+    { key: 'pArta', label: 'P. Arta', client: ctapSum.pArtaClient, os: ctapSum.pArtaOs },
     {
       key: 'pRenovasi',
       label: 'P. Renovasi',
-      client: ctapSum.pRenovasiOs,
-      os: ctapSum.pRenovasiClient,
+      client: ctapSum.pRenovasiClient,
+      os: ctapSum.pRenovasiOs,
     },
-    { key: 'ppd', label: 'PPD', client: ctapSum.ppdOs, os: ctapSum.ppdClient },
+    { key: 'ppd', label: 'PPD', client: ctapSum.ppdClient, os: ctapSum.ppdOs },
     {
       key: 'pSanitasi',
       label: 'P. Sanitasi',
-      client: ctapSum.pSanitasiOs,
-      os: ctapSum.pSanitasiClient,
+      client: ctapSum.pSanitasiClient,
+      os: ctapSum.pSanitasiOs,
     },
   ];
   const productOsTotal = productRaw.reduce((acc, p) => acc + p.os, 0);
@@ -1654,13 +1667,13 @@ export function computeBranchAnalysis({
       .filter((w) => w.totalCases > 0)
       .forEach((w) => {
         waLines.push(
-          `• ${w.fullLabel}: Naik ${formatNumberID(w.naikCases)} kss (${formatRupiah(
+          `• ${w.fullLabel}: Naik Kotor ${formatNumberID(w.naikCases)} kss (${formatRupiah(
             w.naikOs
-          )}) | Turun ${formatNumberID(w.turunCases)} kss (${formatRupiah(
-            w.turunOs
-          )}) | OS Berkurang ${formatNumberID(w.osBerkurangCases)} kss (${formatRupiah(
+          )}) | Penurunan ${formatNumberID(w.totalPenurunanCases)} kss (${formatRupiah(
+            w.totalPenurunanOs === 0 ? 0 : -Math.abs(w.totalPenurunanOs)
+          )} = Turun ${formatRupiah(w.turunOs)} + OS Berk. ${formatRupiah(
             w.osBerkurangOs
-          )})`
+          )}) | Net ${w.netOs > 0 ? '+' : ''}${formatRupiah(w.netOs)}`
         );
       });
   }

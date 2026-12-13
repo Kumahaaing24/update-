@@ -1,12 +1,10 @@
 import { Fragment, useMemo, useState } from 'react';
 import {
   Banknote,
-  Calendar,
   CheckCircle2,
   Coins,
   Search,
   Wallet,
-  X,
 } from 'lucide-react';
 import type {
   ExcelSheetsMap,
@@ -33,6 +31,7 @@ import {
   parseNumericValue,
 } from '../utils/formatters';
 import { useTableCustomization } from '../contexts/TableCustomizationContext';
+import { DisbursementDatePicker } from './DisbursementDatePicker';
 import { TableFullscreenWrapper } from './TableFullscreenWrapper';
 import { TwoLineDateCell } from './TwoLineDateCell';
 
@@ -294,47 +293,9 @@ export function PencairanView({
     <section className="animate-view space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="w-full sm:w-auto space-y-0.5">
-          <div className="flex items-center justify-between gap-2 sm:justify-start sm:gap-3">
-            <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-              Detail Pencairan
-            </h1>
-            {selectedDateIso ? (
-              <div className="inline-flex items-center gap-1 shrink-0">
-                <div className="relative inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-[#0F5E5C] text-white border border-[#0F5E5C] shadow-xs hover:bg-[#0b4846] transition-colors whitespace-nowrap shrink-0 cursor-pointer">
-                  <Calendar className="w-3.5 h-3.5 shrink-0" />
-                  <span>{selectedDateLabel || selectedDateIso}</span>
-                  <input
-                    type="date"
-                    value={selectedDateIso}
-                    onChange={(e) => setSelectedDateIso(e.target.value)}
-                    aria-label="Ubah tanggal pencairan"
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:opacity-0 [&::-webkit-calendar-picker-indicator]:cursor-pointer"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedDateIso('')}
-                  aria-label="Reset filter tanggal"
-                  title="Tampilkan semua tanggal"
-                  className="relative z-20 inline-flex items-center justify-center w-7 h-7 rounded-full bg-[#0F5E5C] hover:bg-[#093e3c] text-white border border-[#0F5E5C] shadow-xs transition-colors shrink-0 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5 shrink-0" />
-                </button>
-              </div>
-            ) : (
-              <div className="relative inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-white border border-slate-200 text-slate-600 hover:border-teal-300 hover:text-[#0F5E5C] transition-colors whitespace-nowrap shrink-0 cursor-pointer">
-                <Calendar className="w-3.5 h-3.5 shrink-0" />
-                <span>Pilih Tanggal</span>
-                <input
-                  type="date"
-                  value={selectedDateIso}
-                  onChange={(e) => setSelectedDateIso(e.target.value)}
-                  aria-label="Pilih tanggal pencairan"
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:opacity-0 [&::-webkit-calendar-picker-indicator]:cursor-pointer"
-                />
-              </div>
-            )}
-          </div>
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+            Detail Pencairan
+          </h1>
           {staffFilterName && (
             <p className="text-xs sm:text-sm text-slate-500">
               Realisasi pencairan atas nama {staffFilterName}
@@ -367,84 +328,64 @@ export function PencairanView({
       </div>
 
       {/* 4 Summary KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
         {/* Jumlah Realisasi */}
-        <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-teal-600 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
+        <div className="min-w-0 bg-white px-3 py-2.5 sm:px-3.5 sm:py-3 rounded-xl border border-slate-200 border-l-4 border-l-teal-600 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-1.5">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-tight">
               Jumlah Realisasi
             </span>
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-teal-50 text-teal-600 flex items-center justify-center shrink-0">
-              <CheckCircle2 className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-teal-50 text-teal-600 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </div>
           </div>
-          <div>
-            <div className="text-lg sm:text-2xl font-extrabold font-mono tabular-nums text-teal-700 leading-tight break-words">
-              {formatNumberID(filtered.length)} Agt
-            </div>
-            <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
-              Total nasabah cair
-            </div>
+          <div className="text-lg sm:text-xl font-extrabold font-mono tabular-nums text-teal-700 leading-tight break-words">
+            {formatNumberID(filtered.length)} Agt
           </div>
         </div>
 
         {/* Total Jumlah Pencairan */}
-        <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-sky-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
+        <div className="min-w-0 bg-white px-3 py-2.5 sm:px-3.5 sm:py-3 rounded-xl border border-slate-200 border-l-4 border-l-sky-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-1.5">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-tight">
               Total Jumlah Pencairan
             </span>
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
-              <Coins className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+              <Coins className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </div>
           </div>
-          <div>
-            <div className="text-sm sm:text-lg lg:text-xl font-extrabold font-mono tabular-nums text-sky-700 leading-tight break-words">
-              {formatRupiah(sumJmlPencairan)}
-            </div>
-            <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
-              Plafon bruto cair
-            </div>
+          <div className="text-sm sm:text-lg font-extrabold font-mono tabular-nums text-sky-700 leading-tight break-words">
+            {formatRupiah(sumJmlPencairan)}
           </div>
         </div>
 
         {/* Total OS Pokok */}
-        <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-amber-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
+        <div className="min-w-0 bg-white px-3 py-2.5 sm:px-3.5 sm:py-3 rounded-xl border border-slate-200 border-l-4 border-l-amber-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-1.5">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-tight">
               Total OS Pokok
             </span>
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-              <Wallet className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+              <Wallet className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </div>
           </div>
-          <div>
-            <div className="text-sm sm:text-lg lg:text-xl font-extrabold font-mono tabular-nums text-amber-700 leading-tight break-words">
-              {formatRupiah(sumOsPokok)}
-            </div>
-            <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
-              Potongan / pelunasan
-            </div>
+          <div className="text-sm sm:text-lg font-extrabold font-mono tabular-nums text-amber-700 leading-tight break-words">
+            {formatRupiah(sumOsPokok)}
           </div>
         </div>
 
         {/* Total Net Disburse */}
-        <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-emerald-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
+        <div className="min-w-0 bg-white px-3 py-2.5 sm:px-3.5 sm:py-3 rounded-xl border border-slate-200 border-l-4 border-l-emerald-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-1.5">
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-tight">
               Total Net Disburse
             </span>
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-              <Banknote className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+              <Banknote className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </div>
           </div>
-          <div>
-            <div className="text-sm sm:text-lg lg:text-xl font-extrabold font-mono tabular-nums text-emerald-700 leading-tight break-words">
-              {formatRupiah(sumNetDisburse)}
-            </div>
-            <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
-              Dana bersih diterima
-            </div>
+          <div className="text-sm sm:text-lg font-extrabold font-mono tabular-nums text-emerald-700 leading-tight break-words">
+            {formatRupiah(sumNetDisburse)}
           </div>
         </div>
       </div>
@@ -469,7 +410,25 @@ export function PencairanView({
 
         <TableFullscreenWrapper
           title="Rincian Pencairan & TPK"
-          subtitle={`${filtered.length} anggota · Kolom pertama & judul terkunci`}
+          subtitle={
+            selectedDateLabel
+              ? `${filtered.length} anggota · Tgl ${selectedDateLabel}`
+              : `${filtered.length} anggota · Kolom pertama & judul terkunci`
+          }
+          toolbarExtra={
+            <DisbursementDatePicker
+              selectedDateIso={selectedDateIso}
+              onChangeDate={setSelectedDateIso}
+              variant="toolbar"
+            />
+          }
+          headerExtra={
+            <DisbursementDatePicker
+              selectedDateIso={selectedDateIso}
+              onChangeDate={setSelectedDateIso}
+              variant="fullscreen"
+            />
+          }
           maxHeightClass="max-h-[520px]"
           tableId="pencairan_daftar"
           defaultSheet="DETAIL PENCAIRAN DAN TPK"
@@ -521,39 +480,39 @@ export function PencairanView({
             pencairanColumns: { ...DEFAULT_PENCAIRAN_COLUMNS },
           })}
         >
-          <table className="w-full min-w-[780px] text-left border-collapse text-xs">
+          <table className="w-full min-w-[980px] text-left border-collapse text-xs sm:text-[13px]">
             <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
               <tr>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[140px] max-w-[210px]">
+                <th className="py-3 px-3 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[152px] max-w-[220px]">
                   {getCustomHeader('pencairan_daftar', 'namaAnggota', 'Nama Anggota')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap">
                   {getCustomHeader('pencairan_daftar', 'jenisPinjaman', 'Jenis Pinjaman')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap">
                   {getCustomHeader('pencairan_daftar', 'namaStaf', 'Nama Staf')}
                 </th>
-                <th className="py-2.5 px-2 font-bold text-center whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap min-w-[78px]">
                   {getCustomHeader('pencairan_daftar', 'jangkaWaktu', 'JW')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
+                <th className="py-3 px-3 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap">
                   {getCustomHeader('pencairan_daftar', 'tanggalCair', 'Tanggal Cair')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                <th className="py-3 px-3.5 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap min-w-[164px]">
                   {getCustomHeader('pencairan_daftar', 'jumlahPencairan', 'Jumlah Pencairan')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                <th className="py-3 px-3.5 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap min-w-[164px]">
                   {getCustomHeader('pencairan_daftar', 'outstandingPokok', 'Outstanding Pokok')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                <th className="py-3 px-3.5 font-bold text-[11px] sm:text-xs text-center whitespace-nowrap min-w-[164px]">
                   {getCustomHeader('pencairan_daftar', 'netDisburse', 'Net Disburse')}
                 </th>
-                <th className="py-2.5 px-2.5 font-bold text-center w-14 whitespace-nowrap">
+                <th className="py-3 px-3.5 font-bold text-[11px] sm:text-xs text-center min-w-[78px] whitespace-nowrap">
                   {getCustomHeader('pencairan_daftar', 'poin', 'Poin')}
                 </th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 text-slate-700">
+            <tbody className="divide-y divide-slate-100 text-slate-800">
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-10 text-center text-slate-400">
@@ -583,25 +542,25 @@ export function PencairanView({
                 groupedByWeek.map((group) => (
                   <Fragment key={group.weekLabel}>
                     {showWeekHeaders && (
-                      <tr className="bg-teal-50 border-y border-teal-100/90 text-[11px] font-bold text-[#0f5c63]">
-                        <td colSpan={5} className="py-2 px-2.5">
-                          <span className="sticky left-2.5 inline-flex items-center">
+                      <tr className="bg-teal-50 border-y border-teal-100/90 text-xs font-bold text-[#0f5c63]">
+                        <td colSpan={5} className="py-2.5 px-3 text-center">
+                          <span className="sticky left-3 inline-flex items-center">
                             <span>{group.weekLabel}</span>
                             <span className="text-slate-500 font-semibold ml-2 tabular-nums">
                               · {group.items.length} Anggota
                             </span>
                           </span>
                         </td>
-                        <td className="py-2 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                        <td className="py-2.5 px-3.5 text-right text-[14.5px] sm:text-[15.5px] font-bold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                           {formatRupiah(group.sumJml)}
                         </td>
-                        <td className="py-2 px-2.5 text-right font-mono tabular-nums text-amber-800 whitespace-nowrap">
+                        <td className="py-2.5 px-3.5 text-right text-[14.5px] sm:text-[15.5px] font-bold tabular-nums tracking-[-0.015em] text-amber-800 whitespace-nowrap">
                           {formatRupiah(group.sumOs)}
                         </td>
-                        <td className="py-2 px-2.5 text-right font-mono tabular-nums text-[#0f5c63] whitespace-nowrap">
+                        <td className="py-2.5 px-3.5 text-right text-[14.5px] sm:text-[15.5px] font-bold tabular-nums tracking-[-0.015em] text-[#0f5c63] whitespace-nowrap">
                           {formatRupiah(group.sumNet)}
                         </td>
-                        <td className="py-2 px-2.5 text-center font-mono tabular-nums whitespace-nowrap">
+                        <td className="py-2.5 px-3.5 text-center text-[14.5px] sm:text-[15.5px] font-bold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                           {group.poinTotal}
                         </td>
                       </tr>
@@ -613,15 +572,15 @@ export function PencairanView({
                           key={`${group.weekLabel}_${item.center}_${item.namaAnggota}_${idx}`}
                           className="group hover:bg-teal-50/40 transition-colors"
                         >
-                          <td className="py-2 px-2.5 sticky left-0 z-10 bg-white group-hover:bg-teal-50 border-r border-slate-200/80 sticky-col-shadow min-w-[140px] max-w-[210px] whitespace-normal break-words leading-snug">
+                          <td className="py-3 px-3 text-center sticky left-0 z-10 bg-white group-hover:bg-teal-50 border-r border-slate-200/80 sticky-col-shadow min-w-[152px] max-w-[220px] whitespace-normal break-words leading-snug">
                             <div className="font-bold text-slate-900">
                               {item.namaAnggota}
                             </div>
-                            <div className="text-[11px] font-mono font-medium text-slate-500 mt-0.5">
+                            <div className="text-[11px] font-semibold tabular-nums text-slate-500 mt-0.5">
                               {formatCtrLabel(item.center)}
                             </div>
                           </td>
-                          <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap">
+                          <td className="py-3 px-3 text-center text-slate-700 font-medium whitespace-nowrap">
                             <div className="leading-snug font-semibold text-slate-800">
                               {item.jenisPinjaman || '-'}
                             </div>
@@ -631,16 +590,16 @@ export function PencairanView({
                               </div>
                             ) : null}
                           </td>
-                          <td className="py-2 px-2.5 text-slate-700 font-medium whitespace-nowrap">
+                          <td className="py-3 px-3 text-center text-slate-700 font-medium whitespace-nowrap">
                             {item.namaStaf}
                           </td>
-                          <td className="py-2 px-2 text-center whitespace-nowrap">
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
                             {jwNum ? (
                               <span className="inline-flex items-baseline gap-0.5">
-                                <span className="font-mono font-bold tabular-nums text-slate-800">
+                                <span className="text-[15px] sm:text-base font-bold tabular-nums tracking-[-0.015em] text-slate-900">
                                   {jwNum}
                                 </span>
-                                <span className="text-[10px] font-medium text-slate-400">
+                                <span className="text-[11px] font-medium text-slate-400">
                                   mg
                                 </span>
                               </span>
@@ -648,11 +607,11 @@ export function PencairanView({
                               <span className="text-slate-400">-</span>
                             )}
                           </td>
-                          <td className="py-2 px-2.5 text-center whitespace-nowrap">
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
                             <TwoLineDateCell value={item.rawTglCair} />
                           </td>
-                          <td className="py-2 px-2.5 text-right whitespace-nowrap">
-                            <div className="font-mono tabular-nums font-bold text-slate-900 leading-snug">
+                          <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                            <div className="text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900 leading-snug">
                               {formatRupiah(item.jmlPencairan)}
                             </div>
                             <div
@@ -665,11 +624,11 @@ export function PencairanView({
                               {item.statusPinjaman || '-'}
                             </div>
                           </td>
-                          <td className="py-2 px-2.5 text-right font-mono tabular-nums font-semibold text-amber-700 whitespace-nowrap">
+                          <td className="py-3 px-3.5 text-right text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-amber-700 whitespace-nowrap">
                             {formatRupiah(item.osPokok)}
                           </td>
                           <td
-                            className={`py-2 px-2.5 text-right font-mono tabular-nums font-extrabold whitespace-nowrap ${
+                            className={`py-3 px-3.5 text-right text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-extrabold whitespace-nowrap ${
                               item.isBatalRealisasi
                                 ? 'text-slate-400'
                                 : 'text-[#0f5c63]'
@@ -677,7 +636,7 @@ export function PencairanView({
                           >
                             {formatRupiah(item.netDisburse)}
                           </td>
-                          <td className="py-2 px-2.5 text-center font-mono font-bold tabular-nums text-slate-700 whitespace-nowrap">
+                          <td className="py-3 px-3.5 text-center text-[15px] sm:text-base font-bold tabular-nums tracking-[-0.015em] text-slate-800 whitespace-nowrap">
                             {item.poin || '-'}
                           </td>
                         </tr>
@@ -690,20 +649,20 @@ export function PencairanView({
             {filtered.length > 0 && (
               <tfoot className="bg-[#08383d] text-white font-extrabold border-t-2 border-cyan-700 sticky bottom-0 z-20">
                 <tr>
-                  <td className="py-3 px-2.5 text-left whitespace-nowrap sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark">
+                  <td className="py-3.5 px-3 text-center whitespace-nowrap sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark">
                     TOTAL ({filtered.length} Anggota)
                   </td>
-                  <td colSpan={4} className="py-3 px-2.5" />
-                  <td className="py-3 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                  <td colSpan={4} className="py-3.5 px-3" />
+                  <td className="py-3.5 px-3.5 text-right text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                     {formatRupiah(sumJmlPencairan)}
                   </td>
-                  <td className="py-3 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                  <td className="py-3.5 px-3.5 text-right text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                     {formatRupiah(sumOsPokok)}
                   </td>
-                  <td className="py-3 px-2.5 text-right font-mono tabular-nums text-teal-300 whitespace-nowrap">
+                  <td className="py-3.5 px-3.5 text-right text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] text-teal-300 whitespace-nowrap">
                     {formatRupiah(sumNetDisburse)}
                   </td>
-                  <td className="py-3 px-2.5 text-center font-mono tabular-nums text-cyan-200 whitespace-nowrap">
+                  <td className="py-3.5 px-3.5 text-center text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] text-cyan-200 whitespace-nowrap">
                     {sumPoinLabel}
                   </td>
                 </tr>

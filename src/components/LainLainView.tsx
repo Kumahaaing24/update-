@@ -39,22 +39,18 @@ import {
   formatRupiah,
 } from '../utils/formatters';
 import {
-  doesTargetMatchDatePreset,
   formatIndonesianFullDate,
   formatMonthKey,
   formatWeekSlotLabel,
   getEffectiveTargetDateDisplay,
   getEffectiveWeekRangeLabel,
   getEffectiveWeekSlot,
-  getMonFriRangeForIsoDate,
   getMonFriRangeForReference,
   getWorkweeksForMonth,
   isValidIsoDateString,
   parseIsoDateToLocalDate,
   parseValidWeekSlot,
   TARGET_WEEK_SLOTS,
-  type TargetDatePresetValue,
-  type TargetWeekFilterValue,
 } from '../utils/targetWeekCalendar';
 import { useTableCustomization } from '../contexts/TableCustomizationContext';
 import { TableFullscreenWrapper } from './TableFullscreenWrapper';
@@ -563,21 +559,11 @@ export function LainLainView({
   const [missingFieldLabels, setMissingFieldLabels] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [managerSearch, setManagerSearch] = useState('');
-  const [selectedWeekFilter, setSelectedWeekFilter] =
-    useState<TargetWeekFilterValue>('ALL');
-  const [datePresetFilter, setDatePresetFilter] =
-    useState<TargetDatePresetValue>('ALL');
-  const [customFilterDate, setCustomFilterDate] = useState<string>('');
   const [expandedTargetIds, setExpandedTargetIds] = useState<
     Record<string, boolean>
   >({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
-
-  const customFilterRange = useMemo(
-    () => getMonFriRangeForIsoDate(customFilterDate),
-    [customFilterDate]
-  );
 
   const clearFieldError = (key: string) => {
     setFieldErrors((prev) => {
@@ -875,23 +861,13 @@ export function LainLainView({
       ? allWeeklySentTargets.length
       : myTargets.length;
 
-  // Manajer: tabel laporan yang difilter sesuai pos minggu (Minggu ke-1 s.d. ke-5), rentang Senin–Jumat, & pencarian
+  // Manajer: tabel laporan yang difilter sesuai pencarian
   const managerSentTargets = useMemo(() => {
     const q = managerSearch.trim().toLowerCase();
+    if (!q) return allWeeklySentTargets;
 
     return allWeeklySentTargets.filter((item) => {
       const itemSlot = getEffectiveWeekSlot(item);
-      if (selectedWeekFilter !== 'ALL' && itemSlot !== selectedWeekFilter) {
-        return false;
-      }
-      if (
-        datePresetFilter !== 'ALL' &&
-        !doesTargetMatchDatePreset(item, datePresetFilter, customFilterDate)
-      ) {
-        return false;
-      }
-      if (!q) return true;
-
       const weekLabel = formatWeekSlotLabel(itemSlot).toLowerCase();
       const weekRange = getEffectiveWeekRangeLabel(item).toLowerCase();
       const dateDisplay = getEffectiveTargetDateDisplay(item).toLowerCase();
@@ -931,15 +907,9 @@ export function LainLainView({
         inTurunItems
       );
     });
-  }, [
-    allWeeklySentTargets,
-    selectedWeekFilter,
-    datePresetFilter,
-    customFilterDate,
-    managerSearch,
-  ]);
+  }, [allWeeklySentTargets, managerSearch]);
 
-  // Total baris TOTAL pada tabel (hanya mengikuti filter pos minggu & pencarian yang sedang aktif)
+  // Total baris TOTAL pada tabel (mengikuti pencarian yang sedang aktif)
   const managerTotals = useMemo(
     () => computeTargetTotals(managerSentTargets),
     [managerSentTargets]
@@ -951,30 +921,11 @@ export function LainLainView({
     [allWeeklySentTargets]
   );
 
-  const activeFilterSummaryLabel = useMemo(() => {
-    if (datePresetFilter === 'THIS_WEEK') {
-      return `Minggu Ini (Senin–Jumat) · ${weeklyCalendarMeta.thisWeekRange.rangeLabel}`;
-    }
-    if (datePresetFilter === 'LAST_WEEK') {
-      return `Minggu Lalu (Senin–Jumat) · ${weeklyCalendarMeta.lastWeekRange.rangeLabel}`;
-    }
-    if (datePresetFilter === 'CUSTOM_DATE' && customFilterRange) {
-      const pickedLabel = formatIndonesianFullDate(customFilterDate);
-      return `Rentang Hari Kerja Senin–Jumat · ${customFilterRange.rangeLabel}${
-        pickedLabel ? ` (Tanggal dipilih: ${pickedLabel})` : ''
-      }`;
-    }
-    if (selectedWeekFilter !== 'ALL') {
-      return `Pos ${formatWeekSlotLabel(selectedWeekFilter)} · Menampilkan data yang masuk ke ${formatWeekSlotLabel(selectedWeekFilter)}`;
-    }
-    return `Semua Minggu (Minggu ke-1 s.d. ke-5) · Hari Kerja Senin–Jumat (${weeklyCalendarMeta.monthTitle})`;
-  }, [
-    datePresetFilter,
-    customFilterRange,
-    customFilterDate,
-    selectedWeekFilter,
-    weeklyCalendarMeta,
-  ]);
+  const activeFilterSummaryLabel = useMemo(
+    () =>
+      `Semua Minggu (Minggu ke-1 s.d. ke-5) · Hari Kerja Senin–Jumat (${weeklyCalendarMeta.monthTitle})`,
+    [weeklyCalendarMeta]
+  );
 
   const updateParRowField = (
     rowId: string,
@@ -1505,34 +1456,34 @@ export function LainLainView({
                   maxHeightClass="max-h-[420px]"
                   containerClassName="hidden md:block"
                 >
-                  <table className="w-full text-left border-collapse text-xs">
+                  <table className="w-full min-w-[1060px] text-left border-collapse text-xs sm:text-[13px]">
                     <thead className="sticky top-0 z-20">
-                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
-                        <th className="py-2.5 px-3 whitespace-nowrap sticky left-0 z-30 bg-slate-50 border-r border-slate-200 sticky-col-shadow">
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold text-[11px] sm:text-xs">
+                        <th className="py-3 px-3.5 text-center whitespace-nowrap sticky left-0 z-30 bg-slate-50 border-r border-slate-200 sticky-col-shadow min-w-[164px]">
                           {getCustomHeader('lainlain_target_staf', 'staff', 'Staf & NIK')}
                         </th>
-                        <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                        <th className="py-3 px-3.5 text-center whitespace-nowrap min-w-[106px]">
                           {getCustomHeader('lainlain_target_staf', 'netAnggota', 'Net Anggota')}
                         </th>
-                        <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                        <th className="py-3 px-3.5 text-center whitespace-nowrap min-w-[106px]">
                           {getCustomHeader('lainlain_target_staf', 'monitoring', 'Monitoring')}
                         </th>
-                        <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                        <th className="py-3 px-3.5 text-center whitespace-nowrap min-w-[94px]">
                           {getCustomHeader('lainlain_target_staf', 'jmlTpk', 'Jml TPK')}
                         </th>
-                        <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                        <th className="py-3 px-3.5 text-center whitespace-nowrap min-w-[162px]">
                           {getCustomHeader('lainlain_target_staf', 'nominalTpk', 'Nominal TPK')}
                         </th>
-                        <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                        <th className="py-3 px-3.5 text-center whitespace-nowrap min-w-[80px]">
                           {getCustomHeader('lainlain_target_staf', 'pu', 'PU')}
                         </th>
-                        <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                        <th className="py-3 px-3.5 text-center whitespace-nowrap min-w-[166px]">
                           {getCustomHeader('lainlain_target_staf', 'outstandingPar', 'Outstanding PAR')}
                         </th>
-                        <th className="py-2.5 px-3 whitespace-nowrap">
+                        <th className="py-3 px-3.5 text-center whitespace-nowrap">
                           {getCustomHeader('lainlain_target_staf', 'ditetapkanOleh', 'Ditetapkan Oleh')}
                         </th>
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Aksi</th>
+                        <th className="py-3 px-3.5 text-center whitespace-nowrap">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">
@@ -1544,38 +1495,38 @@ export function LainLainView({
                             key={item.id}
                             className="group hover:bg-slate-50/70 transition-colors"
                           >
-                            <td className="py-2.5 px-3 sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-200/80 sticky-col-shadow whitespace-nowrap">
+                            <td className="py-3 px-3.5 text-center sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-200/80 sticky-col-shadow whitespace-nowrap">
                               <div className="font-extrabold text-slate-900">
                                 {item.staffName}
                               </div>
-                              <div className="font-mono text-[11px] text-slate-500">
+                              <div className="text-[11px] font-semibold tabular-nums text-slate-500">
                                 NIK {item.staffNik}
                               </div>
                             </td>
-                            <td className="py-2.5 px-2.5 text-right font-mono font-bold text-slate-900 tabular-nums">
+                            <td className="py-3 px-3.5 text-center text-[15px] sm:text-base font-bold text-slate-900 tabular-nums tracking-[-0.015em] whitespace-nowrap">
                               {formatNumberID(item.netAnggota)}
                             </td>
-                            <td className="py-2.5 px-2.5 text-right font-mono font-bold text-slate-900 tabular-nums">
+                            <td className="py-3 px-3.5 text-center text-[15px] sm:text-base font-bold text-slate-900 tabular-nums tracking-[-0.015em] whitespace-nowrap">
                               {formatNumberID(item.monitoring)}
                             </td>
-                            <td className="py-2.5 px-2.5 text-right font-mono font-bold text-slate-900 tabular-nums">
+                            <td className="py-3 px-3.5 text-center text-[15px] sm:text-base font-bold text-slate-900 tabular-nums tracking-[-0.015em] whitespace-nowrap">
                               {formatNumberID(item.jumlahTpk)}
                             </td>
-                            <td className="py-2.5 px-2.5 text-right font-mono font-bold text-teal-800 tabular-nums whitespace-nowrap">
+                            <td className="py-3 px-3.5 text-right text-[15px] sm:text-base font-extrabold text-teal-800 tabular-nums tracking-[-0.015em] whitespace-nowrap">
                               {formatRupiah(item.nominalTpk)}
                             </td>
-                            <td className="py-2.5 px-2.5 text-right font-mono font-bold text-slate-900 tabular-nums">
+                            <td className="py-3 px-3.5 text-center text-[15px] sm:text-base font-bold text-slate-900 tabular-nums tracking-[-0.015em] whitespace-nowrap">
                               {formatNumberID(item.pu)}
                             </td>
-                            <td className="py-2.5 px-2.5 text-right font-mono font-bold text-emerald-700 tabular-nums whitespace-nowrap">
+                            <td className="py-3 px-3.5 text-right text-[15px] sm:text-base font-extrabold text-emerald-700 tabular-nums tracking-[-0.015em] whitespace-nowrap">
                               {formatRupiah(
                                 item.outstandingPar > 0
                                   ? -item.outstandingPar
                                   : item.outstandingPar
                               )}
                             </td>
-                            <td className="py-2.5 px-3">
-                              <div className="flex items-center gap-1.5 flex-wrap">
+                            <td className="py-3 px-3.5 text-center">
+                              <div className="flex items-center justify-center gap-1.5 flex-wrap">
                                 <span
                                   className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
                                     item.assignedRole === 'ASMEN'
@@ -1592,14 +1543,14 @@ export function LainLainView({
                               {(item.updatedAtMs || item.updatedAtLabel) && (
                                 <TwoLineDateCell
                                   value={item.updatedAtMs || item.updatedAtLabel}
-                                  align="left"
+                                  align="center"
                                   className="mt-1"
                                   dayClassName="text-[10px] font-bold text-slate-600"
                                   dateClassName="text-[10px] text-slate-400"
                                 />
                               )}
                             </td>
-                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
                               {isConfirming ? (
                                 <div className="inline-flex items-center gap-1">
                                   <button
@@ -3081,177 +3032,6 @@ export function LainLainView({
                 )}
               </div>
             </div>
-
-            {/* Baris 2: Pilihan Pos Minggu (Minggu ke-1 s.d. ke-5 + Semua Minggu) & Filter Hari Kerja Senin–Jumat */}
-            <div className="pt-3 border-t border-slate-100 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
-              {/* Pilihan Pos Minggu */}
-              <div
-                role="tablist"
-                aria-label="Filter Pos Minggu Laporan Target"
-                className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80 overflow-x-auto max-w-full"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={
-                    selectedWeekFilter === 'ALL' && datePresetFilter === 'ALL'
-                  }
-                  onClick={() => {
-                    setSelectedWeekFilter('ALL');
-                    setDatePresetFilter('ALL');
-                    setCustomFilterDate('');
-                    setExpandedTargetIds({});
-                  }}
-                  className={`px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[36px] ${
-                    selectedWeekFilter === 'ALL' && datePresetFilter === 'ALL'
-                      ? 'bg-[#0f5c63] text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
-                  }`}
-                >
-                  <span>Semua Minggu</span>
-                  <span
-                    className={`ml-1 font-mono tabular-nums text-[10px] ${
-                      selectedWeekFilter === 'ALL' && datePresetFilter === 'ALL'
-                        ? 'text-teal-200'
-                        : 'text-slate-400'
-                    }`}
-                  >
-                    ({allWeeklySentTargets.length})
-                  </span>
-                </button>
-
-                {TARGET_WEEK_SLOTS.map((slot) => {
-                  const isActive =
-                    selectedWeekFilter === slot && datePresetFilter === 'ALL';
-                  const count = weekSlotCounts[slot] || 0;
-                  return (
-                    <button
-                      key={slot}
-                      type="button"
-                      role="tab"
-                      aria-selected={isActive}
-                      title={formatWeekSlotLabel(slot)}
-                      onClick={() => {
-                        setSelectedWeekFilter(slot);
-                        setDatePresetFilter('ALL');
-                        setCustomFilterDate('');
-                        setExpandedTargetIds({});
-                      }}
-                      className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[36px] ${
-                        isActive
-                          ? 'bg-[#0f5c63] text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
-                      }`}
-                    >
-                      <span className="sm:hidden">Mgg {slot}</span>
-                      <span className="hidden sm:inline">Minggu ke-{slot}</span>
-                      {count > 0 && (
-                        <span
-                          className={`ml-1 font-mono tabular-nums text-[10px] ${
-                            isActive ? 'text-teal-200' : 'text-slate-400'
-                          }`}
-                        >
-                          ({count})
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Filter Rentang Hari Kerja Senin–Jumat (Minggu Ini, Minggu Lalu, atau Tanggal Bebas) */}
-              <div className="flex flex-wrap items-center gap-2">
-                <div
-                  role="group"
-                  aria-label="Filter rentang hari kerja Senin sampai Jumat"
-                  className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80 overflow-x-auto max-w-full"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={datePresetFilter === 'THIS_WEEK'}
-                    title={`Minggu Ini (Senin–Jumat): ${weeklyCalendarMeta.thisWeekRange.rangeLabel}`}
-                    onClick={() => {
-                      const next =
-                        datePresetFilter === 'THIS_WEEK' ? 'ALL' : 'THIS_WEEK';
-                      setDatePresetFilter(next);
-                      setCustomFilterDate('');
-                      if (next !== 'ALL') setSelectedWeekFilter('ALL');
-                      setExpandedTargetIds({});
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[36px] ${
-                      datePresetFilter === 'THIS_WEEK'
-                        ? 'bg-[#0f5c63] text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
-                    }`}
-                  >
-                    <Calendar className="w-3.5 h-3.5 shrink-0" />
-                    <span>Minggu Ini (Sen–Jum)</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={datePresetFilter === 'LAST_WEEK'}
-                    title={`Minggu Lalu (Senin–Jumat): ${weeklyCalendarMeta.lastWeekRange.rangeLabel}`}
-                    onClick={() => {
-                      const next =
-                        datePresetFilter === 'LAST_WEEK' ? 'ALL' : 'LAST_WEEK';
-                      setDatePresetFilter(next);
-                      setCustomFilterDate('');
-                      if (next !== 'ALL') setSelectedWeekFilter('ALL');
-                      setExpandedTargetIds({});
-                    }}
-                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[36px] ${
-                      datePresetFilter === 'LAST_WEEK'
-                        ? 'bg-[#0f5c63] text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
-                    }`}
-                  >
-                    Minggu Lalu (Sen–Jum)
-                  </button>
-                </div>
-
-                {/* Filter Rentang Minggu Senin–Jumat Berdasarkan Tanggal */}
-                <div className="inline-flex items-center gap-1.5">
-                  <input
-                    type="date"
-                    aria-label="Filter rentang minggu Senin sampai Jumat berdasarkan tanggal"
-                    title="Pilih tanggal untuk menyaring rentang hari kerja Senin–Jumat pada minggu tersebut"
-                    value={customFilterDate}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setCustomFilterDate(val);
-                      if (isValidIsoDateString(val)) {
-                        setDatePresetFilter('CUSTOM_DATE');
-                        setSelectedWeekFilter('ALL');
-                      } else if (datePresetFilter === 'CUSTOM_DATE') {
-                        setDatePresetFilter('ALL');
-                      }
-                      setExpandedTargetIds({});
-                    }}
-                    className={`text-[11px] font-mono font-semibold px-2.5 py-1.5 rounded-xl border bg-white outline-none transition-colors min-h-[38px] ${
-                      datePresetFilter === 'CUSTOM_DATE' && customFilterRange
-                        ? 'border-[#0f5c63] text-[#0f5c63] ring-1 ring-teal-600/20'
-                        : 'border-slate-200 text-slate-600 hover:border-slate-300 focus:border-[#0f5c63]'
-                    }`}
-                  />
-                </div>
-
-                {(selectedWeekFilter !== 'ALL' ||
-                  datePresetFilter !== 'ALL') && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedWeekFilter('ALL');
-                      setDatePresetFilter('ALL');
-                      setCustomFilterDate('');
-                      setExpandedTargetIds({});
-                    }}
-                    className="text-[11px] font-bold text-[#0f5c63] hover:text-[#0b474d] underline underline-offset-2 whitespace-nowrap cursor-pointer"
-                  >
-                    Reset Filter
-                  </button>
-                )}
-              </div>
-            </div>
           </div>
 
           {!readOnly && confirmClearAll && (
@@ -3304,54 +3084,54 @@ export function LainLainView({
             subtitle={`${managerSentTargets.length} laporan · ${activeFilterSummaryLabel}`}
             maxHeightClass="max-h-[560px]"
           >
-            <table className="w-full min-w-[1320px] text-left border-collapse text-xs">
+            <table className="w-full min-w-[1600px] text-left border-collapse text-xs sm:text-[13px]">
               <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
-                <tr>
+                <tr className="text-[11px] sm:text-xs">
                   <th
-                    className="py-2.5 px-1.5 w-[38px] min-w-[38px] max-w-[38px] text-center font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/10"
+                    className="py-3 px-1.5 w-[40px] min-w-[40px] max-w-[40px] text-center font-bold whitespace-nowrap sticky left-0 z-30 bg-[#0f5c63] border-r border-white/10"
                     aria-label="Toggle rincian baris"
                   />
-                  <th className="py-2.5 px-2.5 font-bold whitespace-nowrap sticky left-[38px] z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark">
+                  <th className="py-3 px-3 font-bold text-center whitespace-nowrap sticky left-[40px] z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[160px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'namaStaf', 'Nama Staf')}
                   </th>
-                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[76px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'am', 'AM')}
                   </th>
-                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[76px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'ak', 'AK')}
                   </th>
-                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[84px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'net', 'Net')}
                   </th>
-                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[102px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'monitoring', 'Monitoring')}
                   </th>
-                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[92px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'jmlTpk', 'Jml TPK')}
                   </th>
-                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[166px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'nominalTpk', 'Nominal TPK (Rp)')}
                   </th>
-                  <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[208px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'estimasiNaikPar', 'Estimasi Naik PAR')}
                   </th>
-                  <th className="py-2.5 px-2.5 font-bold whitespace-nowrap">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[208px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'estimasiTurunPar', 'Estimasi Turun PAR')}
                   </th>
-                  <th className="py-2.5 px-2.5 font-bold text-right whitespace-nowrap">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[208px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'netEstimasiPar', 'Net Estimasi PAR')}
                   </th>
-                  <th className="py-2.5 px-2.5 font-bold min-w-[180px] max-w-[240px] whitespace-nowrap">
+                  <th className="py-3 px-3 font-bold text-center min-w-[180px] max-w-[240px] whitespace-nowrap">
                     {getCustomHeader('lainlain_rekap_inputan', 'keterangan', 'Keterangan / Rencana')}
                   </th>
                   {!readOnly && (
-                    <th className="py-2.5 px-2.5 font-bold text-center whitespace-nowrap">
+                    <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                       Aksi
                     </th>
                   )}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-700">
+              <tbody className="divide-y divide-slate-100 text-slate-800">
                 {managerSentTargets.length === 0 ? (
                   <tr>
                     <td
@@ -3362,33 +3142,19 @@ export function LainLainView({
                         <div>
                           {allWeeklySentTargets.length === 0
                             ? 'Belum ada data target yang masuk dari staf.'
-                            : selectedWeekFilter !== 'ALL'
-                            ? `Belum ada data target staf pada ${formatWeekSlotLabel(selectedWeekFilter)}.`
-                            : datePresetFilter === 'THIS_WEEK'
-                            ? `Belum ada data target staf pada Minggu Ini (${weeklyCalendarMeta.thisWeekRange.rangeLabel}).`
-                            : datePresetFilter === 'LAST_WEEK'
-                            ? `Belum ada data target staf pada Minggu Lalu (${weeklyCalendarMeta.lastWeekRange.rangeLabel}).`
-                            : datePresetFilter === 'CUSTOM_DATE' &&
-                              customFilterRange
-                            ? `Belum ada data target staf pada rentang Senin–Jumat (${customFilterRange.rangeLabel}).`
                             : 'Tidak ada data target staf yang cocok dengan pencarian.'}
                         </div>
                         {allWeeklySentTargets.length > 0 &&
-                          (selectedWeekFilter !== 'ALL' ||
-                            datePresetFilter !== 'ALL' ||
-                            managerSearch.trim() !== '') && (
+                          managerSearch.trim() !== '' && (
                             <button
                               type="button"
                               onClick={() => {
-                                setSelectedWeekFilter('ALL');
-                                setDatePresetFilter('ALL');
-                                setCustomFilterDate('');
                                 setManagerSearch('');
                                 setExpandedTargetIds({});
                               }}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0f5c63] text-xs font-bold cursor-pointer transition-colors"
                             >
-                              Tampilkan Semua Minggu ({allWeeklySentTargets.length})
+                              Tampilkan Semua ({allWeeklySentTargets.length})
                             </button>
                           )}
                       </div>
@@ -3462,7 +3228,7 @@ export function LainLainView({
                           }`}
                         >
                           <td
-                            className={`py-2 px-1.5 text-center whitespace-nowrap w-[38px] min-w-[38px] max-w-[38px] sticky left-0 z-10 border-r border-slate-100 ${
+                            className={`py-3 px-1.5 text-center whitespace-nowrap w-[40px] min-w-[40px] max-w-[40px] sticky left-0 z-10 border-r border-slate-100 ${
                               isExpanded
                                 ? 'bg-teal-50'
                                 : 'bg-white group-hover:bg-slate-50'
@@ -3494,13 +3260,13 @@ export function LainLainView({
                             </button>
                           </td>
                           <td
-                            className={`py-2 px-2.5 whitespace-nowrap sticky left-[38px] z-10 border-r border-slate-200/80 sticky-col-shadow ${
+                            className={`py-3 px-3 text-center whitespace-nowrap sticky left-[40px] z-10 border-r border-slate-200/80 sticky-col-shadow ${
                               isExpanded
                                 ? 'bg-teal-50'
                                 : 'bg-white group-hover:bg-slate-50'
                             }`}
                           >
-                            <div className="flex flex-col leading-tight">
+                            <div className="flex flex-col items-center leading-tight">
                               <span className="font-extrabold text-slate-900">
                                 {item.staffName}
                               </span>
@@ -3513,21 +3279,21 @@ export function LainLainView({
                                   item.sentAtLabel ||
                                   item.createdAtMs
                                 }
-                                align="left"
+                                align="center"
                                 className="mt-0.5"
                                 dayClassName="text-[10px] font-semibold text-slate-500"
                                 dateClassName="text-[10px] text-slate-400"
                               />
                             </div>
                           </td>
-                          <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-bold text-slate-900">
+                          <td className="py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900">
                             {formatNumberID(amVal)}
                           </td>
-                          <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-bold text-slate-900">
+                          <td className="py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900">
                             {formatNumberID(akVal)}
                           </td>
                           <td
-                            className={`py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-extrabold ${
+                            className={`py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-extrabold ${
                               netVal > 0
                                 ? 'text-teal-700'
                                 : netVal < 0
@@ -3539,16 +3305,16 @@ export function LainLainView({
                               ? `+${formatNumberID(netVal)}`
                               : formatNumberID(netVal)}
                           </td>
-                          <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-bold text-slate-900">
+                          <td className="py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900">
                             {formatNumberID(monVal)}
                           </td>
-                          <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-bold text-[#0f5c63]">
+                          <td className="py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-[#0f5c63]">
                             {formatNumberID(tpkVal)}
                           </td>
-                          <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-bold text-[#0f5c63]">
+                          <td className="py-3 px-3.5 text-right whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-extrabold text-[#0f5c63]">
                             {formatRupiah(tpkOsVal)}
                           </td>
-                          <td className="py-2 px-2.5 whitespace-nowrap font-mono tabular-nums font-bold">
+                          <td className="py-3 px-3.5 text-right whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold">
                             <span
                               className={getParColorClass(parSigned.naikAgt)}
                             >
@@ -3564,7 +3330,7 @@ export function LainLainView({
                               {formatSignedRupiah(parSigned.naikOs)}
                             </span>
                           </td>
-                          <td className="py-2 px-2.5 whitespace-nowrap font-mono tabular-nums font-bold">
+                          <td className="py-3 px-3.5 text-right whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold">
                             <span
                               className={getParColorClass(parSigned.turunAgt)}
                             >
@@ -3580,7 +3346,7 @@ export function LainLainView({
                               {formatSignedRupiah(parSigned.turunOs)}
                             </span>
                           </td>
-                          <td className="py-2 px-2.5 text-right whitespace-nowrap font-mono tabular-nums font-extrabold">
+                          <td className="py-3 px-3.5 text-right whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-extrabold">
                             <span className={getParColorClass(netParAgt)}>
                               {formatSignedCount(netParAgt)} Agt
                             </span>
@@ -3592,7 +3358,7 @@ export function LainLainView({
                               {formatSignedRupiah(netParOs)}
                             </span>
                           </td>
-                          <td className="py-2 px-2.5 text-slate-600 max-w-[240px]">
+                          <td className="py-3 px-3 text-center text-slate-600 max-w-[240px]">
                             <div
                               className="truncate"
                               title={item.rencanaTarget || '-'}
@@ -3838,27 +3604,18 @@ export function LainLainView({
                   <tr>
                     <td
                       colSpan={2}
-                      className="py-2.5 px-2.5 text-left whitespace-nowrap sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark"
+                      className="py-3.5 px-3 text-center text-xs sm:text-[13px] whitespace-nowrap sticky left-0 z-30 bg-[#08383d] border-r border-cyan-800/70 sticky-col-shadow-dark"
                     >
-                      {selectedWeekFilter !== 'ALL'
-                        ? `TOTAL Mgg ${selectedWeekFilter} (${managerSentTargets.length})`
-                        : datePresetFilter === 'THIS_WEEK'
-                        ? `TOTAL Minggu Ini (${managerSentTargets.length})`
-                        : datePresetFilter === 'LAST_WEEK'
-                        ? `TOTAL Minggu Lalu (${managerSentTargets.length})`
-                        : datePresetFilter === 'CUSTOM_DATE' &&
-                          customFilterRange
-                        ? `TOTAL Sen–Jum (${managerSentTargets.length})`
-                        : `TOTAL (${managerSentTargets.length})`}
+                      TOTAL ({managerSentTargets.length})
                     </td>
-                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums">
+                    <td className="py-3.5 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em]">
                       {formatNumberID(managerTotals.am)}
                     </td>
-                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums">
+                    <td className="py-3.5 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em]">
                       {formatNumberID(managerTotals.ak)}
                     </td>
                     <td
-                      className={`py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums ${
+                      className={`py-3.5 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] ${
                         managerTotals.net > 0
                           ? 'text-teal-300'
                           : managerTotals.net < 0
@@ -3870,16 +3627,16 @@ export function LainLainView({
                         ? `+${formatNumberID(managerTotals.net)}`
                         : formatNumberID(managerTotals.net)}
                     </td>
-                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums">
+                    <td className="py-3.5 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em]">
                       {formatNumberID(managerTotals.monitoring)}
                     </td>
-                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums text-teal-300">
+                    <td className="py-3.5 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] text-teal-300">
                       {formatNumberID(managerTotals.tpk)}
                     </td>
-                    <td className="py-2.5 px-2.5 text-right whitespace-nowrap font-mono tabular-nums text-teal-300">
+                    <td className="py-3.5 px-3.5 text-right whitespace-nowrap text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] text-teal-300">
                       {formatRupiah(managerTotals.tpkOs)}
                     </td>
-                    <td className="py-2.5 px-2.5 font-mono tabular-nums whitespace-nowrap">
+                    <td className="py-3.5 px-3.5 text-right text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                       <span
                         className={getParColorClass(
                           managerTotals.parNaikAgt,
@@ -3901,7 +3658,7 @@ export function LainLainView({
                         {formatSignedRupiah(managerTotals.parNaikOs)}
                       </span>
                     </td>
-                    <td className="py-2.5 px-2.5 font-mono tabular-nums whitespace-nowrap">
+                    <td className="py-3.5 px-3.5 text-right text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                       <span
                         className={getParColorClass(
                           managerTotals.parTurunAgt,
@@ -3923,7 +3680,7 @@ export function LainLainView({
                         {formatSignedRupiah(managerTotals.parTurunOs)}
                       </span>
                     </td>
-                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
+                    <td className="py-3.5 px-3.5 text-right text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] whitespace-nowrap">
                       <span
                         className={getParColorClass(
                           managerTotals.netParAgt,
@@ -3945,9 +3702,9 @@ export function LainLainView({
                         {formatSignedRupiah(managerTotals.netParOs)}
                       </span>
                     </td>
-                    <td className="py-2.5 px-2.5 text-cyan-200">—</td>
+                    <td className="py-3.5 px-3 text-center text-cyan-200">—</td>
                     {!readOnly && (
-                      <td className="py-2.5 px-2.5 text-center text-cyan-200">
+                      <td className="py-3.5 px-3 text-center text-cyan-200">
                         —
                       </td>
                     )}

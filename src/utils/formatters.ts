@@ -347,6 +347,21 @@ export function formatIsoDateToDisplayLabel(isoDate: string): string {
 }
 
 /**
+ * Mengekstrak tanggal ISO YYYY-MM-DD dari nilai tanggal Excel/teks secara konsisten.
+ */
+export function extractExcelDateIso(val: unknown): string | null {
+  const parsed = parseAndFormatDateParts(val);
+  if (!parsed) return null;
+  const m = parsed.dateLabel.match(/^(\d{2})\s+([A-Za-z]{3})\s+(\d{4})$/);
+  if (!m) return null;
+  const day = m[1];
+  const monIdx = ID_SHORT_MONTHS.indexOf(m[2]);
+  const year = m[3];
+  if (monIdx < 0) return null;
+  return `${year}-${String(monIdx + 1).padStart(2, '0')}-${day}`;
+}
+
+/**
  * Memeriksa apakah nilai tanggal Excel/teks cocok dengan tanggal kalender terpilih (format ISO YYYY-MM-DD).
  * Mendukung serial date Excel, Date, YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY, DD MMM YYYY,
  * format hari+tanggal ("Kamis, 10 Des 2026"), maupun tanggal tanpa tahun ("10/12" / "10 Des").

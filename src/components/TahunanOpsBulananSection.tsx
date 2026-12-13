@@ -28,6 +28,29 @@ interface TahunanOpsBulananSectionProps {
   staffFilterCandidates?: string[] | null;
 }
 
+const OPS_AXIS_TICK_MUTED = {
+  fontSize: 11,
+  fill: '#64748b',
+  fontFamily: 'Plus Jakarta Sans',
+};
+const OPS_AXIS_TICK_DARK = {
+  fontSize: 11,
+  fill: '#0f172a',
+  fontWeight: 700,
+  fontFamily: 'Plus Jakarta Sans',
+};
+const OPS_AXIS_TICK_SLATE = {
+  fontSize: 11,
+  fill: '#334155',
+  fontWeight: 600,
+  fontFamily: 'Plus Jakarta Sans',
+};
+const OPS_AXIS_LINE = { stroke: '#cbd5e1' };
+
+function formatOpsAxisNumber(v: number | string): string {
+  return formatNumberID(Number(v));
+}
+
 // Pemetaan kolom sheet SPL (rentang kolom A=0 sampai AG=32, Baris 1 Header, Baris 2+ Data Staf)
 const SPL_MAX_COL_COUNT = 33; // A (0) .. AG (32)
 
@@ -549,12 +572,8 @@ export function TahunanOpsBulananSection({
                     />
                     <XAxis
                       type="number"
-                      tickFormatter={(v: number) => formatNumberID(v)}
-                      tick={{
-                        fontSize: 11,
-                        fill: '#64748b',
-                        fontFamily: 'Plus Jakarta Sans',
-                      }}
+                      tickFormatter={formatOpsAxisNumber}
+                      tick={OPS_AXIS_TICK_MUTED}
                       axisLine={false}
                       tickLine={false}
                     />
@@ -562,13 +581,8 @@ export function TahunanOpsBulananSection({
                       type="category"
                       dataKey="name"
                       width={74}
-                      tick={{
-                        fontSize: 11,
-                        fill: '#0f172a',
-                        fontWeight: 700,
-                        fontFamily: 'Plus Jakarta Sans',
-                      }}
-                      axisLine={{ stroke: '#cbd5e1' }}
+                      tick={OPS_AXIS_TICK_DARK}
+                      axisLine={OPS_AXIS_LINE}
                       tickLine={false}
                     />
                     <Tooltip
@@ -649,24 +663,15 @@ export function TahunanOpsBulananSection({
                       />
                       <XAxis
                         dataKey="name"
-                        tick={{
-                          fontSize: 11,
-                          fill: '#334155',
-                          fontWeight: 600,
-                          fontFamily: 'Plus Jakarta Sans',
-                        }}
-                        axisLine={{ stroke: '#cbd5e1' }}
+                        tick={OPS_AXIS_TICK_SLATE}
+                        axisLine={OPS_AXIS_LINE}
                         tickLine={false}
                         interval={0}
                       />
                       <YAxis
                         width={52}
-                        tickFormatter={(v: number) => formatNumberID(v)}
-                        tick={{
-                          fontSize: 11,
-                          fill: '#64748b',
-                          fontFamily: 'Plus Jakarta Sans',
-                        }}
+                        tickFormatter={formatOpsAxisNumber}
+                        tick={OPS_AXIS_TICK_MUTED}
                         axisLine={false}
                         tickLine={false}
                       />

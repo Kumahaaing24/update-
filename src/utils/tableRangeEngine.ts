@@ -66,6 +66,7 @@ const ORDERED_STANDARD_SHEETS: ReadonlyArray<keyof ExcelSheetsMap> = [
   'LAIN-LAIN',
   'SPL',
   'CTAP',
+  'MASTER',
 ];
 
 export function getAvailableSheetOptions(
