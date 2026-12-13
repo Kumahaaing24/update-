@@ -1186,8 +1186,8 @@ export function ProgresKlasemenSection({
     return { resolve, entries: list };
   }, [sheets, period, annualProgressData, effectiveTahunanConfig]);
 
-  // Pelengkap metrik kinerja (Poin, OS Perubahan/Delinkuensi, Net Anggota, TPK, PAR Selesai, Monitoring)
-  // KHUSUS dari sheet REKAP STAF pada file Progres Tahunan yang sama (tanpa fallback file bulanan)
+  // Pelengkap metrik kinerja (Poin dari kolom M, OS Perubahan/Delinkuensi, Net Anggota, TPK, PAR Selesai, Monitoring)
+  // KHUSUS dari sheet REKAP STAF pada file Progres Tahunan yang sama (header baris ke-2, data mulai baris ke-3, tanpa fallback file/sheet bulanan)
   const annualRekapStafLookup = useMemo(() => {
     interface AnnualRekapMetrics {
       normName: string;
@@ -1221,67 +1221,75 @@ export function ProgresKlasemenSection({
       ? annualProgressData.rekapStafTableRows
       : [];
 
-    const findColIdx = (candidates: string[]): number => {
-      for (const cand of candidates) {
-        const normCand = normalizeHeaderKey(cand);
-        const exact = headers.findIndex((h) => h === normCand);
-        if (exact >= 0) return exact;
+    const findColIdx = (candidates: string[], fallbackIdx = -1): number => {
+      if (headers.length > 0) {
+        for (const cand of candidates) {
+          const normCand = normalizeHeaderKey(cand);
+          const exact = headers.findIndex((h) => h === normCand);
+          if (exact >= 0) return exact;
+        }
       }
-      return -1;
+      return fallbackIdx;
     };
 
-    if (headers.length > 0 && tableRows.length > 0) {
-      const nameIdx = findColIdx([
-        'NAMA STAF',
-        'NAMA STAF LAPANG',
-        'NAMA OFFICER',
-        'OFFICER NAME',
-        'STAF',
-        'NAMA',
-      ]);
-      const poinIdx = findColIdx(['TOTAL POIN', 'POIN', 'JUMLAH POIN']);
-      const delinqIdx = findColIdx([
-        'PERUBAHAN OS PAR',
-        'OS PERUBAHAN',
-        'PERUBAHAN OS',
-        'DELINKUENSI',
-      ]);
-      const netAgtIdx = findColIdx([
-        'NET ANGGOTA',
-        'NET AGT',
-        'PERTUMBUHAN ANGGOTA',
-      ]);
-      const parBaruIdx = findColIdx(['PAR BARU']);
-      const osBerkurangIdx = findColIdx(['OS BERKURANG']);
-      const parSelesaiIdx = findColIdx(['PAR SELESAI']);
-      const nonUmumIdx = findColIdx(['NON UMUM']);
-      const tpkIdx = findColIdx([
-        'TPK',
-        'JML TPK',
-        'JUMLAH TPK',
-        'KLIEN TPK',
-        'JUMLAH KLIEN TPK',
-        'JML KLIEN TPK',
-        'CLIENT TPK',
-      ]);
-      const osTpkIdx = findColIdx(['OS POKOK TPK', 'POKOK TPK', 'OS TPK']);
-      const monIdx = findColIdx([
-        'JUMLAH MONITORING',
-        'JML MONITORING',
-        'MONITORING',
-      ]);
+    if (tableRows.length > 0) {
+      const COL_A_NAME_IDX = 0; // Kolom A — Nama Staf pada sheet REKAP STAF
+      const COL_M_POIN_IDX = 12; // Kolom M — Poin Staf pada sheet REKAP STAF
 
-      const resolvedNameIdx = nameIdx >= 0 ? nameIdx : 0;
+      const parBaruIdx = findColIdx(['PAR BARU'], 2);
+      const osBerkurangIdx = findColIdx(['OS BERKURANG'], 3);
+      const parSelesaiIdx = findColIdx(['PAR SELESAI'], 4);
+      const delinqIdx = findColIdx(
+        [
+          'PERUBAHAN OS PAR',
+          'OS PERUBAHAN',
+          'PERUBAHAN OS',
+          'DELINKUENSI',
+        ],
+        5
+      );
+      const nonUmumIdx = findColIdx(['NON UMUM'], 6);
+      const tpkIdx = findColIdx(
+        [
+          'TPK',
+          'JML TPK',
+          'JUMLAH TPK',
+          'KLIEN TPK',
+          'JUMLAH KLIEN TPK',
+          'JML KLIEN TPK',
+          'CLIENT TPK',
+        ],
+        7
+      );
+      const osTpkIdx = findColIdx(['OS POKOK TPK', 'POKOK TPK', 'OS TPK'], 8);
+      const netAgtIdx = findColIdx(
+        ['NET ANGGOTA', 'NET AGT', 'PERTUMBUHAN ANGGOTA'],
+        9
+      );
+      const monIdx = findColIdx(
+        ['JUMLAH MONITORING', 'JML MONITORING', 'MONITORING'],
+        10
+      );
+
       const readNum = (cols: (string | number)[], idx: number): number =>
         idx >= 0 && idx < cols.length ? parseNumericValue(cols[idx]) : 0;
 
       tableRows.forEach((tr) => {
+        // Data staf pada sheet REKAP STAF dimulai dari baris ke-3
+        if (typeof tr.rowIndex === 'number' && tr.rowIndex > 0 && tr.rowIndex < 3) {
+          return;
+        }
         const cols = Array.isArray(tr.cols) ? tr.cols : [];
-        const rawNama = String(cols[resolvedNameIdx] ?? '')
+        const rawNama = String(cols[COL_A_NAME_IDX] ?? '')
           .replace(/[\r\n]+/g, ' ')
           .replace(/\s+/g, ' ')
           .trim();
-        if (!rawNama || isSummaryRow(rawNama) || isSplNonStaffHeader(rawNama)) {
+        if (
+          !rawNama ||
+          rawNama === '-' ||
+          isSummaryRow(rawNama) ||
+          isSplNonStaffHeader(rawNama)
+        ) {
           return;
         }
         const normName = normalizeStaffName(rawNama);
@@ -1289,7 +1297,8 @@ export function ProgresKlasemenSection({
 
         const entry: AnnualRekapMetrics = {
           normName,
-          poin: readNum(cols, poinIdx),
+          // Poin dibaca langsung & murni dari kolom M (index 12) sheet REKAP STAF file Tahunan
+          poin: readNum(cols, COL_M_POIN_IDX),
           delinkuensi: readNum(cols, delinqIdx),
           netAnggota: readNum(cols, netAgtIdx),
           parBaru: readNum(cols, parBaruIdx),
@@ -1305,28 +1314,6 @@ export function ProgresKlasemenSection({
           exactMap.set(normName, entry);
           list.push(entry);
         }
-      });
-    } else if (Array.isArray(annualProgressData.rekapStafRows)) {
-      annualProgressData.rekapStafRows.forEach((rs) => {
-        const rawNama = String(rs.staffName || '').trim();
-        if (!rawNama || isSummaryRow(rawNama)) return;
-        const normName = normalizeStaffName(rawNama);
-        if (!normName || normName === '-' || exactMap.has(normName)) return;
-        const entry: AnnualRekapMetrics = {
-          normName,
-          poin: Number(rs.totalPoin || 0),
-          delinkuensi: Number(rs.osPerubahan || 0),
-          netAnggota: Number(rs.netAnggota || 0),
-          parBaru: Number(rs.parBaru || 0),
-          osBerkurang: Number(rs.osBerkurang || 0),
-          parSelesai: Number(rs.parSelesai || 0),
-          nonUmum: Number(rs.nonUmum || 0),
-          tpkCount: Number(rs.tpk || 0),
-          osPokokTpk: Number(rs.osPokokTpk || 0),
-          monitoringCount: Number(rs.jumlahMonitoring || 0),
-        };
-        exactMap.set(normName, entry);
-        list.push(entry);
       });
     }
 

@@ -2288,161 +2288,169 @@ export function ProgresView({
         </div>
       </div>
 
-      {/* 1. 4 Kartu Ringkasan Evaluasi (Total Poin, OS Perubahan, Net Anggota, OS Pokok TPK) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {/* Total Poin */}
-        <div className="min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-teal-600 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
-              Total Poin
-            </span>
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-teal-50 text-teal-600 flex items-center justify-center shrink-0">
-              <Award className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
-            </div>
-          </div>
-          <div className="min-w-0">
-            <div className="text-lg sm:text-2xl font-extrabold font-mono tabular-nums text-teal-700 leading-tight break-words">
-              {formatNumberID(sumPoin)}
-            </div>
-            <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
-              Akumulasi poin kinerja
-            </div>
-          </div>
-        </div>
-
-        {/* OS Perubahan (Dinamis: Minus/Nol = Emerald + TrendingDown, Positif = Rose + TrendingUp) */}
-        <div
-          className={`min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2 ${
-            sumOsPerubahan > 0 ? 'border-l-rose-500' : 'border-l-emerald-500'
-          }`}
-        >
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
-              OS Perubahan
-            </span>
-            <div
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                sumOsPerubahan > 0
-                  ? 'bg-rose-50 text-rose-600'
-                  : 'bg-emerald-50 text-emerald-600'
-              }`}
-            >
-              {sumOsPerubahan > 0 ? (
-                <TrendingUp className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
-              ) : (
-                <TrendingDown className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
-              )}
-            </div>
-          </div>
-          <div className="min-w-0">
-            <div
-              className={`text-sm sm:text-lg lg:text-xl font-extrabold font-mono tabular-nums leading-tight break-words ${
-                sumOsPerubahan > 0 ? 'text-rose-600' : 'text-emerald-600'
-              }`}
-            >
-              {sumOsPerubahan > 0 ? '+' : ''}
-              {formatRupiah(sumOsPerubahan)}
-            </div>
-            <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
-              {sumOsPerubahan > 0 ? 'PAR naik' : 'PAR turun (positif)'}
-            </div>
-          </div>
-        </div>
-
-        {/* Net Anggota (Dinamis: Minus = Rose, Positif/Nol = Emerald) */}
-        <div
-          className={`min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2 ${
-            sumAgt < 0 ? 'border-l-rose-500' : 'border-l-emerald-500'
-          }`}
-        >
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
-              Net Anggota
-            </span>
-            <div
-              className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                sumAgt < 0
-                  ? 'bg-rose-50 text-rose-600'
-                  : 'bg-emerald-50 text-emerald-600'
-              }`}
-            >
-              <Users className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
-            </div>
-          </div>
-          <div className="min-w-0">
-            <div
-              className={`text-lg sm:text-2xl font-extrabold font-mono tabular-nums leading-tight break-words ${
-                sumAgt < 0 ? 'text-rose-600' : 'text-emerald-600'
-              }`}
-            >
-              {sumAgt > 0 ? '+' : ''}
-              {formatNumberID(sumAgt)} Agt
-            </div>
-            <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
-              Pertumbuhan bersih
-            </div>
-          </div>
-        </div>
-
-        {/* OS Pokok TPK */}
-        <div className="min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-sky-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
-              OS Pokok TPK
-            </span>
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
-              <Wallet className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
-            </div>
-          </div>
-          <div className="min-w-0">
-            <div className="text-sm sm:text-lg lg:text-xl font-extrabold font-mono tabular-nums text-slate-900 leading-tight break-words">
-              {formatRupiah(sumOsTpk)}
-            </div>
-            <div className="text-[11px] text-slate-500 font-semibold mt-1 leading-snug tabular-nums">
-              {formatNumberID(sumTpkSummary.clientCount)} Klien TPK
-              {sumTpkSummary.accountCount > 0 && (
-                <span className="text-slate-400 font-medium">
-                  {' '}· {formatNumberID(sumTpkSummary.accountCount)} Rek
+      {(() => {
+        const evaluationSummaryCards = (
+          /* 4 Kartu Ringkasan Evaluasi (Total Poin, OS Perubahan, Net Anggota, OS Pokok TPK) */
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {/* Total Poin */}
+            <div className="min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-teal-600 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
+                  Total Poin
                 </span>
-              )}
+                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-teal-50 text-teal-600 flex items-center justify-center shrink-0">
+                  <Award className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-lg sm:text-2xl font-extrabold font-mono tabular-nums text-teal-700 leading-tight break-words">
+                  {formatNumberID(sumPoin)}
+                </div>
+                <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
+                  Akumulasi poin kinerja
+                </div>
+              </div>
+            </div>
+
+            {/* OS Perubahan (Dinamis: Minus/Nol = Emerald + TrendingDown, Positif = Rose + TrendingUp) */}
+            <div
+              className={`min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2 ${
+                sumOsPerubahan > 0 ? 'border-l-rose-500' : 'border-l-emerald-500'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
+                  OS Perubahan
+                </span>
+                <div
+                  className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                    sumOsPerubahan > 0
+                      ? 'bg-rose-50 text-rose-600'
+                      : 'bg-emerald-50 text-emerald-600'
+                  }`}
+                >
+                  {sumOsPerubahan > 0 ? (
+                    <TrendingUp className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                  ) : (
+                    <TrendingDown className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                  )}
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div
+                  className={`text-sm sm:text-lg lg:text-xl font-extrabold font-mono tabular-nums leading-tight break-words ${
+                    sumOsPerubahan > 0 ? 'text-rose-600' : 'text-emerald-600'
+                  }`}
+                >
+                  {sumOsPerubahan > 0 ? '+' : ''}
+                  {formatRupiah(sumOsPerubahan)}
+                </div>
+                <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
+                  {sumOsPerubahan > 0 ? 'PAR naik' : 'PAR turun (positif)'}
+                </div>
+              </div>
+            </div>
+
+            {/* Net Anggota (Dinamis: Minus = Rose, Positif/Nol = Emerald) */}
+            <div
+              className={`min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2 ${
+                sumAgt < 0 ? 'border-l-rose-500' : 'border-l-emerald-500'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
+                  Net Anggota
+                </span>
+                <div
+                  className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                    sumAgt < 0
+                      ? 'bg-rose-50 text-rose-600'
+                      : 'bg-emerald-50 text-emerald-600'
+                  }`}
+                >
+                  <Users className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div
+                  className={`text-lg sm:text-2xl font-extrabold font-mono tabular-nums leading-tight break-words ${
+                    sumAgt < 0 ? 'text-rose-600' : 'text-emerald-600'
+                  }`}
+                >
+                  {sumAgt > 0 ? '+' : ''}
+                  {formatNumberID(sumAgt)} Agt
+                </div>
+                <div className="text-[11px] text-slate-400 font-medium mt-1 leading-snug">
+                  Pertumbuhan bersih
+                </div>
+              </div>
+            </div>
+
+            {/* OS Pokok TPK */}
+            <div className="min-w-0 bg-white p-3.5 sm:p-4 rounded-xl border border-slate-200 border-l-4 border-l-sky-500 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-[11px] sm:text-xs font-semibold text-slate-500 leading-snug">
+                  OS Pokok TPK
+                </span>
+                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+                  <Wallet className="w-4 h-4 sm:w-[18px] sm:h-[18px]" />
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm sm:text-lg lg:text-xl font-extrabold font-mono tabular-nums text-slate-900 leading-tight break-words">
+                  {formatRupiah(sumOsTpk)}
+                </div>
+                <div className="text-[11px] text-slate-500 font-semibold mt-1 leading-snug tabular-nums">
+                  {formatNumberID(sumTpkSummary.clientCount)} Klien TPK
+                  {sumTpkSummary.accountCount > 0 && (
+                    <span className="text-slate-400 font-medium">
+                      {' '}· {formatNumberID(sumTpkSummary.accountCount)} Rek
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-      </div>
+        );
 
-      {period === 'BULANAN' && (
-        <ProgresKlasemenSection
-          sheets={sheets}
-          profile={profile}
-          period="BULANAN"
-          sourceSheetName={effectiveSheetName}
-          bulananConfig={effectiveTablePeriodConfig}
-          tahunanConfig={effectiveTahunanConfig}
-          activeLoggedInStaff={activeLoggedInStaff}
-          onOpenStaffDetail={handleOpenBulananStaffDetail}
-          canOpenStaffDetail={canOpenBulananStaffDetail}
-          getActiveMissionCount={getBulananActiveMissionCount}
-          isStaffDetailOpen={Boolean(selectedBulananStaff)}
-          onFullscreenOrientationChange={setIsKlasemenCssLandscape}
-        />
-      )}
+        if (period === 'BULANAN') {
+          return (
+            <>
+              {evaluationSummaryCards}
+              <ProgresKlasemenSection
+                sheets={sheets}
+                profile={profile}
+                period="BULANAN"
+                sourceSheetName={effectiveSheetName}
+                bulananConfig={effectiveTablePeriodConfig}
+                tahunanConfig={effectiveTahunanConfig}
+                activeLoggedInStaff={activeLoggedInStaff}
+                onOpenStaffDetail={handleOpenBulananStaffDetail}
+                canOpenStaffDetail={canOpenBulananStaffDetail}
+                getActiveMissionCount={getBulananActiveMissionCount}
+                isStaffDetailOpen={Boolean(selectedBulananStaff)}
+                onFullscreenOrientationChange={setIsKlasemenCssLandscape}
+              />
+            </>
+          );
+        }
 
-      {period === 'TAHUNAN' && (
-        <div className="space-y-5">
-          {tahunanData.staffList.length === 0 ? (
-            !annualProgressData?.fileName ? (
-              <div className="rounded-2xl bg-[#004d4d] text-white p-8 text-center space-y-2 shadow-sm">
-                <div className="text-base font-extrabold">
-                  Posisi Akhir Cabang
+        return (
+          <div className="space-y-5">
+            {tahunanData.staffList.length === 0 ? (
+              !annualProgressData?.fileName ? (
+                <div className="rounded-2xl bg-[#004d4d] text-white p-8 text-center space-y-2 shadow-sm">
+                  <div className="text-base font-extrabold">
+                    Posisi Akhir Cabang
+                  </div>
+                  <p className="text-xs sm:text-sm text-teal-100/90 max-w-md mx-auto">
+                    Belum ada data Posisi Akhir Cabang dari sheet SPL pada file Progres Tahunan. Silakan unggah file Progres Tahunan pada menu Pengaturan → Upload Data.
+                  </p>
                 </div>
-                <p className="text-xs sm:text-sm text-teal-100/90 max-w-md mx-auto">
-                  Belum ada data Posisi Akhir Cabang dari sheet SPL pada file Progres Tahunan. Silakan unggah file Progres Tahunan pada menu Pengaturan → Upload Data.
-                </p>
-              </div>
-            ) : null
-          ) : (
-            /* 1. Posisi Akhir Cabang / Posisi Akhir Saya */
-            <div className="space-y-3">
+              ) : null
+            ) : (
+              /* 1. Posisi Akhir Cabang / Posisi Akhir Saya */
+              <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="text-base sm:text-lg font-extrabold text-[#004d4d] tracking-tight">
                     {isStaffMode
@@ -2561,33 +2569,37 @@ export function ProgresView({
                   })()}
                 </div>
               </div>
-          )}
+            )}
 
-          {/* 1b. Analisa Pergerakan Progres Tahunan (Antar-Bulan JANUARI–DESEMBER) */}
-          <AnnualProgressAnalyticsSection
-            annualProgressData={annualProgressData}
-            isStaffMode={isStaffMode}
-            staffFilterName={staffFilterName || ''}
-          />
+            {/* 1a. 4 Kartu Ringkasan Evaluasi di bawah Posisi Akhir Cabang */}
+            {evaluationSummaryCards}
 
-          {/* 2. Klasemen Tahunan Terpadu (berbasis sheet SPL & REKAP STAF pada file Progres Tahunan) */}
-          <ProgresKlasemenSection
-            sheets={sheets}
-            annualProgressData={annualProgressData}
-            profile={profile}
-            period="TAHUNAN"
-            sourceSheetName={effectiveSheetName}
-            bulananConfig={effectiveBulananConfig}
-            tahunanConfig={rawEffectiveTahunanConfig}
-            activeLoggedInStaff={activeLoggedInStaff}
-            onOpenStaffDetail={handleOpenTahunanStaffDetail}
-            canOpenStaffDetail={canOpenTahunanStaffDetail}
-            getActiveMissionCount={getActiveMissionCount}
-            isStaffDetailOpen={Boolean(selectedTahunanStaff)}
-            onFullscreenOrientationChange={setIsKlasemenCssLandscape}
-          />
-        </div>
-      )}
+            {/* 1b. Analisa Pergerakan Progres Tahunan (Antar-Bulan JANUARI–DESEMBER) */}
+            <AnnualProgressAnalyticsSection
+              annualProgressData={annualProgressData}
+              isStaffMode={isStaffMode}
+              staffFilterName={staffFilterName || ''}
+            />
+
+            {/* 2. Klasemen Tahunan Terpadu (berbasis sheet SPL & REKAP STAF pada file Progres Tahunan) */}
+            <ProgresKlasemenSection
+              sheets={sheets}
+              annualProgressData={annualProgressData}
+              profile={profile}
+              period="TAHUNAN"
+              sourceSheetName={effectiveSheetName}
+              bulananConfig={effectiveBulananConfig}
+              tahunanConfig={rawEffectiveTahunanConfig}
+              activeLoggedInStaff={activeLoggedInStaff}
+              onOpenStaffDetail={handleOpenTahunanStaffDetail}
+              canOpenStaffDetail={canOpenTahunanStaffDetail}
+              getActiveMissionCount={getActiveMissionCount}
+              isStaffDetailOpen={Boolean(selectedTahunanStaff)}
+              onFullscreenOrientationChange={setIsKlasemenCssLandscape}
+            />
+          </div>
+        );
+      })()}
 
       {/* Tabel Rekap Kinerja Staf */}
       <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 space-y-4">
