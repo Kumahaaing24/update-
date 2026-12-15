@@ -69,6 +69,7 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   approveMemberRequestInCloud,
+  clearDelegateSessionInCloud,
   clearExcelUploadMetadataInCloud,
   clearOperationalReportDataInCloud,
   deleteApprovedMemberInCloud,
@@ -78,14 +79,18 @@ import {
   deleteStaffDirectoryInCloud,
   deleteStaffEmailClaimInCloud,
   deleteStaffTargetInCloud,
+  enqueuePendingStaffTarget,
+  ensureDelegateSessionInCloud,
   fetchLatestAdmAndLogsFromCloud,
   fetchMonitoringCompletedRegistryFromCloud,
   fetchStaffDirectoryByNikInCloud,
   findStaffDirectoryByEmailInCloud,
   flushAdmSyncQueue,
+  flushPendingStaffTargets,
   getManagerAssignedTargetDocId,
   getPendingAdmEntriesMap,
   getPendingAdmSyncCount,
+  getPendingStaffTargets,
   getStaffDirectoryDocId,
   getStaffMissionDocId,
   hasGoogleEmailIndexForStaffInCloud,
@@ -158,6 +163,7 @@ import type {
   StaffMissionBoard,
   StaffMissionItem,
   StaffTargetReport,
+  StaffTargetSnapshot,
   TableCustomizationEntry,
   TableCustomizationsMap,
   ToastMessage,
@@ -176,6 +182,7 @@ import {
 import { normalizeAccessCode, normalizeNikText } from './utils/authCrypto';
 import {
   detectWorkweekForDate,
+  formatDateKey,
   formatIndonesianFullDate,
   formatMonthKey,
   formatWeekSlotLabel,
@@ -1488,6 +1495,45 @@ export default function App() {
   const emitRichNotificationRef = useRef(emitRichNotification);
   emitRichNotificationRef.current = emitRichNotification;
 
+  const emitInAppOnlyNotification = useCallback(
+    (params: {
+      kind: FloatingNotificationItem['kind'];
+      badge: string;
+      title: string;
+      message: string;
+      actionLabel?: string;
+      targetView?: ViewId;
+      targetSection?: SettingsSection;
+      soundOverride?: NotificationSettings['sound'];
+    }) => {
+      const activeSound = params.soundOverride ?? notificationSettings.sound;
+      const id = Date.now() + Math.floor(Math.random() * 1000);
+      setFloatingNotif({
+        id,
+        kind: params.kind,
+        badge: params.badge,
+        title: params.title,
+        message: params.message,
+        soundLabel: getNotificationSoundLabel(activeSound),
+        actionLabel: params.actionLabel,
+        targetView: params.targetView,
+        targetSection: params.targetSection,
+      });
+
+      if (floatingNotifTimerRef.current) {
+        window.clearTimeout(floatingNotifTimerRef.current);
+      }
+      floatingNotifTimerRef.current = window.setTimeout(() => {
+        setFloatingNotif((prev) => (prev?.id === id ? null : prev));
+      }, 9000);
+
+      void playNotificationSound(activeSound);
+    },
+    [notificationSettings.sound]
+  );
+  const emitInAppOnlyNotificationRef = useRef(emitInAppOnlyNotification);
+  emitInAppOnlyNotificationRef.current = emitInAppOnlyNotification;
+
   // Sync notification sound preferences across installed windows/tabs on device
   useEffect(() => {
     let channel: BroadcastChannel | null = null;
@@ -2742,18 +2788,52 @@ export default function App() {
       )
     : isOwnerRoleProfile && profileMatchesOwnerNik;
 
-  // 3. Branch Data Real-Time Sync (Admin, MSA/FSA Delegate & Approved Members)
+  const isActiveRoleShareCapable = Boolean(
+    !isLoggedOut &&
+      !isTamuProfile(profile) &&
+      !profile.isLocalPreview &&
+      (isCloudManagerCapable ||
+        isMsaOrFsaProfile(profile) ||
+        isAsmenProfile(profile) ||
+        isManagerTitlePosition(profile.position) ||
+        isManagerTitlePosition(profile.role) ||
+        (Boolean(activeOwnerNikNorm) &&
+          normalizeNikText(profile.nik) === activeOwnerNikNorm))
+  );
+
+  // 2d. Pastikan sesi delegate (MSA/FSA, Asmen, atau Manajer Kode Akses) terdaftar di delegateSessions/{uid}
   useEffect(() => {
-    const canReadBranch =
-      cloudUser &&
-      (cloudAccessStatus === 'ADMIN' || cloudAccessStatus === 'APPROVED');
-    if (!canReadBranch) return;
+    if (
+      isLoggedOut ||
+      !activeSyncAuthUid ||
+      !isActiveRoleShareCapable ||
+      isPrimaryBootstrapAdmin
+    ) {
+      return;
+    }
+    const cleanNik = String(profile.nik || '').trim();
+    const cleanName = String(profile.name || '').trim();
+    if (!cleanNik || cleanNik === '-' || !cleanName) return;
+    void ensureDelegateSessionInCloud({
+      nik: cleanNik,
+      name: cleanName,
+    });
+  }, [
+    isLoggedOut,
+    activeSyncAuthUid,
+    isActiveRoleShareCapable,
+    isPrimaryBootstrapAdmin,
+    profile.nik,
+    profile.name,
+  ]);
+
+  // 3a. Real-Time Sync branchSheets/* & PROGRES_TAHUNAN (mendukung Google Auth + Kode Akses)
+  useEffect(() => {
+    if (isLoggedOut || !activeSyncAuthUid) return;
 
     const unsubs: (() => void)[] = [];
 
-    // a. branchConfig/main dikelola oleh listener real-time terpadu bersama admState/checklist & completionLogs di bawah (mendukung Google Auth + Kode Akses + Force Pull & reconnect)
-
-    // b. branchSheets/* (all 7 sheets via explicit get listeners)
+    // b. branchSheets/* (all sheets via explicit get listeners)
     (
       Object.entries(SHEET_DOC_ID_MAP) as [keyof ExcelSheetsMap, string][]
     ).forEach(([sheetKey, docId]) => {
@@ -2894,6 +2974,21 @@ export default function App() {
       )
     );
 
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [isLoggedOut, activeSyncAuthUid, admSyncEpoch]);
+
+  // 3. Branch Data Real-Time Sync (Admin, MSA/FSA Delegate & Approved Members)
+  useEffect(() => {
+    const canReadBranch =
+      cloudUser &&
+      (cloudAccessStatus === 'ADMIN' || cloudAccessStatus === 'APPROVED');
+    if (!canReadBranch) return;
+
+    const unsubs: (() => void)[] = [];
+
+    // a. branchConfig/main & branchSheets/* dikelola oleh listener real-time terpadu di atas/bawah (mendukung Google Auth + Kode Akses)
     // c. admState/checklist & d. completionLogs dikelola oleh listener real-time khusus di bawah (mendukung Google Auth + Kode Akses + auto-reconnect PWA)
 
     // e. Manager & MSA/FSA collections: approvedMembers, accessRequests, staffDirectory, branchAccess, staffEmailClaims
@@ -3192,148 +3287,7 @@ export default function App() {
       );
     }
 
-    // f. staffTargets (Drafts milik sendiri + Terkirim ke Manajer)
-    let ownTargetsCache: StaffTargetReport[] = [];
-    let sentTargetsCache: StaffTargetReport[] = [];
-
-    const mergeAndSetTargets = () => {
-      const byId = new Map<string, StaffTargetReport>();
-      for (const item of sentTargetsCache) byId.set(item.id, item);
-      for (const item of ownTargetsCache) byId.set(item.id, item);
-      const merged = Array.from(byId.values());
-      merged.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-      setStaffTargets(merged);
-    };
-
-    const sanitizeParItems = (
-      items: unknown
-    ): ParEstimationEntry[] | undefined => {
-      if (!Array.isArray(items)) return undefined;
-      const cleaned: ParEstimationEntry[] = [];
-      for (const item of items) {
-        if (!item || typeof item !== 'object') continue;
-        const obj = item as Record<string, unknown>;
-        cleaned.push({
-          namaAnggota: String(obj.namaAnggota ?? ''),
-          center: String(obj.center ?? ''),
-          outstanding: String(obj.outstanding ?? ''),
-          keterangan: String(obj.keterangan ?? ''),
-        });
-      }
-      return cleaned;
-    };
-
-    const mapTargetDoc = (d: {
-      id: string;
-      data: () => Record<string, unknown>;
-    }): StaffTargetReport => {
-      const raw = d.data();
-      let ms = timestampToMs(raw.createdAt);
-      if (!ms) {
-        const idMatch = String(raw.id || d.id).match(/^tgt_(\d+)_/);
-        if (idMatch) ms = Number(idMatch[1]) || Date.now();
-      }
-      const createdAtLabel = ms
-        ? new Date(ms).toLocaleDateString('id-ID', {
-            day: '2-digit',
-            month: 'short',
-            year: 'numeric',
-          }) +
-          ', ' +
-          new Date(ms).toLocaleTimeString('id-ID', {
-            hour: '2-digit',
-            minute: '2-digit',
-          })
-        : '-';
-      const parNaikItems = sanitizeParItems(raw.parNaikItems);
-      const parTurunItems = sanitizeParItems(raw.parTurunItems);
-      return {
-        id: String(raw.id || d.id),
-        createdByUid: String(raw.createdByUid || ''),
-        staffName: String(raw.staffName || 'STAF'),
-        staffNik: String(raw.staffNik || '-'),
-        am: String(raw.am || '0'),
-        ak: String(raw.ak || '0'),
-        monitoring: String(raw.monitoring || '0'),
-        tpk: String(raw.tpk || '0'),
-        tpkOs: String(raw.tpkOs || '0'),
-        parNaikAgt: String(raw.parNaikAgt || '0'),
-        parNaikOs: String(raw.parNaikOs || '0'),
-        ...(parNaikItems ? { parNaikItems } : {}),
-        parTurunAgt: String(raw.parTurunAgt || '0'),
-        parTurunOs: String(raw.parTurunOs || '0'),
-        ...(parTurunItems ? { parTurunItems } : {}),
-        netParAgt: String(raw.netParAgt || '0'),
-        netParOs: String(raw.netParOs || '0'),
-        hiddenFromStaff: Boolean(raw.hiddenFromStaff),
-        ...(parseValidWeekSlot(raw.weekSlot)
-          ? { weekSlot: parseValidWeekSlot(raw.weekSlot)! }
-          : {}),
-        ...(typeof raw.weekMonthKey === 'string' && raw.weekMonthKey.trim()
-          ? { weekMonthKey: raw.weekMonthKey.trim() }
-          : {}),
-        ...(typeof raw.weekRangeLabel === 'string' && raw.weekRangeLabel.trim()
-          ? { weekRangeLabel: raw.weekRangeLabel.trim() }
-          : {}),
-        ...(typeof raw.targetDate === 'string' &&
-        /^\d{4}-\d{2}-\d{2}$/.test(raw.targetDate.trim())
-          ? { targetDate: raw.targetDate.trim() }
-          : {}),
-        rencanaTarget: String(raw.rencanaTarget || '-'),
-        status: raw.status === 'SENT' ? 'SENT' : 'DRAFT',
-        sentAtLabel: String(raw.sentAtLabel || ''),
-        createdAtLabel,
-        createdAtMs: ms,
-      };
-    };
-
-    unsubs.push(
-      onSnapshot(
-        query(
-          collection(db, 'staffTargets'),
-          where('createdByUid', '==', cloudUser.uid)
-        ),
-        (snap) => {
-          if (
-            snap.empty &&
-            (snap.metadata.fromCache ||
-              (typeof navigator !== 'undefined' && !navigator.onLine))
-          ) {
-            return;
-          }
-          ownTargetsCache = snap.docs.map(mapTargetDoc);
-          mergeAndSetTargets();
-        },
-        (error) => {
-          handleFirestoreError(error, OperationType.LIST, 'staffTargets');
-        }
-      )
-    );
-
-    if (isCloudManagerCapable || isTamuCloudMember || isFullAccessCloudMember) {
-      unsubs.push(
-        onSnapshot(
-          query(
-            collection(db, 'staffTargets'),
-            where('sentToAdminEmail', '==', BOOTSTRAP_ADMIN_EMAIL)
-          ),
-          (snap) => {
-            if (
-              snap.empty &&
-              (snap.metadata.fromCache ||
-                (typeof navigator !== 'undefined' && !navigator.onLine))
-            ) {
-              return;
-            }
-            sentTargetsCache = snap.docs.map(mapTargetDoc);
-            mergeAndSetTargets();
-          },
-          (error) => {
-            handleFirestoreError(error, OperationType.LIST, 'staffTargets');
-          }
-        )
-      );
-    }
+    // f. staffTargets dikelola oleh listener real-time terpadu (mendukung Google Auth + Kode Akses) di bawah
 
     // g. staffMissions (Misi & Arahan Khusus Manajer Tab Tahunan)
     unsubs.push(
@@ -3920,6 +3874,418 @@ export default function App() {
     recordLastSyncTime,
   ]);
 
+  // 3a-iib. Real-Time Sync Terpadu: staffTargets (mendukung Google Auth + Kode Akses; Staf lihat milik sendiri, Manajer/Delegasi/Tamu/Full lihat seluruh kiriman)
+  const canViewAllBranchTargets = useMemo(
+    () =>
+      isManagerOrAdminForAdmSync ||
+      isCloudManagerCapable ||
+      isTamuCloudMember ||
+      isFullAccessCloudMember ||
+      isTamuProfile(profile) ||
+      profile.accessMode === 'FULL',
+    [
+      isManagerOrAdminForAdmSync,
+      isCloudManagerCapable,
+      isTamuCloudMember,
+      isFullAccessCloudMember,
+      profile,
+    ]
+  );
+
+  useEffect(() => {
+    if (isLoggedOut || !activeSyncAuthUid) return;
+
+    void flushPendingStaffTargets();
+
+    let ownTargetsCache: StaffTargetReport[] = [];
+    let sentTargetsCache: StaffTargetReport[] = [];
+
+    const mergeAndSetTargets = () => {
+      const byId = new Map<string, StaffTargetReport>();
+      for (const item of sentTargetsCache) byId.set(item.id, item);
+      for (const item of ownTargetsCache) byId.set(item.id, item);
+      for (const pendingItem of getPendingStaffTargets()) {
+        if (!byId.has(pendingItem.id)) {
+          byId.set(pendingItem.id, pendingItem);
+        }
+      }
+      const merged = Array.from(byId.values());
+      merged.sort(
+        (a, b) =>
+          (b.lastSubmittedAtMs || b.createdAtMs || 0) -
+          (a.lastSubmittedAtMs || a.createdAtMs || 0)
+      );
+      setStaffTargets(merged);
+    };
+
+    const sanitizeParItems = (
+      items: unknown
+    ): ParEstimationEntry[] | undefined => {
+      if (!Array.isArray(items)) return undefined;
+      const cleaned: ParEstimationEntry[] = [];
+      for (const item of items) {
+        if (!item || typeof item !== 'object') continue;
+        const obj = item as Record<string, unknown>;
+        cleaned.push({
+          namaAnggota: String(obj.namaAnggota ?? ''),
+          center: String(obj.center ?? ''),
+          outstanding: String(obj.outstanding ?? ''),
+          keterangan: String(obj.keterangan ?? ''),
+        });
+      }
+      return cleaned;
+    };
+
+    const sanitizeSnapshotDoc = (
+      rawSnap: unknown
+    ): StaffTargetSnapshot | undefined => {
+      if (!rawSnap || typeof rawSnap !== 'object') return undefined;
+      const obj = rawSnap as Record<string, unknown>;
+      const capturedAtMs =
+        typeof obj.capturedAtMs === 'number' &&
+        Number.isFinite(obj.capturedAtMs) &&
+        obj.capturedAtMs >= 0
+          ? Math.round(obj.capturedAtMs)
+          : undefined;
+      return {
+        am: String(obj.am ?? '0'),
+        ak: String(obj.ak ?? '0'),
+        pu: String(obj.pu ?? '0'),
+        monitoring: String(obj.monitoring ?? '0'),
+        tpk: String(obj.tpk ?? '0'),
+        tpkOs: String(obj.tpkOs ?? '0'),
+        parNaikAgt: String(obj.parNaikAgt ?? '0'),
+        parNaikOs: String(obj.parNaikOs ?? '0'),
+        parTurunAgt: String(obj.parTurunAgt ?? '0'),
+        parTurunOs: String(obj.parTurunOs ?? '0'),
+        netParAgt: String(obj.netParAgt ?? '0'),
+        netParOs: String(obj.netParOs ?? '0'),
+        capturedAtLabel: String(obj.capturedAtLabel ?? '-'),
+        ...(capturedAtMs !== undefined ? { capturedAtMs } : {}),
+      };
+    };
+
+    const mapTargetDoc = (d: {
+      id: string;
+      data: () => Record<string, unknown>;
+    }): StaffTargetReport => {
+      const raw = d.data();
+      let ms = timestampToMs(raw.createdAt);
+      const explicitSubmittedMs =
+        typeof raw.lastSubmittedAtMs === 'number' &&
+        Number.isFinite(raw.lastSubmittedAtMs) &&
+        raw.lastSubmittedAtMs > 0
+          ? Math.round(raw.lastSubmittedAtMs)
+          : 0;
+      if (!ms && explicitSubmittedMs) {
+        ms = explicitSubmittedMs;
+      }
+      if (!ms) {
+        const idMatch = String(raw.id || d.id).match(/^tgt_(\d+)_/);
+        if (idMatch) ms = Number(idMatch[1]) || Date.now();
+      }
+      const effectiveSubmittedMs = explicitSubmittedMs || ms;
+      const createdAtLabel = effectiveSubmittedMs
+        ? new Date(effectiveSubmittedMs).toLocaleDateString('id-ID', {
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+          }) +
+          ', ' +
+          new Date(effectiveSubmittedMs).toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : '-';
+      const parNaikItems = sanitizeParItems(raw.parNaikItems);
+      const parTurunItems = sanitizeParItems(raw.parTurunItems);
+      const previousSnapshot = sanitizeSnapshotDoc(raw.previousSnapshot);
+      const rawSubmittedDateKey =
+        typeof raw.lastSubmittedDateKey === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(raw.lastSubmittedDateKey.trim())
+          ? raw.lastSubmittedDateKey.trim()
+          : effectiveSubmittedMs
+          ? formatDateKey(new Date(effectiveSubmittedMs))
+          : '';
+      return {
+        id: String(raw.id || d.id),
+        createdByUid: String(raw.createdByUid || ''),
+        staffName: String(raw.staffName || 'STAF'),
+        staffNik: String(raw.staffNik || '-'),
+        am: String(raw.am || '0'),
+        ak: String(raw.ak || '0'),
+        pu: String(raw.pu || '0'),
+        monitoring: String(raw.monitoring || '0'),
+        tpk: String(raw.tpk || '0'),
+        tpkOs: String(raw.tpkOs || '0'),
+        parNaikAgt: String(raw.parNaikAgt || '0'),
+        parNaikOs: String(raw.parNaikOs || '0'),
+        ...(parNaikItems ? { parNaikItems } : {}),
+        parTurunAgt: String(raw.parTurunAgt || '0'),
+        parTurunOs: String(raw.parTurunOs || '0'),
+        ...(parTurunItems ? { parTurunItems } : {}),
+        netParAgt: String(raw.netParAgt || '0'),
+        netParOs: String(raw.netParOs || '0'),
+        hiddenFromStaff: Boolean(raw.hiddenFromStaff),
+        ...(parseValidWeekSlot(raw.weekSlot)
+          ? { weekSlot: parseValidWeekSlot(raw.weekSlot)! }
+          : {}),
+        ...(typeof raw.weekMonthKey === 'string' && raw.weekMonthKey.trim()
+          ? { weekMonthKey: raw.weekMonthKey.trim() }
+          : {}),
+        ...(typeof raw.weekRangeLabel === 'string' && raw.weekRangeLabel.trim()
+          ? { weekRangeLabel: raw.weekRangeLabel.trim() }
+          : {}),
+        ...(typeof raw.targetDate === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(raw.targetDate.trim())
+          ? { targetDate: raw.targetDate.trim() }
+          : {}),
+        ...(effectiveSubmittedMs
+          ? { lastSubmittedAtMs: effectiveSubmittedMs }
+          : {}),
+        ...(rawSubmittedDateKey
+          ? { lastSubmittedDateKey: rawSubmittedDateKey }
+          : {}),
+        ...(previousSnapshot ? { previousSnapshot } : {}),
+        rencanaTarget: String(raw.rencanaTarget || '-'),
+        status: raw.status === 'SENT' ? 'SENT' : 'DRAFT',
+        sentAtLabel: String(raw.sentAtLabel || ''),
+        createdAtLabel,
+        createdAtMs: ms,
+      };
+    };
+
+    const unsubs: (() => void)[] = [];
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'staffTargets'),
+          where('createdByUid', '==', activeSyncAuthUid),
+          limit(250)
+        ),
+        (snap) => {
+          if (
+            snap.empty &&
+            (snap.metadata.fromCache ||
+              (typeof navigator !== 'undefined' && !navigator.onLine))
+          ) {
+            return;
+          }
+          ownTargetsCache = snap.docs.map(mapTargetDoc);
+          mergeAndSetTargets();
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, 'staffTargets');
+        }
+      )
+    );
+
+    if (canViewAllBranchTargets) {
+      const MANAGER_SEEN_TARGET_MS_KEY = 'mybranch_mgr_seen_target_ms_v1';
+      let isInitialSentSnap = true;
+      const knownSentTargetVersions = new Map<string, number>();
+
+      const readLastSeenTargetMs = (): number => {
+        try {
+          const raw = localStorage.getItem(MANAGER_SEEN_TARGET_MS_KEY);
+          const parsed = Number(raw || 0);
+          return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+        } catch {
+          return 0;
+        }
+      };
+
+      const writeLastSeenTargetMs = (ms: number) => {
+        if (!Number.isFinite(ms) || ms <= 0) return;
+        try {
+          const prev = readLastSeenTargetMs();
+          if (ms > prev) {
+            localStorage.setItem(MANAGER_SEEN_TARGET_MS_KEY, String(ms));
+          }
+        } catch {
+          // ignore storage quota errors
+        }
+      };
+
+      const isSelfTargetSubmission = (item: StaffTargetReport): boolean => {
+        if (item.createdByUid && item.createdByUid === activeSyncAuthUid) {
+          return true;
+        }
+        const curNik = normalizeNikText(profileRef.current.nik);
+        const itemNik = normalizeNikText(item.staffNik);
+        return Boolean(curNik && itemNik && curNik === itemNik);
+      };
+
+      const isManagerEligibleForInAppTargetNotif = (): boolean => {
+        const curProf = profileRef.current;
+        if (isLoggedOutRef.current || isTamuProfile(curProf) || curProf.isLocalPreview) {
+          return false;
+        }
+        return Boolean(
+          isManagerOrAdminForAdmSync ||
+            isCloudManagerCapable ||
+            isManagerTitlePosition(curProf.position) ||
+            isManagerTitlePosition(curProf.role)
+        );
+      };
+
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'staffTargets'),
+            where('sentToAdminEmail', '==', BOOTSTRAP_ADMIN_EMAIL),
+            limit(500)
+          ),
+          (snap) => {
+            if (
+              snap.empty &&
+              (snap.metadata.fromCache ||
+                (typeof navigator !== 'undefined' && !navigator.onLine))
+            ) {
+              return;
+            }
+            const mapped = snap.docs.map(mapTargetDoc);
+            sentTargetsCache = mapped;
+            mergeAndSetTargets();
+
+            const sentItems = mapped.filter((item) => item.status === 'SENT');
+            const todayKey = formatDateKey(new Date());
+
+            if (isInitialSentSnap) {
+              isInitialSentSnap = false;
+              for (const item of sentItems) {
+                const versionMs = item.lastSubmittedAtMs || item.createdAtMs || 0;
+                knownSentTargetVersions.set(item.id, versionMs);
+              }
+
+              if (isManagerEligibleForInAppTargetNotif()) {
+                const lastSeenMs = readLastSeenTargetMs();
+                const unseenToday = sentItems.filter((item) => {
+                  if (isSelfTargetSubmission(item)) return false;
+                  const versionMs = item.lastSubmittedAtMs || item.createdAtMs || 0;
+                  const dateKey =
+                    item.lastSubmittedDateKey ||
+                    (versionMs ? formatDateKey(new Date(versionMs)) : '');
+                  return dateKey === todayKey && versionMs > lastSeenMs;
+                });
+
+                if (unseenToday.length > 0) {
+                  const maxMs = Math.max(
+                    ...unseenToday.map(
+                      (i) => i.lastSubmittedAtMs || i.createdAtMs || Date.now()
+                    )
+                  );
+                  writeLastSeenTargetMs(maxMs);
+                  const uniqueNames = Array.from(
+                    new Set(
+                      unseenToday.map((i) => i.staffName.trim()).filter(Boolean)
+                    )
+                  );
+                  const previewNames = uniqueNames.slice(0, 4).join(', ');
+                  const extraCount = Math.max(0, uniqueNames.length - 4);
+                  emitInAppOnlyNotificationRef.current({
+                    kind: 'staff',
+                    badge: 'TARGET HARI INI',
+                    title: `${uniqueNames.length} Staf Sudah Input Target Hari Ini`,
+                    message: `${previewNames}${
+                      extraCount > 0 ? ` +${extraCount} staf lainnya` : ''
+                    } sudah mengirim target hari ini.`,
+                    actionLabel: 'Lihat Laporan',
+                    targetView: 'lainlain',
+                  });
+                }
+              }
+              return;
+            }
+
+            const newlyChanged: {
+              item: StaffTargetReport;
+              isUpdate: boolean;
+              versionMs: number;
+            }[] = [];
+
+            for (const item of sentItems) {
+              const versionMs = item.lastSubmittedAtMs || item.createdAtMs || 0;
+              const prevVersion = knownSentTargetVersions.get(item.id);
+              knownSentTargetVersions.set(item.id, versionMs);
+
+              if (isSelfTargetSubmission(item)) continue;
+              if (prevVersion === undefined) {
+                newlyChanged.push({ item, isUpdate: false, versionMs });
+              } else if (versionMs > prevVersion) {
+                newlyChanged.push({ item, isUpdate: true, versionMs });
+              }
+            }
+
+            if (
+              newlyChanged.length > 0 &&
+              isManagerEligibleForInAppTargetNotif()
+            ) {
+              const maxMs = Math.max(
+                ...newlyChanged.map((c) => c.versionMs || Date.now())
+              );
+              writeLastSeenTargetMs(maxMs);
+
+              if (newlyChanged.length === 1) {
+                const { item, isUpdate } = newlyChanged[0];
+                const weekLabel = item.weekSlot ? `Minggu ke-${item.weekSlot}` : '';
+                emitInAppOnlyNotificationRef.current({
+                  kind: 'staff',
+                  badge: isUpdate ? 'UPDATE TARGET STAF' : 'TARGET STAF MASUK',
+                  title: `${item.staffName} ${
+                    isUpdate ? 'Memperbarui' : 'Mengirim'
+                  } Target`,
+                  message: `${weekLabel ? `${weekLabel} · ` : ''}AM ${item.am}, AK ${
+                    item.ak
+                  }, PU ${item.pu || '0'}, Mon ${item.monitoring}, TPK ${
+                    item.tpk
+                  }.`,
+                  actionLabel: 'Lihat Laporan',
+                  targetView: 'lainlain',
+                });
+              } else {
+                const uniqueNames = Array.from(
+                  new Set(
+                    newlyChanged
+                      .map((c) => c.item.staffName.trim())
+                      .filter(Boolean)
+                  )
+                );
+                const previewNames = uniqueNames.slice(0, 4).join(', ');
+                const extraCount = Math.max(0, uniqueNames.length - 4);
+                emitInAppOnlyNotificationRef.current({
+                  kind: 'staff',
+                  badge: 'TARGET STAF MASUK',
+                  title: `${uniqueNames.length} Staf Mengirim Target Baru`,
+                  message: `${previewNames}${
+                    extraCount > 0 ? ` +${extraCount} staf lainnya` : ''
+                  } baru saja mengirim atau memperbarui target hari ini.`,
+                  actionLabel: 'Lihat Laporan',
+                  targetView: 'lainlain',
+                });
+              }
+            }
+          },
+          (error) => {
+            handleFirestoreError(error, OperationType.LIST, 'staffTargets');
+          }
+        )
+      );
+    }
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [
+    isLoggedOut,
+    activeSyncAuthUid,
+    canViewAllBranchTargets,
+    isManagerOrAdminForAdmSync,
+    isCloudManagerCapable,
+    admSyncEpoch,
+  ]);
+
   // 3a-iii. Auto-Reconnect Listener & Flush Retry Queue saat aplikasi kembali aktif (visibilitychange / online)
   useEffect(() => {
     if (isLoggedOut) return;
@@ -3946,13 +4312,18 @@ export default function App() {
             prev === authUser.uid ? prev : authUser.uid
           );
         }
-        const flushRes = await flushAdmSyncQueue();
+        const [flushRes, targetFlushRes] = await Promise.all([
+          flushAdmSyncQueue(),
+          flushPendingStaffTargets(),
+        ]);
         setPendingAdmSyncCount(flushRes.remainingCount);
-        if (flushRes.flushedCount > 0) {
+        const totalFlushed =
+          flushRes.flushedCount + targetFlushRes.flushedCount;
+        if (totalFlushed > 0) {
           recordLastSyncTime();
           showToast(
             'Sinkronisasi Berhasil',
-            `${flushRes.flushedCount} perubahan tertunda berhasil dikirim ke server.`,
+            `${totalFlushed} perubahan tertunda berhasil dikirim ke server.`,
             'success'
           );
         }
@@ -4006,7 +4377,10 @@ export default function App() {
       setActiveSyncAuthUid(authUser.uid);
 
       // Langkah 2 — Kirim Ulang Data Lokal Tertunda (Push) dengan deep sanitize & setDoc merge: true
-      const flushRes = await flushAdmSyncQueue();
+      const [flushRes] = await Promise.all([
+        flushAdmSyncQueue(),
+        flushPendingStaffTargets(),
+      ]);
       setPendingAdmSyncCount(flushRes.remainingCount);
 
       // Langkah 3 — Tarik Paksa Data Terbaru dari Server (Force Pull: ADM, Monitoring, Konfigurasi Cabang, Notifikasi)
@@ -4274,6 +4648,12 @@ export default function App() {
     }
 
     try {
+      await clearDelegateSessionInCloud();
+    } catch {
+      // ignore delegate session cleanup errors
+    }
+
+    try {
       await signOut(auth);
     } catch (err) {
       console.error('Logout signOut error:', err);
@@ -4394,19 +4774,18 @@ export default function App() {
       staffAccessOverrides?: StaffAccessOverridesMap;
       branchName?: string;
     }): Promise<{ ok: boolean; localOnly?: boolean; errorSummary?: string }> => {
-      if (!cloudUser || !isCloudManagerCapable) {
+      if (!isActiveRoleShareCapable) {
         return { ok: true, localOnly: true };
       }
-      try {
-        if (typeof auth.authStateReady === 'function') {
-          await auth.authStateReady();
-        }
-      } catch {
-        // ignore authStateReady errors
-      }
-      const activeAuthUser = auth.currentUser;
-      if (!activeAuthUser) {
+      const activeAuthUser = await ensureFirebaseAuth({ allowAnonymous: true });
+      if (!activeAuthUser?.uid) {
         return { ok: true, localOnly: true };
+      }
+      if (!isPrimaryBootstrapAdmin) {
+        await ensureDelegateSessionInCloud({
+          nik: profile.nik,
+          name: profile.name,
+        });
       }
       const baseProfile = overrides?.profile || profile;
       const usePublishedMeta =
@@ -4496,8 +4875,11 @@ export default function App() {
     },
     [
       cloudUser,
+      isActiveRoleShareCapable,
       isCloudManagerCapable,
       isPrimaryBootstrapAdmin,
+      isPrimaryOwner,
+      ownerConfig.email,
       ownerConfig.name,
       ownerConfig.nik,
       profile,
@@ -5052,8 +5434,15 @@ export default function App() {
       savedAtLabel: formatOfflineTimestamp(nowMs),
     });
 
-    if (cloudUser && isCloudManagerCapable && navigator.onLine) {
+    if (isActiveRoleShareCapable && navigator.onLine) {
       try {
+        await ensureFirebaseAuth({ allowAnonymous: true });
+        if (!isPrimaryBootstrapAdmin) {
+          await ensureDelegateSessionInCloud({
+            nik: profile.nik,
+            name: profile.name,
+          });
+        }
         await deleteAnnualProgressInCloud();
       } catch (err) {
         console.warn('Gagal menghapus PROGRES_TAHUNAN di cloud:', err);
@@ -5080,10 +5469,10 @@ export default function App() {
       return;
     }
 
-    if (!cloudUser || !isCloudManagerCapable) {
+    if (!isActiveRoleShareCapable) {
       showToast(
-        'Hubungkan Akun Google Manajer / MSA / FSA',
-        'Masuk dengan akun Google Manajer, MSA, atau FSA terlebih dahulu agar data tersinkron real-time ke semua staf.',
+        'Akses Terbatas',
+        'Hanya akun Manajer, MSA/FSA, atau Asmen yang dapat membagikan pembaruan data ke seluruh staf.',
         'warning'
       );
       return;
@@ -5101,6 +5490,22 @@ export default function App() {
     setBroadcastError(null);
     setIsBroadcastingResults(true);
     try {
+      const authUser = await ensureFirebaseAuth({ allowAnonymous: true });
+      const activeUid = String(authUser?.uid || cloudUser?.uid || '').trim();
+      if (!activeUid) {
+        throw Object.assign(
+          new Error(
+            'Sesi sinkronisasi cloud belum aktif. Periksa koneksi internet lalu coba Bagikan ke Staf kembali.'
+          ),
+          { code: 'auth/unauthenticated' }
+        );
+      }
+      if (!isPrimaryBootstrapAdmin) {
+        await ensureDelegateSessionInCloud({
+          nik: profile.nik,
+          name: profile.name,
+        });
+      }
       const sharedAtLabel = formatUploadDateTime();
       const shareRevision = Date.now();
       const sharedByName = profile.name || ownerConfig.name;
@@ -5155,7 +5560,7 @@ export default function App() {
       if (hasOperationalData) {
         broadcastTasks.push(
           saveBranchConfigToCloud({
-            uid: cloudUser.uid,
+            uid: activeUid,
             profile: cloudConfigProfile,
             excelData: nextExcel,
             branchNotes,
@@ -5174,7 +5579,7 @@ export default function App() {
             sharedByName,
           }),
           saveBranchSheetsToCloud({
-            uid: cloudUser.uid,
+            uid: activeUid,
             excelData: nextExcel,
           })
         );
@@ -5185,7 +5590,7 @@ export default function App() {
         ) {
           broadcastTasks.push(
             saveAdmChecklistToCloud({
-              uid: cloudUser.uid,
+              uid: activeUid,
               items: finalCarryover.nextChecklist,
             })
           );
@@ -5193,7 +5598,7 @@ export default function App() {
         if (Object.keys(finalCarryover.registryUpserts).length > 0) {
           broadcastTasks.push(
             saveMonitoringCompletedUpsertsToCloud({
-              uid: cloudUser.uid,
+              uid: activeUid,
               upserts: finalCarryover.registryUpserts,
             })
           );
@@ -5203,7 +5608,7 @@ export default function App() {
       if (nextAnnual) {
         broadcastTasks.push(
           saveAnnualProgressToCloud({
-            uid: cloudUser.uid,
+            uid: activeUid,
             annualData: nextAnnual,
           })
         );
@@ -5451,64 +5856,78 @@ export default function App() {
       meta: resetMeta,
     });
 
-    if (cloudUser && isCloudManagerCapable) {
-      const cloudConfigProfile: UserProfile = isPrimaryBootstrapAdmin
-        ? nextProfile
-        : {
-            ...nextProfile,
-            name: ownerConfig.name.toUpperCase(),
-            idTitle: `${ownerConfig.nik} · Manager Cabang`,
-          };
-      const memberUidsToRemove = cloudMembers
-        .filter(
-          (m) =>
-            m.uid !== cloudUser.uid &&
-            m.email?.trim().toLowerCase() !==
-              BOOTSTRAP_ADMIN_EMAIL.toLowerCase() &&
-            normalizeNikText(m.nik) !== ownerNorm
-        )
-        .map((m) => m.uid);
+    if (isActiveRoleShareCapable) {
+      const authUserForClear = await ensureFirebaseAuth({
+        allowAnonymous: true,
+      });
+      const clearUid = String(
+        authUserForClear?.uid || cloudUser?.uid || ''
+      ).trim();
+      if (clearUid) {
+        if (!isPrimaryBootstrapAdmin) {
+          await ensureDelegateSessionInCloud({
+            nik: profile.nik,
+            name: profile.name,
+          });
+        }
+        const cloudConfigProfile: UserProfile = isPrimaryBootstrapAdmin
+          ? nextProfile
+          : {
+              ...nextProfile,
+              name: ownerConfig.name.toUpperCase(),
+              idTitle: `${ownerConfig.nik} · Manager Cabang`,
+            };
+        const memberUidsToRemove = cloudMembers
+          .filter(
+            (m) =>
+              m.uid !== clearUid &&
+              m.email?.trim().toLowerCase() !==
+                BOOTSTRAP_ADMIN_EMAIL.toLowerCase() &&
+              normalizeNikText(m.nik) !== ownerNorm
+          )
+          .map((m) => m.uid);
 
-      const clearPromises: Promise<unknown>[] = [
-        clearExcelUploadMetadataInCloud(cloudUser.uid).then((updated) => {
-          if (!updated) {
-            return saveBranchConfigToCloud({
-              uid: cloudUser.uid,
-              profile: cloudConfigProfile,
-              excelData: nextExcel,
-              branchNotes,
-              marginTables,
-              notificationSound: notificationSettings.sound,
-              lainLainRange,
-              monitoringColumns,
-              parColumns,
-              pencairanColumns,
-              bulananConfig,
-              tahunanConfig,
-              parThresholds,
-              tableCustomizations,
-              shareRevision: 0,
-              sharedAtLabel: '',
-              sharedByName: '',
-            });
+        const clearPromises: Promise<unknown>[] = [
+          clearExcelUploadMetadataInCloud(clearUid).then((updated) => {
+            if (!updated) {
+              return saveBranchConfigToCloud({
+                uid: clearUid,
+                profile: cloudConfigProfile,
+                excelData: nextExcel,
+                branchNotes,
+                marginTables,
+                notificationSound: notificationSettings.sound,
+                lainLainRange,
+                monitoringColumns,
+                parColumns,
+                pencairanColumns,
+                bulananConfig,
+                tahunanConfig,
+                parThresholds,
+                tableCustomizations,
+                shareRevision: 0,
+                sharedAtLabel: '',
+                sharedByName: '',
+              });
+            }
+            return undefined;
+          }),
+          clearOperationalReportDataInCloud({
+            uid: clearUid,
+            logDocIds: cloudLogsMeta.map((entry) => entry.docId),
+            memberUidsToRemove,
+          }),
+        ];
+
+        const batchPromise = Promise.allSettled(clearPromises);
+        if (!navigator.onLine) {
+          void batchPromise;
+        } else {
+          try {
+            await batchPromise;
+          } catch (err) {
+            console.error(err);
           }
-          return undefined;
-        }),
-        clearOperationalReportDataInCloud({
-          uid: cloudUser.uid,
-          logDocIds: cloudLogsMeta.map((entry) => entry.docId),
-          memberUidsToRemove,
-        }),
-      ];
-
-      const batchPromise = Promise.allSettled(clearPromises);
-      if (!navigator.onLine) {
-        void batchPromise;
-      } else {
-        try {
-          await batchPromise;
-        } catch (err) {
-          console.error(err);
         }
       }
     }
@@ -7957,7 +8376,7 @@ export default function App() {
               );
             }}
             readOnly={isTamuGuest}
-            cloudUserUid={cloudUser?.uid || null}
+            cloudUserUid={activeSyncAuthUid || cloudUser?.uid || null}
             branchNotes={branchNotes}
             sheets={excelData.sheets}
             staffTargets={staffTargets}
@@ -8094,7 +8513,9 @@ export default function App() {
             }
             onSubmitTarget={async (input) => {
               if (isTamuGuest) return;
-              const id = `tgt_${Date.now()}_${Math.random()
+              const nowMs = Date.now();
+              const todayKey = formatDateKey(new Date(nowMs));
+              const id = `tgt_${nowMs}_${Math.random()
                 .toString(36)
                 .slice(2, 7)}`;
               const rawTargetDate = String(input.targetDate || '').trim();
@@ -8110,7 +8531,7 @@ export default function App() {
               const parsedSelectedDate = chosenTargetDate
                 ? parseIsoDateToLocalDate(chosenTargetDate)
                 : null;
-              const referenceDate = parsedSelectedDate || new Date();
+              const referenceDate = parsedSelectedDate || new Date(nowMs);
               const detectedWeek = detectWorkweekForDate(referenceDate);
               const chosenWeekSlot =
                 parseValidWeekSlot(input.weekSlot) ?? detectedWeek.slot;
@@ -8129,13 +8550,95 @@ export default function App() {
                     ).find((w) => w.slot === chosenWeekSlot)?.rangeLabel ||
                     detectedWeek.rangeLabel
                   : detectedWeek.rangeLabel);
+
+              const staffNameClean = (profile.name || 'STAF').trim();
+              const staffNikClean = (profile.nik || '-').trim();
+              const targetNameKey = staffNameClean.toUpperCase();
+              const targetNikKey = normalizeNikText(staffNikClean);
+
+              // Cari snapshot inputan sebelumnya untuk staf & pos minggu yang sama agar selisih perubahan tercatat
+              const previousMatch = staffTargets
+                .filter((item) => {
+                  if (item.status !== 'SENT') return false;
+                  const sameWeek =
+                    getEffectiveWeekSlot(item) === chosenWeekSlot;
+                  if (!sameWeek) return false;
+                  const sameNik =
+                    Boolean(targetNikKey && targetNikKey !== '-') &&
+                    normalizeNikText(item.staffNik) === targetNikKey;
+                  const sameName =
+                    item.staffName.trim().toUpperCase() === targetNameKey;
+                  return sameNik || sameName;
+                })
+                .sort(
+                  (a, b) =>
+                    (b.lastSubmittedAtMs || b.createdAtMs || 0) -
+                    (a.lastSubmittedAtMs || a.createdAtMs || 0)
+                )[0];
+
+              const previousSnapshot: StaffTargetSnapshot | undefined =
+                previousMatch
+                  ? (() => {
+                      const prevMs =
+                        previousMatch.lastSubmittedAtMs ||
+                        previousMatch.createdAtMs ||
+                        0;
+                      const prevLabel = prevMs
+                        ? new Date(prevMs).toLocaleDateString('id-ID', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                          }) +
+                          ', ' +
+                          new Date(prevMs).toLocaleTimeString('id-ID', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                        : previousMatch.createdAtLabel ||
+                          previousMatch.sentAtLabel ||
+                          '-';
+                      return {
+                        am: String(previousMatch.am || '0'),
+                        ak: String(previousMatch.ak || '0'),
+                        pu: String(previousMatch.pu || '0'),
+                        monitoring: String(previousMatch.monitoring || '0'),
+                        tpk: String(previousMatch.tpk || '0'),
+                        tpkOs: String(previousMatch.tpkOs || '0'),
+                        parNaikAgt: String(previousMatch.parNaikAgt || '0'),
+                        parNaikOs: String(previousMatch.parNaikOs || '0'),
+                        parTurunAgt: String(previousMatch.parTurunAgt || '0'),
+                        parTurunOs: String(previousMatch.parTurunOs || '0'),
+                        netParAgt: String(previousMatch.netParAgt || '0'),
+                        netParOs: String(previousMatch.netParOs || '0'),
+                        capturedAtLabel: prevLabel.slice(0, 64),
+                        ...(prevMs > 0
+                          ? { capturedAtMs: Math.round(prevMs) }
+                          : {}),
+                      };
+                    })()
+                  : undefined;
+
+              const submittedTimeLabel =
+                new Date(nowMs).toLocaleDateString('id-ID', {
+                  day: '2-digit',
+                  month: 'short',
+                  year: 'numeric',
+                }) +
+                ', ' +
+                new Date(nowMs).toLocaleTimeString('id-ID', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                });
+
+              const resolvedUid = activeSyncAuthUid || cloudUser?.uid || 'local';
               const newItem: StaffTargetReport = {
                 id,
-                createdByUid: cloudUser ? cloudUser.uid : 'local',
-                staffName: profile.name || 'STAF',
-                staffNik: profile.nik || '-',
+                createdByUid: resolvedUid,
+                staffName: staffNameClean,
+                staffNik: staffNikClean,
                 am: input.am,
                 ak: input.ak,
+                pu: input.pu,
                 monitoring: input.monitoring,
                 tpk: input.tpk,
                 tpkOs: input.tpkOs,
@@ -8152,62 +8655,65 @@ export default function App() {
                 weekMonthKey: chosenWeekMonthKey,
                 weekRangeLabel: chosenWeekRangeLabel,
                 ...(chosenTargetDate ? { targetDate: chosenTargetDate } : {}),
+                lastSubmittedAtMs: nowMs,
+                lastSubmittedDateKey: todayKey,
+                ...(previousSnapshot ? { previousSnapshot } : {}),
                 rencanaTarget: input.rencanaTarget,
                 status: 'SENT',
                 sentAtLabel: chosenDateLabel,
-                createdAtLabel: chosenDateLabel,
-                createdAtMs: Date.now(),
+                createdAtLabel: submittedTimeLabel,
+                createdAtMs: nowMs,
               };
 
-              const targetNameKey = newItem.staffName.trim().toUpperCase();
               setStaffTargets((prev) => [
                 newItem,
-                ...prev.filter(
-                  (item) =>
-                    !(
-                      item.staffName.trim().toUpperCase() === targetNameKey &&
-                      getEffectiveWeekSlot(item) === chosenWeekSlot
-                    )
-                ),
+                ...prev.filter((item) => item.id !== newItem.id),
               ]);
+              enqueuePendingStaffTarget(newItem);
 
-              if (
-                cloudUser &&
-                (cloudAccessStatus === 'ADMIN' ||
-                  cloudAccessStatus === 'APPROVED')
-              ) {
-                if (!navigator.onLine) {
-                  void submitStaffTargetInCloud({
-                    uid: cloudUser.uid,
-                    target: newItem,
-                  }).catch((err) => console.error(err));
+              if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                void submitStaffTargetInCloud({
+                  uid: activeSyncAuthUid || cloudUser?.uid || undefined,
+                  target: newItem,
+                }).catch((err) => console.error(err));
 
-                  showToast(
-                    'Target Tersimpan Offline',
-                    `Data target ${newItem.staffName} (${formatWeekSlotLabel(chosenWeekSlot)} · ${chosenDateLabel}) tersimpan di perangkat dan akan otomatis dikirim ke Manajer saat koneksi online.`
+                showToast(
+                  'Target Tersimpan Offline',
+                  `Data target ${newItem.staffName} (${formatWeekSlotLabel(chosenWeekSlot)} · ${chosenDateLabel}) tersimpan di perangkat dan akan otomatis dikirim ke Manajer saat koneksi online.`
+                );
+                return;
+              }
+
+              try {
+                const cloudRes = await submitStaffTargetInCloud({
+                  uid: activeSyncAuthUid || cloudUser?.uid || undefined,
+                  target: newItem,
+                });
+                if (cloudRes.uid) {
+                  if (cloudRes.uid !== activeSyncAuthUid) {
+                    setActiveSyncAuthUid(cloudRes.uid);
+                  }
+                  setStaffTargets((prev) =>
+                    prev.map((item) =>
+                      item.id === newItem.id
+                        ? { ...item, createdByUid: cloudRes.uid }
+                        : item
+                    )
                   );
-                  return;
                 }
-
-                try {
-                  await submitStaffTargetInCloud({
-                    uid: cloudUser.uid,
-                    target: newItem,
-                  });
-                } catch (err) {
-                  console.error(err);
-                  showToast(
-                    'Tersimpan Lokal · Sinkron Cloud Tertunda',
-                    'Data target tersimpan di perangkat dan akan disinkronkan saat koneksi stabil.',
-                    'warning'
-                  );
-                  return;
-                }
+              } catch (err) {
+                console.error('[Submit StaffTarget Cloud Error]', err);
+                showToast(
+                  'Tersimpan Lokal · Sinkron Cloud Tertunda',
+                  'Data target tersimpan di perangkat dan akan otomatis dikirim ulang ke Manajer saat koneksi stabil.',
+                  'warning'
+                );
+                return;
               }
 
               showToast(
                 'Target Disimpan & Terkirim',
-                `Data target ${newItem.staffName} masuk ke ${formatWeekSlotLabel(chosenWeekSlot)} (${chosenDateLabel}) dan terkirim ke Manajer.`
+                `Data target ${newItem.staffName} masuk ke ${formatWeekSlotLabel(chosenWeekSlot)} (${chosenDateLabel}) dan tersinkron ke Laporan Manajer.`
               );
             }}
             onDeleteTarget={async (targetId, scope = 'staff') => {
@@ -8221,6 +8727,7 @@ export default function App() {
                 isManagerOrAdmin && scope === 'manager';
 
               if (!isPermanentManagerDelete) {
+                const currentUid = activeSyncAuthUid || cloudUser?.uid || null;
                 const matchedHideItems = staffTargets.filter(
                   (t) =>
                     (t.id === targetId ||
@@ -8228,8 +8735,8 @@ export default function App() {
                         targetWeekSlot !== null &&
                         t.staffName.trim().toUpperCase() === nameKey &&
                         getEffectiveWeekSlot(t) === targetWeekSlot)) &&
-                    (!cloudUser ||
-                      t.createdByUid === cloudUser.uid ||
+                    (!currentUid ||
+                      t.createdByUid === currentUid ||
                       t.createdByUid === 'local')
                 );
                 const idsToHide = new Set(
@@ -8245,11 +8752,7 @@ export default function App() {
                   )
                 );
 
-                if (
-                  cloudUser &&
-                  (cloudAccessStatus === 'ADMIN' ||
-                    cloudAccessStatus === 'APPROVED')
-                ) {
+                if (currentUid) {
                   const cloudHides = Array.from(idsToHide)
                     .filter((id) => {
                       if (!id) return false;
@@ -8295,11 +8798,7 @@ export default function App() {
                 prev.filter((item) => !idsToDelete.has(item.id))
               );
 
-              if (
-                cloudUser &&
-                (cloudAccessStatus === 'ADMIN' ||
-                  cloudAccessStatus === 'APPROVED')
-              ) {
+              if (activeSyncAuthUid || cloudUser) {
                 const cloudDeletes = Array.from(idsToDelete)
                   .filter(Boolean)
                   .map((id) => deleteStaffTargetInCloud(id));
@@ -8329,7 +8828,7 @@ export default function App() {
               const targetsToDelete = [...staffTargets];
               setStaffTargets([]);
 
-              if (cloudUser && isCloudManagerCapable) {
+              if (isManagerOrAdmin && (activeSyncAuthUid || cloudUser)) {
                 const cloudDeletes = targetsToDelete
                   .filter((t) => Boolean(t.id))
                   .map((t) => deleteStaffTargetInCloud(t.id));
@@ -8388,7 +8887,7 @@ export default function App() {
         cloudUserEmail={cloudUser?.email || null}
         cloudAccessStatus={cloudAccessStatus}
         isPrimaryOwner={isPrimaryOwner}
-        canManageCloudBranch={isCloudManagerCapable}
+        canManageCloudBranch={isActiveRoleShareCapable}
         cloudMembers={cloudMembers}
         cloudRequests={cloudRequests}
         registeredAccounts={registeredAccounts}
@@ -8486,7 +8985,14 @@ export default function App() {
             }).catch((err) => console.error(err));
 
             const matchedCloud = cloudMembers.find(
-              (m) => normalizeNikText(m.nik) === normalizeNikText(targetSt.nik)
+              (m) =>
+                (m.nik &&
+                  normalizeNikText(m.nik) === normalizeNikText(targetSt.nik)) ||
+                (targetSt.email &&
+                  m.email?.trim().toLowerCase() ===
+                    targetSt.email.trim().toLowerCase()) ||
+                m.name.trim().toUpperCase() ===
+                  targetSt.name.trim().toUpperCase()
             );
             if (matchedCloud) {
               void updateApprovedMemberInCloud(matchedCloud, {

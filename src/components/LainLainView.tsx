@@ -4,6 +4,7 @@ import {
   Calendar,
   CheckCircle2,
   ClipboardList,
+  Clock,
   Minus,
   Plus,
   RotateCcw,
@@ -23,6 +24,7 @@ import type {
   ParEstimationEntry,
   ParThresholdsConfig,
   StaffTargetReport,
+  StaffTargetSnapshot,
   TargetWeekSlot,
   UserProfile,
 } from '../types/branch';
@@ -39,10 +41,12 @@ import {
   formatRupiah,
 } from '../utils/formatters';
 import {
+  formatDateKey,
   formatIndonesianFullDate,
   formatMonthKey,
   formatWeekSlotLabel,
   getEffectiveTargetDateDisplay,
+  getEffectiveTargetTimestampMs,
   getEffectiveWeekRangeLabel,
   getEffectiveWeekSlot,
   getMonFriRangeForReference,
@@ -51,6 +55,7 @@ import {
   parseIsoDateToLocalDate,
   parseValidWeekSlot,
   TARGET_WEEK_SLOTS,
+  type TargetWeekFilterValue,
 } from '../utils/targetWeekCalendar';
 import { useTableCustomization } from '../contexts/TableCustomizationContext';
 import { TableFullscreenWrapper } from './TableFullscreenWrapper';
@@ -68,6 +73,7 @@ interface LainLainViewProps {
   onSubmitTarget: (input: {
     am: string;
     ak: string;
+    pu: string;
     monitoring: string;
     tpk: string;
     tpkOs: string;
@@ -299,6 +305,7 @@ interface TargetTotalsSummary {
   am: number;
   ak: number;
   net: number;
+  pu: number;
   monitoring: number;
   tpk: number;
   tpkOs: number;
@@ -315,6 +322,7 @@ function computeTargetTotals(items: StaffTargetReport[]): TargetTotalsSummary {
     (acc, item) => {
       const amVal = parseTargetNumber(item.am);
       const akVal = parseTargetNumber(item.ak);
+      const puVal = parseTargetNumber(item.pu);
       const monVal = parseTargetNumber(item.monitoring);
       const tpkVal = parseTargetNumber(item.tpk);
       const tpkOsVal = parseTargetNumber(item.tpkOs);
@@ -333,6 +341,7 @@ function computeTargetTotals(items: StaffTargetReport[]): TargetTotalsSummary {
         am: acc.am + amVal,
         ak: acc.ak + akVal,
         net: acc.net + (amVal - akVal),
+        pu: acc.pu + puVal,
         monitoring: acc.monitoring + monVal,
         tpk: acc.tpk + tpkVal,
         tpkOs: acc.tpkOs + tpkOsVal,
@@ -348,6 +357,7 @@ function computeTargetTotals(items: StaffTargetReport[]): TargetTotalsSummary {
       am: 0,
       ak: 0,
       net: 0,
+      pu: 0,
       monitoring: 0,
       tpk: 0,
       tpkOs: 0,
@@ -359,6 +369,296 @@ function computeTargetTotals(items: StaffTargetReport[]): TargetTotalsSummary {
       netParOs: 0,
     }
   );
+}
+
+function formatSubmittedDateTime(
+  ms?: number | null,
+  fallbackLabel?: string | null
+): string {
+  if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) {
+    return new Date(ms).toLocaleString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  const clean = String(fallbackLabel || '').trim();
+  return clean && clean !== '-' ? clean : '-';
+}
+
+function getTargetSortTimestampMs(item: StaffTargetReport): number {
+  if (
+    typeof item.lastSubmittedAtMs === 'number' &&
+    Number.isFinite(item.lastSubmittedAtMs) &&
+    item.lastSubmittedAtMs > 0
+  ) {
+    return item.lastSubmittedAtMs;
+  }
+  return getEffectiveTargetTimestampMs(item) || 0;
+}
+
+function buildSnapshotFromReport(item: StaffTargetReport): StaffTargetSnapshot {
+  const naikSummary = getParSideSummary(
+    item.parNaikItems,
+    item.parNaikAgt,
+    item.parNaikOs
+  );
+  const turunSummary = getParSideSummary(
+    item.parTurunItems,
+    item.parTurunAgt,
+    item.parTurunOs
+  );
+  const parSigned = computeSignedParMetrics(naikSummary, turunSummary);
+  const ts = getTargetSortTimestampMs(item);
+  return {
+    am: String(item.am ?? '0'),
+    ak: String(item.ak ?? '0'),
+    pu: String(item.pu ?? '0'),
+    monitoring: String(item.monitoring ?? '0'),
+    tpk: String(item.tpk ?? '0'),
+    tpkOs: String(item.tpkOs ?? '0'),
+    parNaikAgt: String(parSigned.naikAgt),
+    parNaikOs: String(parSigned.naikOs),
+    parTurunAgt: String(parSigned.turunAgt),
+    parTurunOs: String(parSigned.turunOs),
+    netParAgt: String(parSigned.netParAgt),
+    netParOs: String(parSigned.netParOs),
+    capturedAtLabel: formatSubmittedDateTime(
+      ts || null,
+      item.sentAtLabel || item.createdAtLabel
+    ),
+    capturedAtMs: ts > 0 ? ts : undefined,
+  };
+}
+
+interface TargetSubmissionMeta {
+  submittedMs: number | null;
+  submittedDateKey: string | null;
+  isInputToday: boolean;
+  submittedTimeLabel: string;
+}
+
+function getTargetSubmissionMeta(
+  item: StaffTargetReport,
+  todayKey: string
+): TargetSubmissionMeta {
+  const submittedMs = getTargetSortTimestampMs(item) || null;
+  const rawDateKey = String(item.lastSubmittedDateKey || '').trim();
+  const submittedDateKey = /^\d{4}-\d{2}-\d{2}$/.test(rawDateKey)
+    ? rawDateKey
+    : submittedMs
+    ? formatDateKey(new Date(submittedMs))
+    : null;
+  const isInputToday = Boolean(submittedDateKey && submittedDateKey === todayKey);
+  const submittedTimeLabel = formatSubmittedDateTime(
+    submittedMs,
+    item.sentAtLabel || item.createdAtLabel
+  );
+  return {
+    submittedMs,
+    submittedDateKey,
+    isInputToday,
+    submittedTimeLabel,
+  };
+}
+
+interface TargetDiffChangeItem {
+  key: string;
+  label: string;
+  shortDelta: string;
+  prevFormatted: string;
+  currFormatted: string;
+  delta: number;
+  isPar?: boolean;
+}
+
+interface TargetDiffSummary {
+  hasPrevious: boolean;
+  hasAnyChange: boolean;
+  previousLabel: string;
+  deltas: {
+    am: number;
+    ak: number;
+    net: number;
+    pu: number;
+    monitoring: number;
+    tpk: number;
+    tpkOs: number;
+    parNaikAgt: number;
+    parNaikOs: number;
+    parTurunAgt: number;
+    parTurunOs: number;
+    netParAgt: number;
+    netParOs: number;
+  } | null;
+  changeItems: TargetDiffChangeItem[];
+}
+
+function computeTargetDiffSummary(
+  item: StaffTargetReport,
+  prevSnap: StaffTargetSnapshot | null
+): TargetDiffSummary {
+  if (!prevSnap) {
+    return {
+      hasPrevious: false,
+      hasAnyChange: false,
+      previousLabel: '-',
+      deltas: null,
+      changeItems: [],
+    };
+  }
+
+  const currAm = parseTargetNumber(item.am);
+  const currAk = parseTargetNumber(item.ak);
+  const currNet = currAm - currAk;
+  const currPu = parseTargetNumber(item.pu);
+  const currMon = parseTargetNumber(item.monitoring);
+  const currTpk = parseTargetNumber(item.tpk);
+  const currTpkOs = parseTargetNumber(item.tpkOs);
+  const naikSummary = getParSideSummary(
+    item.parNaikItems,
+    item.parNaikAgt,
+    item.parNaikOs
+  );
+  const turunSummary = getParSideSummary(
+    item.parTurunItems,
+    item.parTurunAgt,
+    item.parTurunOs
+  );
+  const currPar = computeSignedParMetrics(naikSummary, turunSummary);
+
+  const prevAm = parseTargetNumber(prevSnap.am);
+  const prevAk = parseTargetNumber(prevSnap.ak);
+  const prevNet = prevAm - prevAk;
+  const prevPu = parseTargetNumber(prevSnap.pu);
+  const prevMon = parseTargetNumber(prevSnap.monitoring);
+  const prevTpk = parseTargetNumber(prevSnap.tpk);
+  const prevTpkOs = parseTargetNumber(prevSnap.tpkOs);
+  const prevNaikAgt = Math.abs(parseTargetNumber(prevSnap.parNaikAgt));
+  const prevNaikOs = Math.abs(parseTargetNumber(prevSnap.parNaikOs));
+  const prevTurunAgt = -Math.abs(parseTargetNumber(prevSnap.parTurunAgt));
+  const prevTurunOs = -Math.abs(parseTargetNumber(prevSnap.parTurunOs));
+  const prevNetParAgt = prevNaikAgt + prevTurunAgt;
+  const prevNetParOs = prevNaikOs + prevTurunOs;
+
+  const deltas = {
+    am: currAm - prevAm,
+    ak: currAk - prevAk,
+    net: currNet - prevNet,
+    pu: currPu - prevPu,
+    monitoring: currMon - prevMon,
+    tpk: currTpk - prevTpk,
+    tpkOs: currTpkOs - prevTpkOs,
+    parNaikAgt: currPar.naikAgt - prevNaikAgt,
+    parNaikOs: currPar.naikOs - prevNaikOs,
+    parTurunAgt: currPar.turunAgt - prevTurunAgt,
+    parTurunOs: currPar.turunOs - prevTurunOs,
+    netParAgt: currPar.netParAgt - prevNetParAgt,
+    netParOs: currPar.netParOs - prevNetParOs,
+  };
+
+  const changeItems: TargetDiffChangeItem[] = [];
+  if (deltas.am !== 0) {
+    changeItems.push({
+      key: 'am',
+      label: 'AM',
+      shortDelta: `${formatSignedCount(deltas.am)} AM`,
+      prevFormatted: formatNumberID(prevAm),
+      currFormatted: formatNumberID(currAm),
+      delta: deltas.am,
+    });
+  }
+  if (deltas.ak !== 0) {
+    changeItems.push({
+      key: 'ak',
+      label: 'AK',
+      shortDelta: `${formatSignedCount(deltas.ak)} AK`,
+      prevFormatted: formatNumberID(prevAk),
+      currFormatted: formatNumberID(currAk),
+      delta: deltas.ak,
+    });
+  }
+  if (deltas.pu !== 0) {
+    changeItems.push({
+      key: 'pu',
+      label: 'PU',
+      shortDelta: `${formatSignedCount(deltas.pu)} PU`,
+      prevFormatted: formatNumberID(prevPu),
+      currFormatted: formatNumberID(currPu),
+      delta: deltas.pu,
+    });
+  }
+  if (deltas.monitoring !== 0) {
+    changeItems.push({
+      key: 'monitoring',
+      label: 'Monitoring',
+      shortDelta: `${formatSignedCount(deltas.monitoring)} Mon`,
+      prevFormatted: formatNumberID(prevMon),
+      currFormatted: formatNumberID(currMon),
+      delta: deltas.monitoring,
+    });
+  }
+  if (deltas.tpk !== 0) {
+    changeItems.push({
+      key: 'tpk',
+      label: 'Jml TPK',
+      shortDelta: `${formatSignedCount(deltas.tpk)} TPK`,
+      prevFormatted: formatNumberID(prevTpk),
+      currFormatted: formatNumberID(currTpk),
+      delta: deltas.tpk,
+    });
+  }
+  if (deltas.tpkOs !== 0) {
+    changeItems.push({
+      key: 'tpkOs',
+      label: 'Nominal TPK',
+      shortDelta: `${formatSignedRupiah(deltas.tpkOs)} TPK`,
+      prevFormatted: formatRupiah(prevTpkOs),
+      currFormatted: formatRupiah(currTpkOs),
+      delta: deltas.tpkOs,
+    });
+  }
+  if (deltas.parNaikOs !== 0 || deltas.parNaikAgt !== 0) {
+    changeItems.push({
+      key: 'parNaik',
+      label: 'Naik PAR',
+      shortDelta:
+        deltas.parNaikOs !== 0
+          ? `${formatSignedRupiah(deltas.parNaikOs)} Naik PAR`
+          : `${formatSignedCount(deltas.parNaikAgt)} Agt Naik PAR`,
+      prevFormatted: `${formatSignedCount(prevNaikAgt)} Agt · ${formatSignedRupiah(prevNaikOs)}`,
+      currFormatted: `${formatSignedCount(currPar.naikAgt)} Agt · ${formatSignedRupiah(currPar.naikOs)}`,
+      delta: deltas.parNaikOs !== 0 ? deltas.parNaikOs : deltas.parNaikAgt,
+      isPar: true,
+    });
+  }
+  if (deltas.parTurunOs !== 0 || deltas.parTurunAgt !== 0) {
+    changeItems.push({
+      key: 'parTurun',
+      label: 'Turun PAR',
+      shortDelta:
+        deltas.parTurunOs !== 0
+          ? `${formatSignedRupiah(deltas.parTurunOs)} Turun PAR`
+          : `${formatSignedCount(deltas.parTurunAgt)} Agt Turun PAR`,
+      prevFormatted: `${formatSignedCount(prevTurunAgt)} Agt · ${formatSignedRupiah(prevTurunOs)}`,
+      currFormatted: `${formatSignedCount(currPar.turunAgt)} Agt · ${formatSignedRupiah(currPar.turunOs)}`,
+      delta: deltas.parTurunOs !== 0 ? deltas.parTurunOs : deltas.parTurunAgt,
+      isPar: true,
+    });
+  }
+
+  return {
+    hasPrevious: true,
+    hasAnyChange: changeItems.length > 0,
+    previousLabel: formatSubmittedDateTime(
+      prevSnap.capturedAtMs,
+      prevSnap.capturedAtLabel
+    ),
+    deltas,
+    changeItems,
+  };
 }
 
 export function LainLainView({
@@ -542,9 +842,10 @@ export function LainLainView({
     [selectedInputDate]
   );
 
-  // Form inputs: AM, AK, Monitoring, Jumlah TPK, Nominal TPK (Rp), Keterangan / Rencana
+  // Form inputs: AM, AK, PU, Monitoring, Jumlah TPK, Nominal TPK (Rp), Keterangan / Rencana
   const [amInput, setAmInput] = useState('');
   const [akInput, setAkInput] = useState('');
+  const [puInput, setPuInput] = useState('');
   const [monitoringInput, setMonitoringInput] = useState('');
   const [tpkInput, setTpkInput] = useState('');
   const [tpkOsInput, setTpkOsInput] = useState('');
@@ -559,6 +860,8 @@ export function LainLainView({
   const [missingFieldLabels, setMissingFieldLabels] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [managerSearch, setManagerSearch] = useState('');
+  const [selectedManagerWeekFilter, setSelectedManagerWeekFilter] =
+    useState<TargetWeekFilterValue>('ALL');
   const [expandedTargetIds, setExpandedTargetIds] = useState<
     Record<string, boolean>
   >({});
@@ -751,12 +1054,17 @@ export function LainLainView({
   const liveNetParAgt = liveParSigned.netParAgt;
   const liveNetParOs = liveParSigned.netParOs;
 
+  const todayDateKey = useMemo(() => formatDateKey(new Date()), []);
+  const todayDisplayLabel = useMemo(
+    () => formatIndonesianFullDate(todayDateKey),
+    [todayDateKey]
+  );
+
   // Staf: melihat laporan target miliknya sendiri per pos minggu (Minggu ke-1 s.d. ke-5)
-  const myTargets = useMemo(() => {
+  const { myTargets, myPrevSnapshotById } = useMemo(() => {
     const myNormNik = normalizeNikText(profile.nik);
     const activeName = (profile.name || '').trim().toUpperCase();
-    const seen = new Set<string>();
-    return staffTargets
+    const ownAll = staffTargets
       .filter((item) => {
         const sameByNik =
           Boolean(myNormNik && myNormNik !== '-') &&
@@ -778,22 +1086,36 @@ export function LainLainView({
         }
         return isOwn;
       })
-      .filter((item) => {
-        const baseKey =
-          normalizeNikText(item.staffNik) ||
-          item.staffName.trim().toUpperCase();
-        const weekSlot = getEffectiveWeekSlot(item);
-        const key = `${baseKey}__W${weekSlot}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      })
-      .filter((item) => !item.hiddenFromStaff)
-      .sort((a, b) => {
-        const weekDiff = getEffectiveWeekSlot(a) - getEffectiveWeekSlot(b);
-        if (weekDiff !== 0) return weekDiff;
-        return (b.createdAtMs || 0) - (a.createdAtMs || 0);
-      });
+      .sort((a, b) => getTargetSortTimestampMs(b) - getTargetSortTimestampMs(a));
+
+    const groups = new Map<string, StaffTargetReport[]>();
+    ownAll.forEach((item) => {
+      const baseKey =
+        normalizeNikText(item.staffNik) || item.staffName.trim().toUpperCase();
+      const weekSlot = getEffectiveWeekSlot(item);
+      const key = `${baseKey}__W${weekSlot}`;
+      const existing = groups.get(key);
+      if (existing) existing.push(item);
+      else groups.set(key, [item]);
+    });
+
+    const latestList: StaffTargetReport[] = [];
+    const prevMap = new Map<string, StaffTargetSnapshot | null>();
+    groups.forEach((records) => {
+      const latest = records[0];
+      if (!latest || latest.hiddenFromStaff) return;
+      latestList.push(latest);
+      const fallbackPrev = records[1] ? buildSnapshotFromReport(records[1]) : null;
+      prevMap.set(latest.id, latest.previousSnapshot || fallbackPrev);
+    });
+
+    latestList.sort((a, b) => {
+      const weekDiff = getEffectiveWeekSlot(a) - getEffectiveWeekSlot(b);
+      if (weekDiff !== 0) return weekDiff;
+      return getTargetSortTimestampMs(b) - getTargetSortTimestampMs(a);
+    });
+
+    return { myTargets: latestList, myPrevSnapshotById: prevMap };
   }, [
     staffTargets,
     cloudUserUid,
@@ -810,26 +1132,41 @@ export function LainLainView({
     return set;
   }, [myTargets]);
 
-  // Seluruh data SENT cabang dari Minggu ke-1 s.d. Minggu ke-5 (1 data terbaru per staf per pos minggu)
-  const allWeeklySentTargets = useMemo(() => {
-    const seen = new Set<string>();
-    const deduped = staffTargets
+  // Seluruh data SENT cabang dari Minggu ke-1 s.d. Minggu ke-5 (1 data terbaru per staf per pos minggu + snapshot sebelumnya)
+  const { allWeeklySentTargets, prevSnapshotById } = useMemo(() => {
+    const sortedSent = staffTargets
       .filter((item) => item.status === 'SENT')
-      .filter((item) => {
-        const staffKey = (item.staffName || '').trim().toUpperCase();
-        const weekSlot = getEffectiveWeekSlot(item);
-        if (!staffKey) return true;
-        const compositeKey = `${staffKey}__W${weekSlot}`;
-        if (seen.has(compositeKey)) return false;
-        seen.add(compositeKey);
-        return true;
-      });
+      .sort((a, b) => getTargetSortTimestampMs(b) - getTargetSortTimestampMs(a));
 
-    return deduped.sort((a, b) => {
+    const groups = new Map<string, StaffTargetReport[]>();
+    sortedSent.forEach((item) => {
+      const staffKey =
+        normalizeNikText(item.staffNik) ||
+        (item.staffName || '').trim().toUpperCase();
+      const weekSlot = getEffectiveWeekSlot(item);
+      const compositeKey = staffKey ? `${staffKey}__W${weekSlot}` : item.id;
+      const bucket = groups.get(compositeKey);
+      if (bucket) bucket.push(item);
+      else groups.set(compositeKey, [item]);
+    });
+
+    const deduped: StaffTargetReport[] = [];
+    const prevMap = new Map<string, StaffTargetSnapshot | null>();
+    groups.forEach((records) => {
+      const latest = records[0];
+      if (!latest) return;
+      deduped.push(latest);
+      const fallbackPrev = records[1] ? buildSnapshotFromReport(records[1]) : null;
+      prevMap.set(latest.id, latest.previousSnapshot || fallbackPrev);
+    });
+
+    deduped.sort((a, b) => {
       const weekDiff = getEffectiveWeekSlot(a) - getEffectiveWeekSlot(b);
       if (weekDiff !== 0) return weekDiff;
-      return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+      return getTargetSortTimestampMs(b) - getTargetSortTimestampMs(a);
     });
+
+    return { allWeeklySentTargets: deduped, prevSnapshotById: prevMap };
   }, [staffTargets]);
 
   const weekSlotCounts = useMemo(() => {
@@ -861,12 +1198,19 @@ export function LainLainView({
       ? allWeeklySentTargets.length
       : myTargets.length;
 
-  // Manajer: tabel laporan yang difilter sesuai pencarian
+  // Manajer: tabel laporan yang difilter sesuai dropdown minggu & pencarian
   const managerSentTargets = useMemo(() => {
-    const q = managerSearch.trim().toLowerCase();
-    if (!q) return allWeeklySentTargets;
+    const weekFiltered =
+      selectedManagerWeekFilter === 'ALL'
+        ? allWeeklySentTargets
+        : allWeeklySentTargets.filter(
+            (item) => getEffectiveWeekSlot(item) === selectedManagerWeekFilter
+          );
 
-    return allWeeklySentTargets.filter((item) => {
+    const q = managerSearch.trim().toLowerCase();
+    if (!q) return weekFiltered;
+
+    return weekFiltered.filter((item) => {
       const itemSlot = getEffectiveWeekSlot(item);
       const weekLabel = formatWeekSlotLabel(itemSlot).toLowerCase();
       const weekRange = getEffectiveWeekRangeLabel(item).toLowerCase();
@@ -892,6 +1236,7 @@ export function LainLainView({
         item.rencanaTarget.toLowerCase().includes(q) ||
         item.am.toLowerCase().includes(q) ||
         item.ak.toLowerCase().includes(q) ||
+        (item.pu || '').toLowerCase().includes(q) ||
         item.monitoring.toLowerCase().includes(q) ||
         (item.tpk || '').toLowerCase().includes(q) ||
         (item.tpkOs || '').toLowerCase().includes(q) ||
@@ -907,9 +1252,20 @@ export function LainLainView({
         inTurunItems
       );
     });
-  }, [allWeeklySentTargets, managerSearch]);
+  }, [allWeeklySentTargets, selectedManagerWeekFilter, managerSearch]);
 
-  // Total baris TOTAL pada tabel (mengikuti pencarian yang sedang aktif)
+  const managerTodayStatusCounts = useMemo(() => {
+    let inputToday = 0;
+    let notToday = 0;
+    managerSentTargets.forEach((item) => {
+      const meta = getTargetSubmissionMeta(item, todayDateKey);
+      if (meta.isInputToday) inputToday += 1;
+      else notToday += 1;
+    });
+    return { inputToday, notToday };
+  }, [managerSentTargets, todayDateKey]);
+
+  // Total baris TOTAL pada tabel (mengikuti filter minggu & pencarian yang sedang aktif)
   const managerTotals = useMemo(
     () => computeTargetTotals(managerSentTargets),
     [managerSentTargets]
@@ -921,11 +1277,13 @@ export function LainLainView({
     [allWeeklySentTargets]
   );
 
-  const activeFilterSummaryLabel = useMemo(
-    () =>
-      `Semua Minggu (Minggu ke-1 s.d. ke-5) · Hari Kerja Senin–Jumat (${weeklyCalendarMeta.monthTitle})`,
-    [weeklyCalendarMeta]
-  );
+  const activeFilterSummaryLabel = useMemo(() => {
+    const weekPart =
+      selectedManagerWeekFilter === 'ALL'
+        ? 'Semua Minggu (Minggu ke-1 s.d. ke-5)'
+        : formatWeekSlotLabel(selectedManagerWeekFilter);
+    return `${weekPart} · Hari Kerja Senin–Jumat (${weeklyCalendarMeta.monthTitle})`;
+  }, [selectedManagerWeekFilter, weeklyCalendarMeta]);
 
   const updateParRowField = (
     rowId: string,
@@ -968,6 +1326,7 @@ export function LainLainView({
     e.preventDefault();
     const am = amInput.trim();
     const ak = akInput.trim();
+    const pu = puInput.trim();
     const monitoring = monitoringInput.trim();
     const tpk = tpkInput.trim();
     const tpkOs = tpkOsInput.trim();
@@ -994,6 +1353,10 @@ export function LainLainView({
     if (!ak) {
       nextErrors.ak = true;
       missing.push('Anggota Keluar (AK)');
+    }
+    if (!pu) {
+      nextErrors.pu = true;
+      missing.push('PU');
     }
     if (!monitoring) {
       nextErrors.monitoring = true;
@@ -1082,6 +1445,7 @@ export function LainLainView({
       await onSubmitTarget({
         am,
         ak,
+        pu,
         monitoring,
         tpk,
         tpkOs: String(parseTargetNumber(tpkOs)),
@@ -1105,6 +1469,7 @@ export function LainLainView({
       setSelectedInputDate('');
       setAmInput('');
       setAkInput('');
+      setPuInput('');
       setMonitoringInput('');
       setTpkInput('');
       setTpkOsInput('');
@@ -2130,7 +2495,7 @@ export function LainLainView({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2.5">
             <div>
               <label className="block text-[11px] font-bold text-slate-700 mb-1">
                 AM (Masuk) <span className="text-rose-600">*</span>
@@ -2167,6 +2532,27 @@ export function LainLainView({
                 placeholder="0"
                 className={`w-full text-sm font-mono font-bold px-3 py-2 rounded-xl border outline-none transition-colors ${
                   fieldErrors.ak
+                    ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
+                    : 'border-slate-200 focus:border-[#0f5c63]'
+                }`}
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                PU <span className="text-rose-600">*</span>
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={puInput}
+                onChange={(e) => {
+                  clearFieldError('pu');
+                  setPuInput(sanitizeIntegerInput(e.target.value));
+                }}
+                placeholder="0"
+                className={`w-full text-sm font-mono font-bold px-3 py-2 rounded-xl border outline-none transition-colors ${
+                  fieldErrors.pu
                     ? 'border-rose-500 ring-1 ring-rose-500/30 bg-rose-50/40 focus:border-rose-600'
                     : 'border-slate-200 focus:border-[#0f5c63]'
                 }`}
@@ -2611,6 +2997,7 @@ export function LainLainView({
                 const amVal = parseTargetNumber(item.am);
                 const akVal = parseTargetNumber(item.ak);
                 const netVal = amVal - akVal;
+                const puVal = parseTargetNumber(item.pu);
                 const monVal = parseTargetNumber(item.monitoring);
                 const tpkVal = parseTargetNumber(item.tpk);
                 const tpkOsVal = parseTargetNumber(item.tpkOs);
@@ -2632,6 +3019,11 @@ export function LainLainView({
                 const netParOs = parSigned.netParOs;
                 const itemWeekSlot = getEffectiveWeekSlot(item);
                 const itemDateDisplay = getEffectiveTargetDateDisplay(item);
+                const mySubMeta = getTargetSubmissionMeta(item, todayDateKey);
+                const myDiff = computeTargetDiffSummary(
+                  item,
+                  myPrevSnapshotById.get(item.id) || null
+                );
                 const isConfirmingThis = confirmDeleteId === `my_${item.id}`;
 
                 return (
@@ -2640,14 +3032,14 @@ export function LainLainView({
                     className="rounded-xl p-4 border bg-[#eaf6f7] border-teal-200/80 space-y-3"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="space-y-0.5">
+                      <div className="space-y-1">
                         <div className="text-xs sm:text-sm font-extrabold text-slate-900">
                           {item.staffName}{' '}
                           <span className="text-xs font-mono font-medium text-slate-500">
                             · NIK: {item.staffNik || '-'}
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-bold">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-bold">
                           <span className="text-[#0f5c63]">
                             {formatWeekSlotLabel(itemWeekSlot)}
                           </span>
@@ -2660,11 +3052,39 @@ export function LainLainView({
                           <span className="text-slate-400" aria-hidden="true">
                             ·
                           </span>
-                          <span className="inline-flex items-center gap-1 text-[#0f5c63]">
-                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                            <span>Terkirim</span>
-                          </span>
+                          {mySubMeta.isInputToday ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-300 text-emerald-800 text-[10px] font-extrabold">
+                              <CheckCircle2 className="w-3 h-3 shrink-0" />
+                              <span>Input Hari Ini · {mySubMeta.submittedTimeLabel}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
+                              <Clock className="w-3 h-3 shrink-0" />
+                              <span>Belum Input Hari Ini · Terakhir {mySubMeta.submittedTimeLabel}</span>
+                            </span>
+                          )}
                         </div>
+                        {myDiff.hasPrevious && myDiff.hasAnyChange && (
+                          <div className="flex flex-wrap items-center gap-1 text-[10px] font-bold pt-0.5">
+                            <span className="text-slate-500">Perubahan:</span>
+                            {myDiff.changeItems.map((chg) => (
+                              <span
+                                key={`my_chg_${item.id}_${chg.key}`}
+                                className={`px-1.5 py-0.5 rounded border tabular-nums ${
+                                  chg.isPar
+                                    ? chg.delta > 0
+                                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                      : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                    : chg.delta > 0
+                                    ? 'bg-sky-50 border-sky-200 text-sky-700'
+                                    : 'bg-amber-50 border-amber-200 text-amber-700'
+                                }`}
+                              >
+                                {chg.shortDelta}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
                       {!isConfirmingThis ? (
@@ -2702,7 +3122,7 @@ export function LainLainView({
                       )}
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-xs">
                       <div className="bg-white rounded-lg p-2.5 border border-slate-200/80">
                         <div className="text-[11px] font-semibold text-slate-500">
                           Anggota Masuk
@@ -2735,6 +3155,14 @@ export function LainLainView({
                           {netVal > 0
                             ? `+${formatNumberID(netVal)}`
                             : formatNumberID(netVal)}
+                        </div>
+                      </div>
+                      <div className="bg-white rounded-lg p-2.5 border border-slate-200/80">
+                        <div className="text-[11px] font-semibold text-slate-500">
+                          PU
+                        </div>
+                        <div className="font-mono font-extrabold tabular-nums text-[#0f5c63] mt-0.5">
+                          {formatNumberID(puVal)}
                         </div>
                       </div>
                       <div className="bg-white rounded-lg p-2.5 border border-slate-200/80">
@@ -2958,7 +3386,36 @@ export function LainLainView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative w-full sm:w-64">
+                {/* Dropdown Filter Minggu (gaya Data Validation List) */}
+                <div className="relative w-full sm:w-auto sm:min-w-[188px]">
+                  <Calendar className="w-3.5 h-3.5 text-[#0f5c63] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <select
+                    aria-label="Filter Minggu Laporan Target"
+                    value={String(selectedManagerWeekFilter)}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw === 'ALL') {
+                        setSelectedManagerWeekFilter('ALL');
+                      } else {
+                        const parsedSlot = parseValidWeekSlot(raw);
+                        setSelectedManagerWeekFilter(parsedSlot || 'ALL');
+                      }
+                      setExpandedTargetIds({});
+                    }}
+                    className="w-full text-xs font-bold text-slate-800 pl-8 pr-8 py-2 rounded-xl border border-slate-200 bg-white focus:border-[#0f5c63] outline-none min-h-[38px] cursor-pointer"
+                  >
+                    <option value="ALL">
+                      Semua Minggu ({allWeeklySentTargets.length})
+                    </option>
+                    {TARGET_WEEK_SLOTS.map((slot) => (
+                      <option key={`mgr_week_opt_${slot}`} value={String(slot)}>
+                        {formatWeekSlotLabel(slot)} ({weekSlotCounts[slot] || 0})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="relative w-full sm:w-60">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
@@ -3032,6 +3489,27 @@ export function LainLainView({
                 )}
               </div>
             </div>
+
+            {/* Ringkasan Status Input Hari Ini */}
+            {managerSentTargets.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/75 px-3 py-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 font-extrabold tabular-nums">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Input Hari Ini: {managerTodayStatusCounts.inputToday}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-bold tabular-nums">
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Belum Input Hari Ini: {managerTodayStatusCounts.notToday}
+                    </span>
+                  </span>
+                </div>
+                <span className="text-slate-500 font-semibold tabular-nums">
+                  Acuan Hari Ini: {todayDisplayLabel}
+                </span>
+              </div>
+            )}
           </div>
 
           {!readOnly && confirmClearAll && (
@@ -3066,12 +3544,14 @@ export function LainLainView({
             tableId="lainlain_rekap_inputan"
             defaultSheet="BULANAN"
             defaultStartCol="A"
-            defaultEndCol="L"
+            defaultEndCol="N"
             builtinColumns={[
               { key: 'namaStaf', defaultLabel: 'Nama Staf' },
+              { key: 'statusInput', defaultLabel: 'Status Input' },
               { key: 'am', defaultLabel: 'AM' },
               { key: 'ak', defaultLabel: 'AK' },
               { key: 'net', defaultLabel: 'Net' },
+              { key: 'pu', defaultLabel: 'PU' },
               { key: 'monitoring', defaultLabel: 'Monitoring' },
               { key: 'jmlTpk', defaultLabel: 'Jml TPK' },
               { key: 'nominalTpk', defaultLabel: 'Nominal TPK (Rp)' },
@@ -3084,7 +3564,7 @@ export function LainLainView({
             subtitle={`${managerSentTargets.length} laporan · ${activeFilterSummaryLabel}`}
             maxHeightClass="max-h-[560px]"
           >
-            <table className="w-full min-w-[1600px] text-left border-collapse text-xs sm:text-[13px]">
+            <table className="w-full min-w-[1860px] text-left border-collapse text-xs sm:text-[13px]">
               <thead className="bg-[#0f5c63] text-white sticky top-0 z-20">
                 <tr className="text-[11px] sm:text-xs">
                   <th
@@ -3094,31 +3574,37 @@ export function LainLainView({
                   <th className="py-3 px-3 font-bold text-center whitespace-nowrap sticky left-[40px] z-30 bg-[#0f5c63] border-r border-white/15 sticky-col-shadow-dark min-w-[160px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'namaStaf', 'Nama Staf')}
                   </th>
-                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[76px]">
+                  <th className="py-3 px-3 font-bold text-center whitespace-nowrap min-w-[172px]">
+                    {getCustomHeader('lainlain_rekap_inputan', 'statusInput', 'Status Input')}
+                  </th>
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[78px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'am', 'AM')}
                   </th>
-                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[76px]">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[78px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'ak', 'AK')}
                   </th>
-                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[84px]">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[86px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'net', 'Net')}
                   </th>
-                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[102px]">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[78px]">
+                    {getCustomHeader('lainlain_rekap_inputan', 'pu', 'PU')}
+                  </th>
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[104px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'monitoring', 'Monitoring')}
                   </th>
-                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[92px]">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[94px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'jmlTpk', 'Jml TPK')}
                   </th>
-                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[166px]">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[172px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'nominalTpk', 'Nominal TPK (Rp)')}
                   </th>
-                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[208px]">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[210px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'estimasiNaikPar', 'Estimasi Naik PAR')}
                   </th>
-                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[208px]">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[210px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'estimasiTurunPar', 'Estimasi Turun PAR')}
                   </th>
-                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[208px]">
+                  <th className="py-3 px-3.5 font-bold text-center whitespace-nowrap min-w-[210px]">
                     {getCustomHeader('lainlain_rekap_inputan', 'netEstimasiPar', 'Net Estimasi PAR')}
                   </th>
                   <th className="py-3 px-3 font-bold text-center min-w-[180px] max-w-[240px] whitespace-nowrap">
@@ -3135,21 +3621,28 @@ export function LainLainView({
                 {managerSentTargets.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={readOnly ? 12 : 13}
+                      colSpan={readOnly ? 14 : 15}
                       className="py-10 px-4 text-center text-slate-500"
                     >
                       <div className="space-y-2">
                         <div>
                           {allWeeklySentTargets.length === 0
                             ? 'Belum ada data target yang masuk dari staf.'
-                            : 'Tidak ada data target staf yang cocok dengan pencarian.'}
+                            : selectedManagerWeekFilter !== 'ALL' &&
+                              managerSearch.trim() === ''
+                            ? `Belum ada laporan target staf untuk ${formatWeekSlotLabel(
+                                selectedManagerWeekFilter
+                              )}.`
+                            : 'Tidak ada data target staf yang cocok dengan filter atau pencarian.'}
                         </div>
                         {allWeeklySentTargets.length > 0 &&
-                          managerSearch.trim() !== '' && (
+                          (managerSearch.trim() !== '' ||
+                            selectedManagerWeekFilter !== 'ALL') && (
                             <button
                               type="button"
                               onClick={() => {
                                 setManagerSearch('');
+                                setSelectedManagerWeekFilter('ALL');
                                 setExpandedTargetIds({});
                               }}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0f5c63] text-xs font-bold cursor-pointer transition-colors"
@@ -3165,6 +3658,7 @@ export function LainLainView({
                     const amVal = parseTargetNumber(item.am);
                     const akVal = parseTargetNumber(item.ak);
                     const netVal = amVal - akVal;
+                    const puVal = parseTargetNumber(item.pu);
                     const monVal = parseTargetNumber(item.monitoring);
                     const tpkVal = parseTargetNumber(item.tpk);
                     const tpkOsVal = parseTargetNumber(item.tpkOs);
@@ -3184,6 +3678,15 @@ export function LainLainView({
                     );
                     const netParAgt = parSigned.netParAgt;
                     const netParOs = parSigned.netParOs;
+                    const submissionMeta = getTargetSubmissionMeta(
+                      item,
+                      todayDateKey
+                    );
+                    const diffSummary = computeTargetDiffSummary(
+                      item,
+                      prevSnapshotById.get(item.id) || null
+                    );
+                    const d = diffSummary.deltas;
                     const isConfirmingMgr =
                       confirmDeleteId === `mgr_${item.id}`;
 
@@ -3286,11 +3789,80 @@ export function LainLainView({
                               />
                             </div>
                           </td>
-                          <td className="py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900">
-                            {formatNumberID(amVal)}
+                          <td className="py-3 px-3 text-center">
+                            <div className="flex flex-col items-center justify-center gap-0.5 leading-tight">
+                              {submissionMeta.isInputToday ? (
+                                <span className="inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-extrabold whitespace-nowrap">
+                                  <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                  <span>Input Hari Ini</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center justify-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold whitespace-nowrap">
+                                  <Clock className="w-3 h-3 shrink-0" />
+                                  <span>Belum Input Hari Ini</span>
+                                </span>
+                              )}
+                              <span className="text-[10px] text-slate-500 font-medium tabular-nums whitespace-nowrap">
+                                {submissionMeta.submittedTimeLabel}
+                              </span>
+                              {diffSummary.hasPrevious &&
+                                (diffSummary.hasAnyChange ? (
+                                  <div className="flex flex-wrap items-center justify-center gap-1 mt-0.5 max-w-[196px]">
+                                    {diffSummary.changeItems
+                                      .slice(0, 3)
+                                      .map((chg) => (
+                                        <span
+                                          key={`tbl_chg_${item.id}_${chg.key}`}
+                                          className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold tabular-nums whitespace-nowrap ${
+                                            chg.isPar
+                                              ? chg.delta > 0
+                                                ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                              : chg.delta > 0
+                                              ? 'bg-sky-50 border-sky-200 text-sky-700'
+                                              : 'bg-amber-50 border-amber-200 text-amber-800'
+                                          }`}
+                                        >
+                                          {chg.shortDelta}
+                                        </span>
+                                      ))}
+                                    {diffSummary.changeItems.length > 3 && (
+                                      <span className="text-[9px] font-bold text-slate-500">
+                                        +{diffSummary.changeItems.length - 3}{' '}
+                                        lainnya
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-[9px] font-semibold text-slate-400">
+                                    Diperbarui (angka tetap)
+                                  </span>
+                                ))}
+                            </div>
                           </td>
                           <td className="py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900">
-                            {formatNumberID(akVal)}
+                            <div>{formatNumberID(amVal)}</div>
+                            {d && d.am !== 0 && (
+                              <div
+                                className={`text-[10px] font-extrabold leading-tight mt-0.5 ${
+                                  d.am > 0 ? 'text-sky-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {formatSignedCount(d.am)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900">
+                            <div>{formatNumberID(akVal)}</div>
+                            {d && d.ak !== 0 && (
+                              <div
+                                className={`text-[10px] font-extrabold leading-tight mt-0.5 ${
+                                  d.ak > 0 ? 'text-rose-600' : 'text-emerald-700'
+                                }`}
+                              >
+                                {formatSignedCount(d.ak)}
+                              </div>
+                            )}
                           </td>
                           <td
                             className={`py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-extrabold ${
@@ -3301,62 +3873,161 @@ export function LainLainView({
                                 : 'text-slate-700'
                             }`}
                           >
-                            {netVal > 0
-                              ? `+${formatNumberID(netVal)}`
-                              : formatNumberID(netVal)}
-                          </td>
-                          <td className="py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900">
-                            {formatNumberID(monVal)}
+                            <div>
+                              {netVal > 0
+                                ? `+${formatNumberID(netVal)}`
+                                : formatNumberID(netVal)}
+                            </div>
+                            {d && d.net !== 0 && (
+                              <div
+                                className={`text-[10px] font-extrabold leading-tight mt-0.5 ${
+                                  d.net > 0 ? 'text-sky-700' : 'text-rose-600'
+                                }`}
+                              >
+                                {formatSignedCount(d.net)}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-[#0f5c63]">
-                            {formatNumberID(tpkVal)}
+                            <div>{formatNumberID(puVal)}</div>
+                            {d && d.pu !== 0 && (
+                              <div
+                                className={`text-[10px] font-extrabold leading-tight mt-0.5 ${
+                                  d.pu > 0 ? 'text-sky-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {formatSignedCount(d.pu)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-slate-900">
+                            <div>{formatNumberID(monVal)}</div>
+                            {d && d.monitoring !== 0 && (
+                              <div
+                                className={`text-[10px] font-extrabold leading-tight mt-0.5 ${
+                                  d.monitoring > 0
+                                    ? 'text-sky-700'
+                                    : 'text-amber-700'
+                                }`}
+                              >
+                                {formatSignedCount(d.monitoring)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold text-[#0f5c63]">
+                            <div>{formatNumberID(tpkVal)}</div>
+                            {d && d.tpk !== 0 && (
+                              <div
+                                className={`text-[10px] font-extrabold leading-tight mt-0.5 ${
+                                  d.tpk > 0 ? 'text-sky-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {formatSignedCount(d.tpk)}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-3.5 text-right whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-extrabold text-[#0f5c63]">
-                            {formatRupiah(tpkOsVal)}
+                            <div>{formatRupiah(tpkOsVal)}</div>
+                            {d && d.tpkOs !== 0 && (
+                              <div
+                                className={`text-[10px] font-extrabold leading-tight mt-0.5 ${
+                                  d.tpkOs > 0
+                                    ? 'text-sky-700'
+                                    : 'text-amber-700'
+                                }`}
+                              >
+                                {formatSignedRupiah(d.tpkOs)}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-3.5 text-right whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold">
-                            <span
-                              className={getParColorClass(parSigned.naikAgt)}
-                            >
-                              {formatSignedCount(parSigned.naikAgt)} Agt
-                            </span>
-                            <span className="text-slate-400 font-normal">
-                              {' '}
-                              &amp;{' '}
-                            </span>
-                            <span
-                              className={getParColorClass(parSigned.naikOs)}
-                            >
-                              {formatSignedRupiah(parSigned.naikOs)}
-                            </span>
+                            <div>
+                              <span
+                                className={getParColorClass(parSigned.naikAgt)}
+                              >
+                                {formatSignedCount(parSigned.naikAgt)} Agt
+                              </span>
+                              <span className="text-slate-400 font-normal">
+                                {' '}
+                                &amp;{' '}
+                              </span>
+                              <span
+                                className={getParColorClass(parSigned.naikOs)}
+                              >
+                                {formatSignedRupiah(parSigned.naikOs)}
+                              </span>
+                            </div>
+                            {d && (d.parNaikOs !== 0 || d.parNaikAgt !== 0) && (
+                              <div
+                                className={`text-[10px] font-extrabold leading-tight mt-0.5 ${
+                                  d.parNaikOs > 0 || d.parNaikAgt > 0
+                                    ? 'text-rose-600'
+                                    : 'text-emerald-700'
+                                }`}
+                              >
+                                {d.parNaikOs !== 0
+                                  ? formatSignedRupiah(d.parNaikOs)
+                                  : `${formatSignedCount(d.parNaikAgt)} Agt`}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-3.5 text-right whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-bold">
-                            <span
-                              className={getParColorClass(parSigned.turunAgt)}
-                            >
-                              {formatSignedCount(parSigned.turunAgt)} Agt
-                            </span>
-                            <span className="text-slate-400 font-normal">
-                              {' '}
-                              &amp;{' '}
-                            </span>
-                            <span
-                              className={getParColorClass(parSigned.turunOs)}
-                            >
-                              {formatSignedRupiah(parSigned.turunOs)}
-                            </span>
+                            <div>
+                              <span
+                                className={getParColorClass(parSigned.turunAgt)}
+                              >
+                                {formatSignedCount(parSigned.turunAgt)} Agt
+                              </span>
+                              <span className="text-slate-400 font-normal">
+                                {' '}
+                                &amp;{' '}
+                              </span>
+                              <span
+                                className={getParColorClass(parSigned.turunOs)}
+                              >
+                                {formatSignedRupiah(parSigned.turunOs)}
+                              </span>
+                            </div>
+                            {d && (d.parTurunOs !== 0 || d.parTurunAgt !== 0) && (
+                              <div
+                                className={`text-[10px] font-extrabold leading-tight mt-0.5 ${
+                                  d.parTurunOs < 0 || d.parTurunAgt < 0
+                                    ? 'text-emerald-700'
+                                    : 'text-amber-700'
+                                }`}
+                              >
+                                {d.parTurunOs !== 0
+                                  ? formatSignedRupiah(d.parTurunOs)
+                                  : `${formatSignedCount(d.parTurunAgt)} Agt`}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-3.5 text-right whitespace-nowrap text-[15px] sm:text-base tabular-nums tracking-[-0.015em] font-extrabold">
-                            <span className={getParColorClass(netParAgt)}>
-                              {formatSignedCount(netParAgt)} Agt
-                            </span>
-                            <span className="text-slate-400 font-normal">
-                              {' '}
-                              &amp;{' '}
-                            </span>
-                            <span className={getParColorClass(netParOs)}>
-                              {formatSignedRupiah(netParOs)}
-                            </span>
+                            <div>
+                              <span className={getParColorClass(netParAgt)}>
+                                {formatSignedCount(netParAgt)} Agt
+                              </span>
+                              <span className="text-slate-400 font-normal">
+                                {' '}
+                                &amp;{' '}
+                              </span>
+                              <span className={getParColorClass(netParOs)}>
+                                {formatSignedRupiah(netParOs)}
+                              </span>
+                            </div>
+                            {d && (d.netParOs !== 0 || d.netParAgt !== 0) && (
+                              <div
+                                className={`text-[10px] font-extrabold leading-tight mt-0.5 ${
+                                  d.netParOs > 0
+                                    ? 'text-rose-600'
+                                    : 'text-emerald-700'
+                                }`}
+                              >
+                                {d.netParOs !== 0
+                                  ? formatSignedRupiah(d.netParOs)
+                                  : `${formatSignedCount(d.netParAgt)} Agt`}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-3 text-center text-slate-600 max-w-[240px]">
                             <div
@@ -3410,9 +4081,64 @@ export function LainLainView({
                         {isExpanded && (
                           <tr className="bg-slate-50/90">
                             <td
-                              colSpan={readOnly ? 12 : 13}
-                              className="p-3 sm:p-4 border-t border-teal-200/70"
+                              colSpan={readOnly ? 14 : 15}
+                              className="p-3 sm:p-4 border-t border-teal-200/70 space-y-3"
                             >
+                              {diffSummary.hasPrevious && (
+                                <div className="rounded-xl bg-white border border-sky-200/80 p-3 space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                                    <span className="text-xs font-extrabold text-slate-900">
+                                      Perbandingan dengan Input Sebelumnya
+                                    </span>
+                                    <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                                      Sebelumnya: {diffSummary.previousLabel} →
+                                      Terbaru: {submissionMeta.submittedTimeLabel}
+                                    </span>
+                                  </div>
+                                  {diffSummary.hasAnyChange ? (
+                                    <div className="flex flex-wrap gap-2">
+                                      {diffSummary.changeItems.map((chg) => (
+                                        <div
+                                          key={`exp_chg_${item.id}_${chg.key}`}
+                                          className="rounded-lg bg-slate-50 border border-slate-200 px-2.5 py-1.5 text-[11px] flex items-center gap-1.5 tabular-nums"
+                                        >
+                                          <span className="font-bold text-slate-700">
+                                            {chg.label}:
+                                          </span>
+                                          <span className="text-slate-500">
+                                            {chg.prevFormatted}
+                                          </span>
+                                          <span className="text-slate-400">
+                                            →
+                                          </span>
+                                          <span className="font-extrabold text-slate-900">
+                                            {chg.currFormatted}
+                                          </span>
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded font-extrabold text-[10px] ${
+                                              chg.isPar
+                                                ? chg.delta > 0
+                                                  ? 'bg-rose-50 text-rose-700'
+                                                  : 'bg-emerald-50 text-emerald-700'
+                                                : chg.delta > 0
+                                                ? 'bg-sky-50 text-sky-700'
+                                                : 'bg-amber-50 text-amber-800'
+                                            }`}
+                                          >
+                                            {chg.shortDelta}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <div className="text-[11px] text-slate-500">
+                                      Staf mengirim pembaruan tanpa perubahan
+                                      angka dari input sebelumnya.
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
                               <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
                                 {/* Sub-daftar Estimasi Naik PAR */}
                                 <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-2">
@@ -3608,6 +4334,9 @@ export function LainLainView({
                     >
                       TOTAL ({managerSentTargets.length})
                     </td>
+                    <td className="py-3.5 px-3 text-center text-[11px] font-bold text-cyan-200 whitespace-nowrap tabular-nums">
+                      {managerTodayStatusCounts.inputToday} hari ini
+                    </td>
                     <td className="py-3.5 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em]">
                       {formatNumberID(managerTotals.am)}
                     </td>
@@ -3626,6 +4355,9 @@ export function LainLainView({
                       {managerTotals.net > 0
                         ? `+${formatNumberID(managerTotals.net)}`
                         : formatNumberID(managerTotals.net)}
+                    </td>
+                    <td className="py-3.5 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em] text-teal-300">
+                      {formatNumberID(managerTotals.pu)}
                     </td>
                     <td className="py-3.5 px-3.5 text-center whitespace-nowrap text-[15px] sm:text-base font-extrabold tabular-nums tracking-[-0.015em]">
                       {formatNumberID(managerTotals.monitoring)}
@@ -3745,7 +4477,7 @@ export function LainLainView({
               ))}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
               <div className="bg-white rounded-lg p-3 border border-teal-200/70">
                 <div className="text-[11px] font-semibold text-slate-500">
                   Total Anggota Masuk
@@ -3778,6 +4510,14 @@ export function LainLainView({
                   {branchOverallTotals.net > 0
                     ? `+${formatNumberID(branchOverallTotals.net)}`
                     : formatNumberID(branchOverallTotals.net)}
+                </div>
+              </div>
+              <div className="bg-white rounded-lg p-3 border border-teal-200/70">
+                <div className="text-[11px] font-semibold text-slate-500">
+                  Total PU
+                </div>
+                <div className="text-base font-extrabold font-mono tabular-nums text-[#0f5c63] mt-0.5">
+                  {formatNumberID(branchOverallTotals.pu)}
                 </div>
               </div>
               <div className="bg-white rounded-lg p-3 border border-teal-200/70">

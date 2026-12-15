@@ -1039,11 +1039,22 @@ export function computeBranchAnalysis({
   )}.`;
 
   const healthDirectiveMap: Record<PortfolioHealthStatus, string> = {
-    SEHAT: `Keren! PAR ${scopeWho} aman di zona hijau (${formatPctID(
-      parPct
-    )} · ${formatRupiah(totalParAmount)} dari total OS ${formatRupiah(
-      totalOs
-    )}). ${pulseLine} Pertahankan ritme solid ini dan terus gas tambah anggota baru sampai tutup bulan!`,
+    SEHAT:
+      osPerubahan > 0
+        ? `PAR ${scopeWho} masih di zona hijau (${formatPctID(
+            parPct
+          )} · ${formatRupiah(totalParAmount)} dari total OS ${formatRupiah(
+            totalOs
+          )}), namun OS Perubahan PAR sedang naik +${formatRupiah(
+            osPerubahan
+          )}. ${netShortText}, dan poin sudah ${formatNumberID(
+            Math.round(totalPoin)
+          )}. Segera evaluasi center yang mulai goyah dan tekan kenaikan PAR agar tidak melebar, sambil menjaga pertumbuhan Net Anggota!`
+        : `Keren! PAR ${scopeWho} aman di zona hijau (${formatPctID(
+            parPct
+          )} · ${formatRupiah(totalParAmount)} dari total OS ${formatRupiah(
+            totalOs
+          )}). ${pulseLine} Pertahankan ritme solid ini dan terus dorong pertumbuhan Net Anggota sampai tutup bulan!`,
     WASPADA: `PAR ${scopeWho} lagi di zona kuning (${formatPctID(
       parPct
     )} · ${formatRupiah(totalParAmount)} dari total OS ${formatRupiah(
@@ -1110,38 +1121,76 @@ export function computeBranchAnalysis({
     0
   );
 
-  // Net Anggota evaluation
+  // Net Anggota evaluation (positif (+) adalah pertumbuhan anggota bersih yang baik)
   const netGap = Math.round(netAnggota - plannedNetAnggota);
+  const hasPositiveNetTarget = hasAnyPlan && plannedNetAnggota > 0;
   let netStatusLabel = 'Target belum diisi';
   let netTone: 'emerald' | 'amber' | 'rose' | 'slate' = 'slate';
   if (hasAnyPlan) {
-    if (netGap > 0) {
-      netStatusLabel = `Lewati target +${formatNumberID(netGap)} Agt`;
+    if (hasPositiveNetTarget) {
+      if (netGap > 0) {
+        netStatusLabel = `Lewati target +${formatNumberID(netGap)} Agt`;
+        netTone = 'emerald';
+      } else if (netGap === 0) {
+        netStatusLabel = 'Tercapai sesuai target';
+        netTone = 'emerald';
+      } else if (netAnggota > 0) {
+        netStatusLabel = `Bertumbuh, kurang ${formatNumberID(Math.abs(netGap))} Agt`;
+        netTone = 'amber';
+      } else {
+        netStatusLabel = `Kurang ${formatNumberID(Math.abs(netGap))} Agt`;
+        netTone = netAnggota < 0 ? 'rose' : 'amber';
+      }
+    } else if (netAnggota > 0) {
+      netStatusLabel = `Bertumbuh +${formatNumberID(netAnggota)} Agt`;
       netTone = 'emerald';
-    } else if (netGap === 0) {
-      netStatusLabel = 'Pas sesuai target';
-      netTone = 'emerald';
+    } else if (netAnggota === 0) {
+      netStatusLabel = 'Belum bertambah (0 Agt)';
+      netTone = 'amber';
     } else {
-      netStatusLabel = `Kurang ${formatNumberID(Math.abs(netGap))} Agt`;
-      netTone = netAnggota < 0 ? 'rose' : 'amber';
+      netStatusLabel = `Turun ${formatSignedNumberID(netAnggota)} Agt`;
+      netTone = 'rose';
     }
+  } else if (netAnggota > 0) {
+    netStatusLabel = `Bertumbuh +${formatNumberID(netAnggota)} Agt`;
+    netTone = 'emerald';
+  } else if (netAnggota < 0) {
+    netStatusLabel = `Turun ${formatSignedNumberID(netAnggota)} Agt`;
+    netTone = 'rose';
   }
 
-  // PAR Perubahan evaluation (more negative OS Perubahan is better)
+  // PAR Perubahan evaluation:
+  // - Nilai positif (+ / naik) pada OS Perubahan PAR SELALU berarti tunggakan bertambah (tidak bagus / berisiko).
+  // - Hanya nilai negatif (- / turun) atau 0 terkendali yang dinilai membaik / on-track.
   const parOsGap = Math.round(osPerubahan - plannedNetParOs);
+  const isParRising = osPerubahan > 0;
   let parStatusLabel = 'Target PAR belum diisi';
   let parTone: 'emerald' | 'amber' | 'rose' | 'slate' = 'slate';
-  if (hasAnyPlan) {
+  if (isParRising) {
+    parTone = 'rose';
+    if (hasAnyPlan && parOsGap > 0) {
+      parStatusLabel = `PAR naik +${formatRupiah(osPerubahan)} (meleset +${formatRupiah(parOsGap)})`;
+    } else {
+      parStatusLabel = `PAR naik +${formatRupiah(osPerubahan)} (wajib evaluasi)`;
+    }
+  } else if (hasAnyPlan) {
     if (parOsGap < 0) {
-      parStatusLabel = `Lebih bagus ${formatRupiah(Math.abs(parOsGap))} dari target`;
+      parStatusLabel = `PAR turun, lebih baik ${formatRupiah(Math.abs(parOsGap))}`;
       parTone = 'emerald';
     } else if (parOsGap === 0) {
-      parStatusLabel = 'Pas sesuai target';
+      parStatusLabel =
+        osPerubahan < 0 ? 'PAR turun sesuai target' : 'PAR terkendali (Rp 0)';
       parTone = 'emerald';
     } else {
-      parStatusLabel = `Meleset naik +${formatRupiah(parOsGap)} dari target`;
-      parTone = 'rose';
+      parStatusLabel =
+        osPerubahan < 0
+          ? `PAR turun, kurang ${formatRupiah(parOsGap)} ke target`
+          : `Belum turun, kurang ${formatRupiah(parOsGap)} ke target`;
+      parTone = 'amber';
     }
+  } else if (osPerubahan < 0) {
+    parStatusLabel = `PAR turun -${formatRupiah(Math.abs(osPerubahan))}`;
+    parTone = 'emerald';
   }
 
   // Monitoring evaluation
@@ -1363,54 +1412,178 @@ export function computeBranchAnalysis({
   const actionPlan: ActionPlanItem[] = [];
 
   const hasParPressure =
-    totalParAmount > 0 || detailParRowsCount > 0 || parOsGap > 0;
-  const needsNetBoost = netAnggota < 0 || (hasAnyPlan && netGap < 0);
+    isParRising || totalParAmount > 0 || detailParRowsCount > 0 || parOsGap > 0;
+  const isParMissingTarget = hasAnyPlan && parOsGap > 0;
+  const isParImprovingOrControlled = !isParRising && !isParMissingTarget;
+  const isNetTargetAchieved =
+    hasPositiveNetTarget && netAnggota >= plannedNetAnggota;
+  const isNetGrowingTowardTarget =
+    netAnggota > 0 && hasPositiveNetTarget && netAnggota < plannedNetAnggota;
+  const needsNetBoost = netAnggota < 0 || (hasPositiveNetTarget && netGap < 0);
 
   // 1. RECOVERY CENTER (2-in-1: PAR Beres + Anggota Nambah)
-  if ((needsNetBoost || netAnggota <= 0) && hasParPressure) {
+  // Arah penilaian dipisah tegas:
+  // - Net Anggota (+) = bagus/bertumbuh (bedakan antara sedang berproses menuju target vs sudah tembus target)
+  // - PAR / OS Perubahan PAR (+) = naik / berisiko (TIDAK pernah on-track dan wajib dievaluasi)
+  // - PAR (- atau 0 terkendali) = membaik / on-track
+  if (netAnggota <= 0 && (isParRising || isParMissingTarget || hasParPressure)) {
     const netDetail =
-      hasAnyPlan && netGap < 0
+      hasPositiveNetTarget && netGap < 0
         ? `kekurangan Net Anggota ${formatNumberID(Math.abs(netGap))} orang (hasil ${formatSignedNumberID(
             netAnggota
           )} vs target ${formatSignedNumberID(plannedNetAnggota)})`
         : `Net Anggota yang masih ${formatSignedNumberID(netAnggota)} orang`;
-    const parDetail =
-      parOsGap > 0
-        ? `sekaligus tekan PAR yang meleset naik +${formatRupiah(parOsGap)} (total PAR ${formatRupiah(
-            totalParAmount
-          )})`
-        : `sekaligus bereskan PAR ${formatRupiah(totalParAmount)}`;
+    const parDetail = isParRising
+      ? `sekaligus menekan OS Perubahan PAR yang masih naik ${formatSignedRupiahID(
+          osPerubahan
+        )}${
+          isParMissingTarget
+            ? ` (meleset +${formatRupiah(parOsGap)} dari target)`
+            : ''
+        } (total PAR ${formatRupiah(totalParAmount)})`
+      : isParMissingTarget
+      ? `sekaligus mempercepat penurunan PAR yang masih kurang ${formatRupiah(
+          parOsGap
+        )} dari target (total PAR ${formatRupiah(totalParAmount)})`
+      : `sekaligus bereskan PAR ${formatRupiah(totalParAmount)}`;
 
     actionPlan.push({
       id: 'act-recovery-center',
       strategyKey: 'RECOVERY_CENTER',
       category: 'RECOVERY CENTER',
       priority: 'TINGGI',
-      title: 'Kejar Net Anggota & Bereskan PAR Pakai Recovery Center (2-in-1)',
-      detail: `Jalankan jurus 2-in-1 (target minimal 1 PAR selesai + 2 anggota baru) buat tutup ${netDetail} ${parDetail}. Arahkan calon anggota baru yang kelompoknya belum cukup (kurang dari 6–8 orang) agar tetap bisa cair, dengan syarat ikut tanggung renteng membereskan 1 anggota bermasalah di center itu.`,
+      title: 'Kejar Net Anggota & Tekan PAR Pakai Recovery Center (2-in-1)',
+      detail: `Jalankan jurus 2-in-1 (target minimal 1 PAR selesai + 2 anggota baru) untuk menutup ${netDetail} ${parDetail}. Arahkan calon anggota baru yang kelompoknya belum cukup (kurang dari 6–8 orang) agar tetap bisa cair, dengan syarat ikut tanggung renteng membereskan 1 anggota bermasalah di center itu.`,
     });
-  } else if (parOsGap > 0 || (hasAnyPlan && netGap < 0)) {
-    const gapParts: string[] = [];
-    if (netGap < 0) {
-      gapParts.push(
-        `kejar kurangnya ${formatNumberID(Math.abs(netGap))} Net Anggota`
-      );
-    }
-    if (parOsGap > 0) {
-      gapParts.push(
-        `tekan PAR yang meleset naik +${formatRupiah(parOsGap)} biar balik sesuai target`
-      );
-    }
+  } else if (isParRising) {
+    // Net Anggota positif (+), NAMUN PAR / OS Perubahan PAR masih naik (+) -> WAJIB EVALUASI!
+    const netProgressClause = isNetTargetAchieved
+      ? `Net Anggota (${formatSignedNumberID(
+          netAnggota
+        )} vs target ${formatSignedNumberID(
+          plannedNetAnggota
+        )}) sudah tercapai dan patut dipertahankan`
+      : isNetGrowingTowardTarget
+      ? `Net Anggota (${formatSignedNumberID(
+          netAnggota
+        )}) terus bertumbuh positif menuju target ${formatSignedNumberID(
+          plannedNetAnggota
+        )} (kurang ${formatNumberID(Math.abs(netGap))} orang)`
+      : `Net Anggota (${formatSignedNumberID(
+          netAnggota
+        )}) menunjukkan pertumbuhan positif`;
+
+    const parGapClause =
+      hasAnyPlan && parOsGap > 0
+        ? ` (meleset +${formatRupiah(parOsGap)} dari target ${formatSignedRupiahID(
+            plannedNetParOs
+          )})`
+        : '';
+
     actionPlan.push({
-      id: 'act-target-net-par',
+      id: 'act-par-rising-eval',
       strategyKey: 'RECOVERY_CENTER',
       category: 'RECOVERY CENTER',
-      priority: parOsGap > 0 || netGap < -2 ? 'TINGGI' : 'SEDANG',
-      title: 'Kejar Target Net Anggota & Tekan PAR',
-      detail: `Yuk fokus turun lapangan buat ${gapParts.join(
-        ' sekaligus '
-      )}. Pakai jurus 2-in-1 Recovery Center (1 PAR beres + minimal 2 anggota baru): arahkan calon anggota yang kelompoknya kurang dari 6–8 orang biar tetap bisa cair sambil bantu bereskan center bermasalah.`,
+      priority: 'TINGGI',
+      title: isNetTargetAchieved
+        ? 'Net Anggota Tercapai, Namun PAR Masih Naik — Wajib Evaluasi'
+        : 'Net Anggota Bertumbuh, Namun PAR Masih Naik — Wajib Evaluasi',
+      detail: `${netProgressClause}, namun OS Perubahan PAR masih naik ${formatSignedRupiahID(
+        osPerubahan
+      )}${parGapClause} sehingga kondisi PAR belum aman dan wajib segera dievaluasi. Fokuskan penagihan harian pada tunggakan aktif, tangani center yang mulai goyah, cegah munculnya PAR baru, dan jalankan jurus Recovery Center (1 PAR selesai + 2 anggota baru) agar pertumbuhan anggota diiringi penurunan PAR.`,
     });
+  } else if (isParMissingTarget || needsNetBoost) {
+    // PAR tidak naik (<= 0), tetapi salah satu atau keduanya belum mencapai target
+    if (isParMissingTarget && needsNetBoost) {
+      const netPhrase =
+        netAnggota > 0 && hasPositiveNetTarget
+          ? `Net Anggota (${formatSignedNumberID(
+              netAnggota
+            )}) terus bertumbuh menuju target ${formatSignedNumberID(
+              plannedNetAnggota
+            )} (kurang ${formatNumberID(Math.abs(netGap))} orang)`
+          : `kejar kekurangan ${formatNumberID(Math.abs(netGap))} Net Anggota`;
+      const parPhrase =
+        osPerubahan < 0
+          ? `OS Perubahan PAR sudah turun ${formatSignedRupiahID(
+              osPerubahan
+            )}, namun masih perlu tambahan penurunan ${formatRupiah(
+              parOsGap
+            )} untuk mencapai target ${formatSignedRupiahID(plannedNetParOs)}`
+          : `OS Perubahan PAR masih di Rp 0 dan perlu penurunan ${formatRupiah(
+              parOsGap
+            )} untuk mencapai target ${formatSignedRupiahID(plannedNetParOs)}`;
+
+      actionPlan.push({
+        id: 'act-target-net-par',
+        strategyKey: 'RECOVERY_CENTER',
+        category: 'RECOVERY CENTER',
+        priority: parOsGap > 0 || netGap < -2 ? 'TINGGI' : 'SEDANG',
+        title: 'Dorong Progres Net Anggota & Percepat Penurunan PAR',
+        detail: `${netPhrase}, sementara ${parPhrase}. Fokuskan kunjungan lapangan dengan jurus 2-in-1 Recovery Center (1 PAR selesai + minimal 2 anggota baru) agar target Net Anggota dan penurunan PAR sama-sama tercapai.`,
+      });
+    } else if (isParMissingTarget) {
+      const netClause = isNetTargetAchieved
+        ? `Net Anggota (${formatSignedNumberID(
+            netAnggota
+          )} vs target ${formatSignedNumberID(
+            plannedNetAnggota
+          )}) sudah tercapai`
+        : `Net Anggota (${formatSignedNumberID(
+            netAnggota
+          )}) bertumbuh positif`;
+      const parClause =
+        osPerubahan < 0
+          ? `OS Perubahan PAR sudah mulai turun (${formatSignedRupiahID(
+              osPerubahan
+            )}), tetapi masih kurang ${formatRupiah(
+              parOsGap
+            )} dari target penurunan ${formatSignedRupiahID(plannedNetParOs)}`
+          : `OS Perubahan PAR belum turun (Rp 0) dan masih kurang ${formatRupiah(
+              parOsGap
+            )} dari target ${formatSignedRupiahID(plannedNetParOs)}`;
+
+      actionPlan.push({
+        id: 'act-par-target-push',
+        strategyKey: 'RECOVERY_CENTER',
+        category: 'RECOVERY CENTER',
+        priority: 'SEDANG',
+        title: 'Jaga Net Anggota & Percepat Penurunan PAR ke Target',
+        detail: `${netClause}, namun ${parClause}. Perkuat penagihan pada center bermasalah, cegah PAR baru, dan padukan dengan jurus Recovery Center (1 PAR selesai + 2 anggota baru) sampai target penurunan PAR tercapai.`,
+      });
+    } else {
+      // PAR sudah turun / terkendali sesuai target, hanya Net Anggota yang masih berproses menuju target
+      const parOkPhrase =
+        osPerubahan < 0
+          ? `OS Perubahan PAR membaik (turun ${formatSignedRupiahID(
+              osPerubahan
+            )})`
+          : `OS Perubahan PAR terkendali (Rp 0)`;
+      const netProgPhrase =
+        netAnggota > 0
+          ? `Net Anggota (${formatSignedNumberID(
+              netAnggota
+            )}) terus bertumbuh menuju target ${formatSignedNumberID(
+              plannedNetAnggota
+            )} (masih kurang ${formatNumberID(Math.abs(netGap))} orang)`
+          : `Net Anggota (${formatSignedNumberID(
+              netAnggota
+            )}) masih kurang ${formatNumberID(
+              Math.abs(netGap)
+            )} orang dari target ${formatSignedNumberID(plannedNetAnggota)}`;
+
+      actionPlan.push({
+        id: 'act-net-target-push',
+        strategyKey: 'RECOVERY_CENTER',
+        category: 'RECOVERY CENTER',
+        priority: netGap < -2 ? 'TINGGI' : 'SEDANG',
+        title:
+          netAnggota > 0
+            ? 'PAR Terkendali — Dorong Net Anggota Hingga Tembus Target'
+            : 'PAR Terkendali — Kejar Kekurangan Target Net Anggota',
+        detail: `${parOkPhrase}, sementara ${netProgPhrase}. Pertahankan kedisiplinan angsuran agar tidak muncul PAR baru, sambil percepat rekrutmen anggota berkualitas dan manfaatkan Recovery Center di center yang solid.`,
+      });
+    }
   } else if (!hasAnyPlan) {
     actionPlan.push({
       id: 'act-target-input',
@@ -1421,10 +1594,14 @@ export function computeBranchAnalysis({
         ? 'Kunci Target Net Anggota & PAR Semua Staf Bulan Ini'
         : 'Kunci Target Net Anggota & PAR Bulan Ini',
       detail: isBranchScope
-        ? 'Belum ada staf yang ngisi target bulan ini. Ajak seluruh tim segera kunci angka target AM, AK, PAR, dan Monitoring biar kerja lapangan makin terarah!'
-        : 'Yuk isi dulu angka target AM, AK, PAR, dan Monitoring bulan ini biar ada patokan jelas tiap hari di lapangan!',
+        ? 'Belum ada staf yang mengisi target bulan ini. Ajak seluruh tim segera mengunci target AM, AK, PU, PAR, dan Monitoring agar evaluasi progres Net Anggota dan penurunan PAR makin terukur.'
+        : 'Isi terlebih dahulu target AM, AK, PU, PAR, dan Monitoring bulan ini agar progres pertumbuhan Net Anggota dan pengendalian PAR memiliki acuan yang jelas.',
     });
-  } else {
+  } else if (isNetTargetAchieved && isParImprovingOrControlled) {
+    const parGoodLabel =
+      osPerubahan < 0
+        ? `turun ${formatSignedRupiahID(osPerubahan)}`
+        : 'terkendali di Rp 0';
     actionPlan.push({
       id: 'act-plan-maintain',
       strategyKey: 'RECOVERY_CENTER',
@@ -1433,9 +1610,25 @@ export function computeBranchAnalysis({
       title: 'Keren! Target Net Anggota & PAR Lagi On-Track',
       detail: `Hasil Net Anggota (${formatSignedNumberID(
         netAnggota
-      )}) dan OS Perubahan (${formatSignedRupiahID(
-        osPerubahan
-      )}) sudah tembus target! Pertahankan ritme solid ini sampai tutup bulan dan tetap pakai jurus Recovery Center (1 PAR selesai + 2 anggota baru) kalau ada center yang mulai goyah.`,
+      )} vs target ${formatSignedNumberID(
+        plannedNetAnggota
+      )}) sudah tercapai dan OS Perubahan PAR ${parGoodLabel} sesuai target! Pertahankan ritme solid ini sampai tutup bulan dan tetap pakai jurus Recovery Center (1 PAR selesai + 2 anggota baru) kalau ada center yang mulai goyah.`,
+    });
+  } else {
+    // Target sudah diisi namun target Net Anggota <= 0, sedangkan Net Anggota (+) & PAR turun/terkendali
+    const parGoodLabel =
+      osPerubahan < 0
+        ? `turun ${formatSignedRupiahID(osPerubahan)}`
+        : 'terkendali di Rp 0';
+    actionPlan.push({
+      id: 'act-plan-proportional',
+      strategyKey: 'RECOVERY_CENTER',
+      category: 'RECOVERY CENTER',
+      priority: 'FOKUS',
+      title: 'Progres Net Anggota Positif & PAR Terkendali',
+      detail: `Net Anggota (${formatSignedNumberID(
+        netAnggota
+      )}) bertumbuh positif dan OS Perubahan PAR ${parGoodLabel}. Tetapkan target Net Anggota positif yang terukur serta jaga kedisiplinan penagihan dan Recovery Center agar kualitas portofolio tetap sehat sampai tutup bulan.`,
     });
   }
 

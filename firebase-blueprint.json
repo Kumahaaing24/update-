@@ -7,6 +7,10 @@
       "properties": {
         "name": { "type": "string", "maxLength": 120 },
         "idTitle": { "type": "string", "maxLength": 160 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "ownerNik": { "type": "string", "maxLength": 64 },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "branchName": { "type": "string", "maxLength": 120 },
         "motivation": { "type": "string", "maxLength": 1000 },
         "lastUpdate": { "type": "string", "maxLength": 120 },
         "fileName": { "type": "string", "maxLength": 200 },
@@ -218,6 +222,7 @@
         "staffNik": { "type": "string", "maxLength": 64 },
         "am": { "type": "string", "maxLength": 120 },
         "ak": { "type": "string", "maxLength": 120 },
+        "pu": { "type": "string", "maxLength": 120, "description": "Target / capaian PU (numeric string, 0 if nihil)." },
         "monitoring": { "type": "string", "maxLength": 200 },
         "tpk": { "type": "string", "maxLength": 120 },
         "tpkOs": { "type": "string", "maxLength": 120 },
@@ -234,6 +239,9 @@
         "weekMonthKey": { "type": "string", "maxLength": 16, "description": "Month identifier (YYYY-MM) for the reporting week slot." },
         "weekRangeLabel": { "type": "string", "maxLength": 64, "description": "Human-readable Monday-Friday range label for the reporting week slot." },
         "targetDate": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "User-selected ISO calendar date (YYYY-MM-DD) for this target report." },
+        "lastSubmittedAtMs": { "type": "integer", "description": "Epoch milliseconds when the staff submitted or updated this target report." },
+        "lastSubmittedDateKey": { "type": "string", "maxLength": 16, "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "Local YYYY-MM-DD date key when the staff last submitted or updated this target report." },
+        "previousSnapshot": { "type": "object", "description": "Snapshot of the previous target metrics for this staff and week slot to compute clear numeric change deltas." },
         "rencanaTarget": { "type": "string", "minLength": 1, "maxLength": 1000 },
         "status": { "type": "string", "enum": ["DRAFT", "SENT"] },
         "sentAtLabel": { "type": "string", "maxLength": 64 },
@@ -474,6 +482,17 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DelegateSession": {
+      "title": "DelegateSession",
+      "description": "Private per-UID verified session binding for active Manager, MSA/FSA, or Asmen accounts validated against staffLoginIndex.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "loginHash": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "loginHash", "updatedAt"]
     }
   },
   "firestore": {
@@ -544,6 +563,10 @@
     "/googleEmailIndex/{emailHash}": {
       "schema": { "$ref": "#/entities/GoogleEmailIndex" },
       "description": "Zero-PII SHA-256 hash index mapping each Google email exclusively to a single staff directory NIK."
+    },
+    "/delegateSessions/{uid}": {
+      "schema": { "$ref": "#/entities/DelegateSession" },
+      "description": "Private per-UID delegate session verified against staffLoginIndex for MSA/FSA, Asmen, and Manager branch data sharing."
     }
   }
 }

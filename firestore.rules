@@ -42,7 +42,7 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.active == true &&
         get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() != 'TAMU' &&
-        !get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper().matches('.*(ASMEN|ASISTEN).*') &&
+        !get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper().matches('.*(ASMEN|ASMAN|ASSMEN|ASSMAN|ASISTEN|ASST\\.?\\s*MANA|AS\\.?\\s*MANA).*') &&
         (
           get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() == 'BM' ||
           get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper().matches('.*(MANAGER|MANAJER|ADMIN|OWNER|KEPALA CABANG).*')
@@ -87,16 +87,65 @@ service cloud.firestore {
         get(/databases/$(database)/documents/branchAccess/status).data.initialized != true;
     }
 
+    function isDelegatePositionText(pos) {
+      return pos is string &&
+        pos.upper() != 'TAMU' &&
+        (
+          pos.upper() in [
+            'MSA', 'FSA', 'MSA/FSA', 'FSA/MSA', 'MSA / FSA', 'FSA / MSA',
+            'ASMEN', 'ASMAN', 'ASSMEN', 'ASSMAN',
+            'ASISTEN MANAJER', 'ASISTEN MANAGER',
+            'AS. MANAJER', 'AS. MANAGER', 'ASST. MANAJER', 'ASST. MANAGER'
+          ] ||
+          pos.upper().matches('.*(MSA|FSA|ASMEN|ASMAN|ASSMEN|ASSMAN|ASISTEN|ASST\\.?\\s*MANA|AS\\.?\\s*MANA).*')
+        );
+    }
+
+    function isPrivilegedSharePositionText(pos) {
+      return isDelegatePositionText(pos) || (
+        pos is string &&
+        pos.upper() != 'TAMU' &&
+        (
+          pos.upper() == 'BM' ||
+          pos.upper().matches('.*(MANAGER|MANAJER|ADMIN|OWNER|KEPALA CABANG).*')
+        )
+      );
+    }
+
+    function isVerifiedDelegateLoginHash(loginHash) {
+      return isAuthenticated() &&
+        isValidId(loginHash) &&
+        exists(/databases/$(database)/documents/staffLoginIndex/$(loginHash)) &&
+        get(/databases/$(database)/documents/staffLoginIndex/$(loginHash)).data.active == true &&
+        isPrivilegedSharePositionText(
+          get(/databases/$(database)/documents/staffLoginIndex/$(loginHash)).data.position
+        );
+    }
+
+    function isActiveDelegateSession() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/delegateSessions/$(request.auth.uid)) &&
+        ('loginHash' in get(/databases/$(database)/documents/delegateSessions/$(request.auth.uid)).data) &&
+        isVerifiedDelegateLoginHash(
+          get(/databases/$(database)/documents/delegateSessions/$(request.auth.uid)).data.loginHash
+        );
+    }
+
+    function isValidDelegateSession(data) {
+      return data is map
+        && data.keys().hasAll(['uid', 'loginHash', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'loginHash', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid
+        && isValidId(data.loginHash)
+        && data.updatedAt == request.time;
+    }
+
     function isMsaFsaDelegate() {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.active == true &&
-        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() != 'TAMU' &&
-        (
-          get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() in [
-            'MSA', 'FSA', 'MSA/FSA', 'ASMEN', 'ASISTEN MANAJER', 'ASISTEN MANAGER'
-          ] ||
-          get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper().matches('.*(ASMEN|MSA|FSA|ASISTEN MANAJER|ASISTEN MANAGER).*')
+        isDelegatePositionText(
+          get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position
         );
     }
 
@@ -122,9 +171,11 @@ service cloud.firestore {
         get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() != 'TAMU' &&
         (
           get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() in [
-            'ASMEN', 'ASISTEN MANAJER', 'ASISTEN MANAGER'
+            'ASMEN', 'ASMAN', 'ASSMEN', 'ASSMAN',
+            'ASISTEN MANAJER', 'ASISTEN MANAGER',
+            'AS. MANAJER', 'AS. MANAGER', 'ASST. MANAJER', 'ASST. MANAGER'
           ] ||
-          get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper().matches('.*(ASMEN|ASISTEN MANAJER|ASISTEN MANAGER).*')
+          get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper().matches('.*(ASMEN|ASMAN|ASSMEN|ASSMAN|ASISTEN|ASST\\.?\\s*MANA|AS\\.?\\s*MANA).*')
         );
     }
 
@@ -159,7 +210,7 @@ service cloud.firestore {
 
     function isValidBranchConfig(data) {
       return data is map
-        && data.size() <= 45
+        && data.size() <= 50
         && data.keys().hasAll(['updatedByUid', 'updatedAt'])
         && (!('name' in data) || (data.name is string && data.name.size() <= 120))
         && (!('idTitle' in data) || (data.idTitle is string && data.idTitle.size() <= 160))
@@ -345,6 +396,34 @@ service cloud.firestore {
         );
     }
 
+    function isValidStaffTargetSnapshot(snap) {
+      return snap is map
+        && snap.keys().hasAll([
+          'am', 'ak', 'pu', 'monitoring', 'tpk', 'tpkOs',
+          'parNaikAgt', 'parNaikOs', 'parTurunAgt', 'parTurunOs',
+          'netParAgt', 'netParOs', 'capturedAtLabel'
+        ])
+        && snap.keys().hasOnly([
+          'am', 'ak', 'pu', 'monitoring', 'tpk', 'tpkOs',
+          'parNaikAgt', 'parNaikOs', 'parTurunAgt', 'parTurunOs',
+          'netParAgt', 'netParOs', 'capturedAtLabel', 'capturedAtMs'
+        ])
+        && snap.am is string && snap.am.size() <= 120
+        && snap.ak is string && snap.ak.size() <= 120
+        && snap.pu is string && snap.pu.size() <= 120
+        && snap.monitoring is string && snap.monitoring.size() <= 200
+        && snap.tpk is string && snap.tpk.size() <= 120
+        && snap.tpkOs is string && snap.tpkOs.size() <= 120
+        && snap.parNaikAgt is string && snap.parNaikAgt.size() <= 64
+        && snap.parNaikOs is string && snap.parNaikOs.size() <= 64
+        && snap.parTurunAgt is string && snap.parTurunAgt.size() <= 64
+        && snap.parTurunOs is string && snap.parTurunOs.size() <= 64
+        && snap.netParAgt is string && snap.netParAgt.size() <= 64
+        && snap.netParOs is string && snap.netParOs.size() <= 64
+        && snap.capturedAtLabel is string && snap.capturedAtLabel.size() <= 64
+        && (!('capturedAtMs' in snap) || (snap.capturedAtMs is int && snap.capturedAtMs >= 0));
+    }
+
     function isValidStaffTarget(data) {
       return data.keys().hasAll([
         'id', 'createdByUid', 'staffName', 'staffNik',
@@ -353,11 +432,12 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'id', 'createdByUid', 'staffName', 'staffNik',
-        'am', 'ak', 'monitoring', 'tpk', 'tpkOs',
+        'am', 'ak', 'pu', 'monitoring', 'tpk', 'tpkOs',
         'parNaikAgt', 'parNaikOs', 'parNaikItems',
         'parTurunAgt', 'parTurunOs', 'parTurunItems',
         'netParAgt', 'netParOs', 'hiddenFromStaff',
         'weekSlot', 'weekMonthKey', 'weekRangeLabel', 'targetDate',
+        'lastSubmittedAtMs', 'lastSubmittedDateKey', 'previousSnapshot',
         'rencanaTarget', 'status', 'sentAtLabel', 'sentToAdminEmail', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.id)
@@ -366,6 +446,7 @@ service cloud.firestore {
       && data.staffNik is string && data.staffNik.size() <= 64
       && data.am is string && data.am.size() <= 120
       && data.ak is string && data.ak.size() <= 120
+      && (!('pu' in data) || (data.pu is string && data.pu.size() <= 120))
       && data.monitoring is string && data.monitoring.size() <= 200
       && (!('tpk' in data) || (data.tpk is string && data.tpk.size() <= 120))
       && (!('tpkOs' in data) || (data.tpkOs is string && data.tpkOs.size() <= 120))
@@ -382,6 +463,9 @@ service cloud.firestore {
       && (!('weekMonthKey' in data) || (data.weekMonthKey is string && data.weekMonthKey.size() <= 16))
       && (!('weekRangeLabel' in data) || (data.weekRangeLabel is string && data.weekRangeLabel.size() <= 64))
       && (!('targetDate' in data) || (data.targetDate is string && data.targetDate.size() <= 16 && (data.targetDate == '' || data.targetDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))))
+      && (!('lastSubmittedAtMs' in data) || (data.lastSubmittedAtMs is int && data.lastSubmittedAtMs >= 0))
+      && (!('lastSubmittedDateKey' in data) || (data.lastSubmittedDateKey is string && data.lastSubmittedDateKey.size() <= 16 && (data.lastSubmittedDateKey == '' || data.lastSubmittedDateKey.matches('^\\d{4}-\\d{2}-\\d{2}$'))))
+      && (!('previousSnapshot' in data) || isValidStaffTargetSnapshot(data.previousSnapshot))
       && data.rencanaTarget is string && data.rencanaTarget.size() >= 1 && data.rencanaTarget.size() <= 1000
       && data.status in ['DRAFT', 'SENT']
       && data.sentAtLabel is string && data.sentAtLabel.size() <= 64
@@ -499,7 +583,7 @@ service cloud.firestore {
             && (!('ownerEmail' in incoming()) || incoming().ownerEmail.lower() == request.auth.token.email.lower())
           ) ||
           (
-            isMsaFsaDelegate()
+            (isMsaFsaDelegate() || isActiveDelegateSession())
             && !('ownerEmail' in incoming())
             && !('ownerNik' in incoming())
             && !('ownerName' in incoming())
@@ -515,7 +599,7 @@ service cloud.firestore {
         && (
           isBranchManager() ||
           (
-            isMsaFsaDelegate()
+            (isMsaFsaDelegate() || isActiveDelegateSession())
             && (
               (!('ownerEmail' in existing()) && !('ownerEmail' in incoming())) ||
               ('ownerEmail' in existing() && 'ownerEmail' in incoming() && incoming().ownerEmail == existing().ownerEmail)
@@ -542,11 +626,16 @@ service cloud.firestore {
     }
 
     match /branchSheets/{sheetId} {
-      allow get: if isValidId(sheetId) && isApprovedMember();
+      allow get: if isValidId(sheetId) && isAuthenticated();
       allow list: if false;
-      allow create: if isValidId(sheetId) && isManagerOrDelegate() && isValidBranchSheet(incoming());
-      allow update: if isValidId(sheetId) && isManagerOrDelegate() && isValidBranchSheet(incoming());
-      allow delete: if isValidId(sheetId) && isManagerOrDelegate();
+      allow create: if isValidId(sheetId)
+        && (isManagerOrDelegate() || isActiveDelegateSession())
+        && isValidBranchSheet(incoming());
+      allow update: if isValidId(sheetId)
+        && (isManagerOrDelegate() || isActiveDelegateSession())
+        && isValidBranchSheet(incoming());
+      allow delete: if isValidId(sheetId)
+        && (isManagerOrDelegate() || isActiveDelegateSession());
     }
 
     match /admState/{stateId} {
@@ -741,17 +830,17 @@ service cloud.firestore {
     }
 
     match /staffTargets/{targetId} {
-      allow get: if isValidId(targetId) && (
-        (isSignedIn() && existing().createdByUid == request.auth.uid) ||
-        ((isManagerOrDelegate() || isTamuMember() || isFullAccessMember()) && existing().status == 'SENT')
-      );
-      allow list: if isSignedIn() && (
+      allow get: if isValidId(targetId) && isAuthenticated() && (
         existing().createdByUid == request.auth.uid ||
-        existing().sentToAdminEmail == request.auth.token.email ||
-        ((isBranchManager() || isMsaFsaDelegate() || isTamuMember() || isFullAccessMember()) && existing().sentToAdminEmail == 'aing.kumah4@gmail.com')
+        (existing().status == 'SENT' && existing().sentToAdminEmail == 'aing.kumah4@gmail.com')
+      );
+      allow list: if isAuthenticated() && (
+        existing().createdByUid == request.auth.uid ||
+        existing().sentToAdminEmail == 'aing.kumah4@gmail.com'
       );
       allow create: if isValidId(targetId)
-        && isWriteCapableMember()
+        && isAuthenticated()
+        && !isTamuMember()
         && isValidStaffTarget(incoming())
         && incoming().id == targetId
         && incoming().createdByUid == request.auth.uid
@@ -759,7 +848,8 @@ service cloud.firestore {
         && (!('hiddenFromStaff' in incoming()) || incoming().hiddenFromStaff == false)
         && incoming().createdAt == request.time;
       allow update: if isValidId(targetId)
-        && isWriteCapableMember()
+        && isAuthenticated()
+        && !isTamuMember()
         && isValidStaffTarget(incoming())
         && incoming().id == existing().id
         && incoming().createdByUid == existing().createdByUid
@@ -767,7 +857,7 @@ service cloud.firestore {
         && (
           isManagerOrDelegate() ||
           (
-            isOwner(existing().createdByUid) &&
+            existing().createdByUid == request.auth.uid &&
             existing().status == 'SENT' &&
             incoming().status == 'SENT' &&
             incoming().sentAtLabel == existing().sentAtLabel &&
@@ -777,31 +867,33 @@ service cloud.firestore {
           ) ||
           (
             existing().status == 'DRAFT' &&
-            isOwner(existing().createdByUid) &&
+            existing().createdByUid == request.auth.uid &&
             (
               (
                 incoming().status == 'DRAFT' &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
-                  'am', 'ak', 'monitoring', 'tpk', 'tpkOs',
+                  'am', 'ak', 'pu', 'monitoring', 'tpk', 'tpkOs',
                   'parNaikAgt', 'parNaikOs', 'parNaikItems',
                   'parTurunAgt', 'parTurunOs', 'parTurunItems',
                   'netParAgt', 'netParOs',
                   'weekSlot', 'weekMonthKey', 'weekRangeLabel', 'targetDate',
+                  'lastSubmittedAtMs', 'lastSubmittedDateKey', 'previousSnapshot',
                   'rencanaTarget', 'updatedAt'
                 ])
               ) ||
               (
                 incoming().status == 'SENT' &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
-                  'status', 'sentAtLabel', 'sentToAdminEmail', 'updatedAt'
+                  'status', 'sentAtLabel', 'sentToAdminEmail',
+                  'lastSubmittedAtMs', 'lastSubmittedDateKey', 'updatedAt'
                 ])
               )
             )
           )
         );
-      allow delete: if isValidId(targetId) && (
+      allow delete: if isValidId(targetId) && isAuthenticated() && !isTamuMember() && (
         isManagerOrDelegate() ||
-        (isWriteCapableMember() && isOwner(existing().createdByUid) && existing().status == 'DRAFT')
+        (existing().createdByUid == request.auth.uid && existing().status == 'DRAFT')
       );
     }
 
@@ -1174,6 +1266,22 @@ service cloud.firestore {
         isBranchManager() ||
         (isMsaFsaDelegate() && existing().isOwner == false)
       );
+    }
+
+    match /delegateSessions/{uid} {
+      allow get: if isValidId(uid) && isAuthenticated() && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if isValidId(uid)
+        && isAuthenticated()
+        && request.auth.uid == uid
+        && isValidDelegateSession(incoming())
+        && isVerifiedDelegateLoginHash(incoming().loginHash);
+      allow update: if isValidId(uid)
+        && isAuthenticated()
+        && request.auth.uid == uid
+        && isValidDelegateSession(incoming())
+        && isVerifiedDelegateLoginHash(incoming().loginHash);
+      allow delete: if isValidId(uid) && isAuthenticated() && request.auth.uid == uid;
     }
   }
 }

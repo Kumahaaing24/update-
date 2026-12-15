@@ -902,9 +902,39 @@ export function AdmView({
     [monthFilteredAdm]
   );
 
+  const renderUploadDraftButton = () => {
+    if (effectiveReadOnly || !onUploadDrafts) return null;
+    return (
+      <button
+        type="button"
+        onClick={() => void onUploadDrafts()}
+        disabled={draftCount === 0 || isUploadingDrafts}
+        className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
+          draftCount > 0
+            ? 'bg-orange-500 hover:bg-orange-600 text-white shadow-sm cursor-pointer disabled:opacity-70 disabled:cursor-wait'
+            : 'bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed'
+        }`}
+        title={
+          draftCount > 0
+            ? `Upload ${draftCount} data draf penyelesaian ke server`
+            : 'Belum ada draf penyelesaian untuk di-upload'
+        }
+      >
+        <Upload
+          className={`w-3.5 h-3.5 shrink-0 ${
+            isUploadingDrafts ? 'animate-bounce' : ''
+          }`}
+        />
+        <span>
+          {isUploadingDrafts ? 'Mengupload...' : `Upload (${draftCount})`}
+        </span>
+      </button>
+    );
+  };
+
   return (
     <section className="animate-view space-y-4 sm:space-y-5">
-      {/* Baris Atas Ringkas: Judul ADM & Monitoring + Status Draf | Filter Bulan + Upload + Segarkan */}
+      {/* Baris Atas Ringkas: Judul ADM & Monitoring + Status Draf | Filter Bulan + Segarkan */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="min-w-0 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
           <h1 className="text-lg sm:text-xl font-bold text-slate-900 leading-tight whitespace-nowrap">
@@ -926,33 +956,6 @@ export function AdmView({
           {renderMonthFilterDropdown(
             'topbar',
             'Filter bulan pencairan untuk halaman Administrasi'
-          )}
-
-          {!effectiveReadOnly && onUploadDrafts && (
-            <button
-              type="button"
-              onClick={() => void onUploadDrafts()}
-              disabled={draftCount === 0 || isUploadingDrafts}
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
-                draftCount > 0
-                  ? 'bg-orange-500 hover:bg-orange-600 text-white shadow-sm cursor-pointer disabled:opacity-70 disabled:cursor-wait'
-                  : 'bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed'
-              }`}
-              title={
-                draftCount > 0
-                  ? `Upload ${draftCount} data draf penyelesaian ke server`
-                  : 'Belum ada draf penyelesaian untuk di-upload'
-              }
-            >
-              <Upload
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  isUploadingDrafts ? 'animate-bounce' : ''
-                }`}
-              />
-              <span>
-                {isUploadingDrafts ? 'Mengupload...' : `Upload (${draftCount})`}
-              </span>
-            </button>
           )}
 
           {onSyncNow && (
@@ -1129,7 +1132,7 @@ export function AdmView({
 
       {/* Tabel 1: Detail Kekurangan ADM */}
       <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 space-y-3.5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
               Detail Kekurangan ADM
@@ -1165,16 +1168,19 @@ export function AdmView({
               </button>
             )}
           </div>
-          <div className="relative w-full sm:w-64 shrink-0">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              id="adm-search-input"
-              type="text"
-              value={admSearchQuery}
-              onChange={(e) => setAdmSearchQuery(e.target.value)}
-              placeholder="Cari anggota / CTR / keterangan..."
-              className="w-full text-xs pl-8 pr-3 py-2 rounded-xl border border-slate-200 focus:border-teal-700 outline-none min-h-[38px]"
-            />
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full md:w-auto min-w-0 shrink-0">
+            <div className="relative flex-1 min-w-[160px] sm:flex-initial sm:w-64">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="adm-search-input"
+                type="text"
+                value={admSearchQuery}
+                onChange={(e) => setAdmSearchQuery(e.target.value)}
+                placeholder="Cari anggota / CTR / keterangan..."
+                className="w-full text-xs pl-8 pr-3 py-2 rounded-xl border border-slate-200 focus:border-teal-700 outline-none min-h-[38px]"
+              />
+            </div>
+            {renderUploadDraftButton()}
           </div>
         </div>
 
@@ -1429,7 +1435,7 @@ export function AdmView({
 
       {/* Tabel 2: Rincian Monitoring (Daftar Perlu Dilengkapi) */}
       <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200/80 space-y-3.5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
               Rincian Monitoring
@@ -1462,8 +1468,8 @@ export function AdmView({
               </button>
             )}
           </div>
-          <div className="flex flex-wrap sm:flex-nowrap items-stretch sm:items-center gap-2 w-full sm:w-auto min-w-0">
-            <div className="relative flex-1 min-w-[180px] sm:flex-initial sm:w-64">
+          <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 w-full lg:w-auto min-w-0">
+            <div className="relative flex-1 min-w-[160px] sm:flex-initial sm:w-56 xl:w-64">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -1473,6 +1479,7 @@ export function AdmView({
                 className="w-full text-xs pl-8 pr-3 py-2 rounded-xl border border-slate-200 focus:border-teal-700 outline-none min-h-[38px]"
               />
             </div>
+            {renderUploadDraftButton()}
             {effectiveCanSyncOrReset && (
               <button
                 type="button"
@@ -1484,7 +1491,7 @@ export function AdmView({
                   isSyncingOrResettingMonitoring ||
                   (allMonItems.length === 0 && savedMonitoringHistoryCount === 0)
                 }
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300/90 text-amber-900 disabled:bg-slate-100 disabled:border-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[38px] w-full sm:w-auto"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300/90 text-amber-900 disabled:bg-slate-100 disabled:border-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-xs font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[38px] flex-1 sm:flex-initial"
                 title="Sinkronkan daftar aktif ke Excel mentah atau reset riwayat monitoring tersimpan"
               >
                 <RotateCcw
@@ -1504,7 +1511,7 @@ export function AdmView({
                 type="button"
                 onClick={handleDownloadMonitoringExcel}
                 disabled={exportableMonItems.length === 0}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-bold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[38px] w-full sm:w-auto"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-bold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[38px] flex-1 sm:flex-initial"
                 title={
                   exportableMonItems.length === 0
                     ? 'Belum ada data monitoring yang sesuai filter untuk diunduh'

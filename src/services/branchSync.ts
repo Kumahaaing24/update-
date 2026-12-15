@@ -72,6 +72,7 @@ import type {
   StaffAccessOverridesMap,
   StaffMissionItem,
   StaffTargetReport,
+  StaffTargetSnapshot,
   TableCustomizationsMap,
   UserProfile,
 } from '../types/branch';
@@ -188,7 +189,8 @@ function sanitizeMarginTablesForFirestore(
 }
 
 async function resolveActiveAuthUidForWrite(
-  fallbackUid?: string
+  fallbackUid?: string,
+  options?: { allowAnonymous?: boolean }
 ): Promise<string> {
   try {
     if (typeof auth.authStateReady === 'function') {
@@ -197,9 +199,59 @@ async function resolveActiveAuthUidForWrite(
   } catch {
     // ignore authStateReady errors and fall back to currentUser
   }
-  const activeUid = String(auth.currentUser?.uid || '').trim();
-  if (activeUid) return activeUid;
+  const existingUid = String(auth.currentUser?.uid || '').trim();
+  if (existingUid) return existingUid;
+  if (options?.allowAnonymous) {
+    try {
+      const authUser = await ensureFirebaseAuth({ allowAnonymous: true });
+      const ensuredUid = String(authUser?.uid || '').trim();
+      if (ensuredUid) return ensuredUid;
+    } catch {
+      // fall through to fallbackUid
+    }
+  }
   return String(fallbackUid || '').trim();
+}
+
+export async function ensureDelegateSessionInCloud(params: {
+  nik?: string;
+  name?: string;
+}): Promise<{ ok: boolean; uid: string }> {
+  if (!isFirebaseConfigured) return { ok: false, uid: '' };
+  const authUser = await ensureFirebaseAuth({ allowAnonymous: true });
+  const uid = String(authUser?.uid || '').trim();
+  if (!uid) return { ok: false, uid: '' };
+
+  const cleanNik = String(params.nik || '').trim();
+  const cleanName = String(params.name || '').trim();
+  if (!cleanNik || cleanNik === '-' || !cleanName) {
+    return { ok: false, uid };
+  }
+
+  try {
+    const loginHash = await getStaffLoginIndexId(cleanNik, cleanName);
+    if (!loginHash) return { ok: false, uid };
+    await setDoc(doc(db, 'delegateSessions', uid), {
+      uid,
+      loginHash,
+      updatedAt: serverTimestamp(),
+    });
+    return { ok: true, uid };
+  } catch (err) {
+    console.warn('[DelegateSession Sync Skipped]', err);
+    return { ok: false, uid };
+  }
+}
+
+export async function clearDelegateSessionInCloud(): Promise<void> {
+  if (!isFirebaseConfigured) return;
+  const uid = String(auth.currentUser?.uid || '').trim();
+  if (!uid) return;
+  try {
+    await deleteDoc(doc(db, 'delegateSessions', uid));
+  } catch {
+    // ignore cleanup errors on logout
+  }
 }
 
 function trimTrailingEmptyPrimitives(
@@ -294,10 +346,12 @@ export async function saveBranchConfigToCloud(params: {
     return;
   }
   const path = 'branchConfig/main';
-  const resolvedUid = await resolveActiveAuthUidForWrite(params.uid);
+  const resolvedUid = await resolveActiveAuthUidForWrite(params.uid, {
+    allowAnonymous: true,
+  });
   if (!auth.currentUser || !resolvedUid) {
     const authErr = Object.assign(
-      new Error('Sesi autentikasi Firebase/Google belum aktif untuk menulis ke cloud.'),
+      new Error('Sesi autentikasi Firebase belum aktif untuk menulis ke cloud.'),
       { code: 'auth/unauthenticated' }
     );
     handleFirestoreError(authErr, OperationType.WRITE, path);
@@ -511,10 +565,12 @@ export async function clearExcelUploadMetadataInCloud(
   uid: string
 ): Promise<boolean> {
   const path = 'branchConfig/main';
-  const resolvedUid = await resolveActiveAuthUidForWrite(uid);
+  const resolvedUid = await resolveActiveAuthUidForWrite(uid, {
+    allowAnonymous: true,
+  });
   if (!auth.currentUser || !resolvedUid) {
     const authErr = Object.assign(
-      new Error('Sesi autentikasi Firebase/Google belum aktif untuk memperbarui cloud.'),
+      new Error('Sesi autentikasi Firebase belum aktif untuk memperbarui cloud.'),
       { code: 'auth/unauthenticated' }
     );
     handleFirestoreError(authErr, OperationType.WRITE, path);
@@ -550,6 +606,17 @@ export async function saveBranchSheetsToCloud(params: {
   uid: string;
   excelData: ExcelDataState;
 }): Promise<void> {
+  const resolvedUid = await resolveActiveAuthUidForWrite(params.uid, {
+    allowAnonymous: true,
+  });
+  if (!auth.currentUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi autentikasi Firebase belum aktif untuk menyimpan sheet cabang.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, 'branchSheets');
+  }
+
   const entries = Object.entries(SHEET_DOC_ID_MAP) as [
     keyof ExcelSheetsMap,
     string,
@@ -571,7 +638,7 @@ export async function saveBranchSheetsToCloud(params: {
         uploadedAtLabel: String(params.excelData?.uploadedAt ?? '').slice(0, 120),
         rowCount: rowsToSave.length,
         rows: rowsToSave,
-        updatedByUid: String(params.uid || ''),
+        updatedByUid: resolvedUid,
       });
 
     let cleanDoc = buildCleanDoc(safeRows);
@@ -601,6 +668,17 @@ export async function saveAnnualProgressToCloud(params: {
   uid: string;
   annualData: AnnualProgressData;
 }): Promise<void> {
+  const path = `branchSheets/${ANNUAL_PROGRESS_DOC_ID}`;
+  const resolvedUid = await resolveActiveAuthUidForWrite(params.uid, {
+    allowAnonymous: true,
+  });
+  if (!auth.currentUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi autentikasi Firebase belum aktif untuk menyimpan progres tahunan.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, path);
+  }
   const rows = serializeAnnualProgressToCloudRows(params.annualData).slice(
     0,
     2000
@@ -611,9 +689,8 @@ export async function saveAnnualProgressToCloud(params: {
     uploadedAtLabel: String(params.annualData?.uploadedAt ?? '').slice(0, 120),
     rowCount: rows.length,
     rows,
-    updatedByUid: String(params.uid || ''),
+    updatedByUid: resolvedUid,
   });
-  const path = `branchSheets/${ANNUAL_PROGRESS_DOC_ID}`;
   try {
     await setDoc(doc(db, 'branchSheets', ANNUAL_PROGRESS_DOC_ID), {
       ...cleanDoc,
@@ -626,6 +703,7 @@ export async function saveAnnualProgressToCloud(params: {
 
 export async function deleteAnnualProgressInCloud(): Promise<void> {
   const path = `branchSheets/${ANNUAL_PROGRESS_DOC_ID}`;
+  await ensureFirebaseAuth({ allowAnonymous: true });
   try {
     await deleteDoc(doc(db, 'branchSheets', ANNUAL_PROGRESS_DOC_ID));
   } catch (error) {
@@ -881,7 +959,7 @@ export async function saveAdmChecklistToCloud(params: {
   items: AdmChecklistMap;
 }): Promise<void> {
   const path = 'admState/checklist';
-  const authUser = await ensureFirebaseAuth();
+  const authUser = await ensureFirebaseAuth({ allowAnonymous: true });
   const resolvedUid = String(authUser?.uid || params.uid || '').trim();
   if (!authUser || !resolvedUid) {
     const authErr = Object.assign(
@@ -1909,11 +1987,88 @@ function sanitizeParEstimationEntries(
     }));
 }
 
+const PENDING_STAFF_TARGETS_QUEUE_KEY = 'mybranch_pending_staff_targets_v1';
+
+function sanitizeStaffTargetSnapshot(
+  snapshot?: StaffTargetSnapshot | null
+): StaffTargetSnapshot | undefined {
+  if (!snapshot || typeof snapshot !== 'object') return undefined;
+  const capturedAtMs =
+    typeof snapshot.capturedAtMs === 'number' &&
+    Number.isFinite(snapshot.capturedAtMs) &&
+    snapshot.capturedAtMs >= 0
+      ? Math.round(snapshot.capturedAtMs)
+      : undefined;
+  return {
+    am: String(snapshot.am ?? '0').trim().slice(0, 120) || '0',
+    ak: String(snapshot.ak ?? '0').trim().slice(0, 120) || '0',
+    pu: String(snapshot.pu ?? '0').trim().slice(0, 120) || '0',
+    monitoring: String(snapshot.monitoring ?? '0').trim().slice(0, 200) || '0',
+    tpk: String(snapshot.tpk ?? '0').trim().slice(0, 120) || '0',
+    tpkOs: String(snapshot.tpkOs ?? '0').trim().slice(0, 120) || '0',
+    parNaikAgt: String(snapshot.parNaikAgt ?? '0').trim().slice(0, 64) || '0',
+    parNaikOs: String(snapshot.parNaikOs ?? '0').trim().slice(0, 64) || '0',
+    parTurunAgt: String(snapshot.parTurunAgt ?? '0').trim().slice(0, 64) || '0',
+    parTurunOs: String(snapshot.parTurunOs ?? '0').trim().slice(0, 64) || '0',
+    netParAgt: String(snapshot.netParAgt ?? '0').trim().slice(0, 64) || '0',
+    netParOs: String(snapshot.netParOs ?? '0').trim().slice(0, 64) || '0',
+    capturedAtLabel:
+      String(snapshot.capturedAtLabel ?? '-').trim().slice(0, 64) || '-',
+    ...(capturedAtMs !== undefined ? { capturedAtMs } : {}),
+  };
+}
+
+export function getPendingStaffTargets(): StaffTargetReport[] {
+  try {
+    const raw = localStorage.getItem(PENDING_STAFF_TARGETS_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as StaffTargetReport[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function enqueuePendingStaffTarget(target: StaffTargetReport): void {
+  try {
+    const current = getPendingStaffTargets().filter((t) => t.id !== target.id);
+    current.push(target);
+    localStorage.setItem(
+      PENDING_STAFF_TARGETS_QUEUE_KEY,
+      JSON.stringify(current.slice(-40))
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function removePendingStaffTarget(targetId: string): void {
+  try {
+    const current = getPendingStaffTargets().filter((t) => t.id !== targetId);
+    if (current.length === 0) {
+      localStorage.removeItem(PENDING_STAFF_TARGETS_QUEUE_KEY);
+    } else {
+      localStorage.setItem(
+        PENDING_STAFF_TARGETS_QUEUE_KEY,
+        JSON.stringify(current)
+      );
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export async function submitStaffTargetInCloud(params: {
-  uid: string;
+  uid?: string;
   target: StaffTargetReport;
-}): Promise<void> {
+}): Promise<{ uid: string }> {
   const path = `staffTargets/${params.target.id}`;
+  const authUser = await ensureFirebaseAuth({ allowAnonymous: true });
+  const activeUid = String(authUser?.uid || params.uid || '').trim();
+  if (!activeUid) {
+    throw new Error('Sesi Firebase Auth belum aktif untuk mengirim target staf.');
+  }
+
   const sentAtLabel = (params.target.sentAtLabel.trim() || '-').slice(0, 64);
   const safeNaikItems = sanitizeParEstimationEntries(params.target.parNaikItems);
   const safeTurunItems = sanitizeParEstimationEntries(params.target.parTurunItems);
@@ -1931,14 +2086,33 @@ export async function submitStaffTargetInCloud(params: {
   const safeTargetDate = /^\d{4}-\d{2}-\d{2}$/.test(rawTargetDate)
     ? rawTargetDate
     : '';
+  const safeLastSubmittedAtMs =
+    typeof params.target.lastSubmittedAtMs === 'number' &&
+    Number.isFinite(params.target.lastSubmittedAtMs) &&
+    params.target.lastSubmittedAtMs >= 0
+      ? Math.round(params.target.lastSubmittedAtMs)
+      : Math.round(Date.now());
+  const rawSubmittedDateKey = (params.target.lastSubmittedDateKey ?? '')
+    .trim()
+    .slice(0, 16);
+  const safeLastSubmittedDateKey = /^\d{4}-\d{2}-\d{2}$/.test(
+    rawSubmittedDateKey
+  )
+    ? rawSubmittedDateKey
+    : '';
+  const safePreviousSnapshot = sanitizeStaffTargetSnapshot(
+    params.target.previousSnapshot
+  );
+
   try {
     await setDoc(doc(db, 'staffTargets', params.target.id), {
       id: params.target.id.slice(0, 128),
-      createdByUid: params.uid,
+      createdByUid: activeUid,
       staffName: (params.target.staffName.trim() || 'STAF').slice(0, 120),
       staffNik: (params.target.staffNik.trim() || '-').slice(0, 64),
       am: (params.target.am.trim() || '0').slice(0, 120),
       ak: (params.target.ak.trim() || '0').slice(0, 120),
+      pu: ((params.target.pu ?? '').trim() || '0').slice(0, 120),
       monitoring: (params.target.monitoring.trim() || '0').slice(0, 200),
       tpk: (params.target.tpk.trim() || '0').slice(0, 120),
       tpkOs: ((params.target.tpkOs ?? '').trim() || '0').slice(0, 120),
@@ -1955,6 +2129,13 @@ export async function submitStaffTargetInCloud(params: {
       ...(safeWeekMonthKey ? { weekMonthKey: safeWeekMonthKey } : {}),
       ...(safeWeekRangeLabel ? { weekRangeLabel: safeWeekRangeLabel } : {}),
       ...(safeTargetDate ? { targetDate: safeTargetDate } : {}),
+      lastSubmittedAtMs: safeLastSubmittedAtMs,
+      ...(safeLastSubmittedDateKey
+        ? { lastSubmittedDateKey: safeLastSubmittedDateKey }
+        : {}),
+      ...(safePreviousSnapshot
+        ? { previousSnapshot: safePreviousSnapshot }
+        : {}),
       rencanaTarget: (params.target.rencanaTarget.trim() || '-').slice(0, 1000),
       status: 'SENT',
       sentAtLabel,
@@ -1962,9 +2143,38 @@ export async function submitStaffTargetInCloud(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    removePendingStaffTarget(params.target.id);
+    return { uid: activeUid };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+    throw error;
   }
+}
+
+export async function flushPendingStaffTargets(): Promise<{
+  flushedCount: number;
+  remainingCount: number;
+}> {
+  const pending = getPendingStaffTargets();
+  if (pending.length === 0) {
+    return { flushedCount: 0, remainingCount: 0 };
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { flushedCount: 0, remainingCount: pending.length };
+  }
+  let flushedCount = 0;
+  for (const item of pending) {
+    try {
+      await submitStaffTargetInCloud({ target: item });
+      flushedCount += 1;
+    } catch (err) {
+      console.warn('[Flush Pending StaffTarget]', item.id, err);
+    }
+  }
+  return {
+    flushedCount,
+    remainingCount: getPendingStaffTargets().length,
+  };
 }
 
 export async function hideStaffTargetFromStaffInCloud(
@@ -1972,6 +2182,7 @@ export async function hideStaffTargetFromStaffInCloud(
 ): Promise<void> {
   const path = `staffTargets/${targetId}`;
   try {
+    await ensureFirebaseAuth({ allowAnonymous: true });
     await updateDoc(doc(db, 'staffTargets', targetId), {
       hiddenFromStaff: true,
       updatedAt: serverTimestamp(),
@@ -1984,6 +2195,7 @@ export async function hideStaffTargetFromStaffInCloud(
 export async function deleteStaffTargetInCloud(targetId: string): Promise<void> {
   const path = `staffTargets/${targetId}`;
   try {
+    await ensureFirebaseAuth({ allowAnonymous: true });
     await deleteDoc(doc(db, 'staffTargets', targetId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);

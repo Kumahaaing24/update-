@@ -449,6 +449,23 @@ export interface ParEstimationEntry {
   keterangan: string;
 }
 
+export interface StaffTargetSnapshot {
+  am: string;
+  ak: string;
+  pu: string;
+  monitoring: string;
+  tpk: string;
+  tpkOs: string;
+  parNaikAgt: string;
+  parNaikOs: string;
+  parTurunAgt: string;
+  parTurunOs: string;
+  netParAgt: string;
+  netParOs: string;
+  capturedAtLabel: string;
+  capturedAtMs?: number;
+}
+
 export interface StaffTargetReport {
   id: string;
   createdByUid: string;
@@ -456,6 +473,7 @@ export interface StaffTargetReport {
   staffNik: string;
   am: string;
   ak: string;
+  pu?: string;
   monitoring: string;
   tpk: string;
   tpkOs?: string;
@@ -472,6 +490,9 @@ export interface StaffTargetReport {
   weekMonthKey?: string;
   weekRangeLabel?: string;
   targetDate?: string;
+  lastSubmittedAtMs?: number;
+  lastSubmittedDateKey?: string;
+  previousSnapshot?: StaffTargetSnapshot;
   rencanaTarget: string;
   status: StaffTargetStatus;
   sentAtLabel: string;

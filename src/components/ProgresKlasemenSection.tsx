@@ -3753,51 +3753,67 @@ export function ProgresKlasemenSection({
 
       {/* Full Leaderboard Table Card */}
       {(() => {
-        const renderStatusAndSearchToolbar = (isFs: boolean) => (
-          <div
-            className={`${
-              isFs
-                ? 'px-3.5 sm:px-5 py-2.5 bg-slate-50/75 border-b border-slate-200'
-                : 'p-3.5 sm:p-4 border-b border-slate-100'
-            } flex items-center justify-end gap-2`}
-          >
-            <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
-              <div className="relative flex-1 lg:w-60">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Cari nama staf..."
-                  className="w-full text-xs pl-8 pr-8 py-2 rounded-xl border border-slate-200 bg-white focus:border-[#0f5c63] outline-none min-h-[38px]"
-                />
-                {searchQuery && (
+        const renderStatusAndSearchToolbar = (isFs: boolean) => {
+          const showBulananTitle = !isTahunanPeriod && !isFs;
+          return (
+            <div
+              className={`${
+                isFs
+                  ? 'px-3.5 sm:px-5 py-2.5 bg-slate-50/75 border-b border-slate-200'
+                  : 'p-3.5 sm:p-4 border-b border-slate-100'
+              } flex flex-wrap items-center ${
+                showBulananTitle ? 'justify-between' : 'justify-end'
+              } gap-2.5`}
+            >
+              {showBulananTitle && (
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-teal-50 text-[#0f5c63] border border-teal-100 shrink-0">
+                    <Trophy className="w-3.5 h-3.5" />
+                  </span>
+                  <h3 className="text-sm font-extrabold text-slate-900 tracking-tight truncate">
+                    Klasemen Bulanan
+                  </h3>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+                <div className="relative flex-1 lg:w-60">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Cari nama staf..."
+                    className="w-full text-xs pl-8 pr-8 py-2 rounded-xl border border-slate-200 bg-white focus:border-[#0f5c63] outline-none min-h-[38px]"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      aria-label="Hapus pencarian staf"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {!isFs && (
                   <button
                     type="button"
-                    onClick={() => setSearchQuery('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    aria-label="Hapus pencarian staf"
+                    onClick={() => setIsTableFullscreen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-teal-50 text-[#0f5c63] border border-slate-200 hover:border-teal-300 text-xs font-bold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[38px]"
+                    title={`Buka Klasemen ${periodLabel} dalam Layar Penuh`}
+                    aria-label={`Layar penuh Klasemen ${periodLabel}`}
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Layar Penuh</span>
                   </button>
                 )}
               </div>
-
-              {!isFs && (
-                <button
-                  type="button"
-                  onClick={() => setIsTableFullscreen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-teal-50 text-[#0f5c63] border border-slate-200 hover:border-teal-300 text-xs font-bold shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[38px]"
-                  title={`Buka Klasemen ${periodLabel} dalam Layar Penuh`}
-                  aria-label={`Layar penuh Klasemen ${periodLabel}`}
-                >
-                  <Maximize2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Layar Penuh</span>
-                </button>
-              )}
             </div>
-          </div>
-        );
+          );
+        };
 
         const renderLeaderboardTable = (isFs: boolean) => (
           <table className="w-full min-w-[960px] text-left border-collapse text-xs sm:text-[13px] bg-white">

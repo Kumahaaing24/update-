@@ -372,10 +372,18 @@ export function BranchHealthCockpit({
         health.parPct
       )}) — jaga kedisiplinan tanggung renteng & monitoring agar kembali ke zona aman.`;
     }
+    if (health.osPerubahan > 0) {
+      return `PAR masih di zona aman (${formatPct(
+        health.parPct
+      )}), namun OS Perubahan PAR sedang naik ${formatCompactRupiah(
+        health.osPerubahan,
+        true
+      )} — evaluasi center yang goyah dan tekan PAR baru sambil menjaga pertumbuhan Net Anggota.`;
+    }
     return `Kondisi portofolio aman (${formatPct(
       health.parPct
     )}) — pertahankan kualitas angsuran, percepat pertumbuhan Net Anggota, dan tuntaskan monitoring.`;
-  }, [health.status, health.parPct, ctapRisk]);
+  }, [health.status, health.parPct, health.osPerubahan, ctapRisk]);
 
   // Mini sparkline points for Card 1 (PAR & OS Bermasalah)
   const parSparklinePath = useMemo(() => {
@@ -472,9 +480,11 @@ export function BranchHealthCockpit({
     const targetBarPct =
       plannedAbs > 0 ? Math.max(10, Math.round((plannedAbs / maxAbs) * 100)) : 4;
 
-    // Progress percentage for mobile ring
+    // Progress percentage for mobile ring (PAR naik/+ selalu 0%, tidak pernah 100% on-track)
     let ringPct = 0;
-    if (!planComparison.hasAnyPlan) {
+    if (planComparison.actualOsPerubahan > 0) {
+      ringPct = 0;
+    } else if (!planComparison.hasAnyPlan) {
       ringPct = planComparison.actualOsPerubahan <= 0 ? 100 : 0;
     } else if (planComparison.parOsGap <= 0) {
       ringPct = 100;
@@ -484,15 +494,7 @@ export function BranchHealthCockpit({
         Math.max(10, Math.round((actualAbs / plannedAbs) * 100))
       );
     } else {
-      ringPct = Math.max(
-        8,
-        Math.min(
-          65,
-          Math.round(
-            (plannedAbs / Math.max(1, plannedAbs + actualAbs)) * 100
-          )
-        )
-      );
+      ringPct = 0;
     }
 
     return { actualBarPct, targetBarPct, ringPct };

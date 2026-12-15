@@ -2608,11 +2608,6 @@ export function ProgresView({
             <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
               Rekap Kinerja Staf
             </h2>
-            {isUsingAnnualRekapStaf && (
-              <span className="text-[11px] font-medium text-slate-500">
-                Acuan: Sheet {annualRekapStafSource.sheetLabel} (File Progres Tahunan)
-              </span>
-            )}
           </div>
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             {!isStaffMode && (
