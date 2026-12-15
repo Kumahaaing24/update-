@@ -216,6 +216,7 @@ async function resolveActiveAuthUidForWrite(
 export async function ensureDelegateSessionInCloud(params: {
   nik?: string;
   name?: string;
+  fallbackNames?: string[];
 }): Promise<{ ok: boolean; uid: string }> {
   if (!isFirebaseConfigured) return { ok: false, uid: '' };
   const authUser = await ensureFirebaseAuth({ allowAnonymous: true });
@@ -223,24 +224,36 @@ export async function ensureDelegateSessionInCloud(params: {
   if (!uid) return { ok: false, uid: '' };
 
   const cleanNik = String(params.nik || '').trim();
-  const cleanName = String(params.name || '').trim();
-  if (!cleanNik || cleanNik === '-' || !cleanName) {
+  const candidateNames = Array.from(
+    new Set(
+      [params.name, ...(Array.isArray(params.fallbackNames) ? params.fallbackNames : [])]
+        .map((n) => String(n || '').trim())
+        .filter(Boolean)
+    )
+  );
+  if (!cleanNik || cleanNik === '-' || candidateNames.length === 0) {
     return { ok: false, uid };
   }
 
-  try {
-    const loginHash = await getStaffLoginIndexId(cleanNik, cleanName);
-    if (!loginHash) return { ok: false, uid };
-    await setDoc(doc(db, 'delegateSessions', uid), {
-      uid,
-      loginHash,
-      updatedAt: serverTimestamp(),
-    });
-    return { ok: true, uid };
-  } catch (err) {
-    console.warn('[DelegateSession Sync Skipped]', err);
-    return { ok: false, uid };
+  let lastErr: unknown = null;
+  for (const candidateName of candidateNames) {
+    try {
+      const loginHash = await getStaffLoginIndexId(cleanNik, candidateName);
+      if (!loginHash) continue;
+      await setDoc(doc(db, 'delegateSessions', uid), {
+        uid,
+        loginHash,
+        updatedAt: serverTimestamp(),
+      });
+      return { ok: true, uid };
+    } catch (err) {
+      lastErr = err;
+    }
   }
+  if (lastErr) {
+    console.warn('[DelegateSession Sync Skipped]', lastErr);
+  }
+  return { ok: false, uid };
 }
 
 export async function clearDelegateSessionInCloud(): Promise<void> {
@@ -558,6 +571,55 @@ export async function saveCustomObrolanScriptsToCloud(
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveBranchShareMetadataToCloud(params: {
+  uid: string;
+  fileName: string;
+  uploadedAt: string;
+  lastUpdate: string;
+  shareRevision: number;
+  sharedAtLabel: string;
+  sharedByName: string;
+}): Promise<boolean> {
+  if (!isFirebaseConfigured) return false;
+  const path = 'branchConfig/main';
+  const resolvedUid = await resolveActiveAuthUidForWrite(params.uid, {
+    allowAnonymous: true,
+  });
+  if (!auth.currentUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi autentikasi Firebase belum aktif untuk memperbarui metadata unggahan.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, path);
+  }
+  const cleanPayload = sanitizeFirestorePayload({
+    fileName: String(params.fileName ?? '').slice(0, 200),
+    uploadedAt: String(params.uploadedAt ?? '').slice(0, 120),
+    lastUpdate: String(params.lastUpdate ?? '').slice(0, 120),
+    shareRevision:
+      typeof params.shareRevision === 'number' && Number.isFinite(params.shareRevision)
+        ? Math.max(0, Math.floor(params.shareRevision))
+        : 0,
+    sharedAtLabel: String(params.sharedAtLabel ?? '').trim().slice(0, 120),
+    sharedByName: String(params.sharedByName ?? '').trim().slice(0, 120),
+    updatedByUid: resolvedUid,
+  });
+  try {
+    await updateDoc(doc(db, 'branchConfig', 'main'), {
+      ...cleanPayload,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code || '';
+    if (code === 'not-found') {
+      return false;
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+    return false;
   }
 }
 

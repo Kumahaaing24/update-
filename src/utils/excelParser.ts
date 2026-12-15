@@ -1588,6 +1588,13 @@ export function getRekapCell(row: RekapRow, colIndex: number): unknown {
   return semanticKey ? row[semanticKey] : '';
 }
 
+function extractPositionSuffixFromIdTitle(idTitle?: string | null): string {
+  const raw = String(idTitle || '').trim();
+  if (!raw || !raw.includes('·')) return '';
+  const parts = raw.split('·');
+  return String(parts[parts.length - 1] || '').trim();
+}
+
 export function isMsaOrFsaPosition(posOrRole?: string | null): boolean {
   const s = String(posOrRole || '')
     .toUpperCase()
@@ -1596,13 +1603,17 @@ export function isMsaOrFsaPosition(posOrRole?: string | null): boolean {
   return (
     /\b(MSA|FSA)\b/.test(s) ||
     s.includes('MSA/FSA') ||
-    s.includes('FSA/MSA')
+    s.includes('FSA/MSA') ||
+    s.includes('MSAFSA') ||
+    s.includes('FSAMSA')
   );
 }
 
 export function isMsaOrFsaProfile(profile: Partial<UserProfile>): boolean {
   return (
-    isMsaOrFsaPosition(profile.position) || isMsaOrFsaPosition(profile.role)
+    isMsaOrFsaPosition(profile.position) ||
+    isMsaOrFsaPosition(profile.role) ||
+    isMsaOrFsaPosition(extractPositionSuffixFromIdTitle(profile.idTitle))
   );
 }
 
@@ -1634,7 +1645,11 @@ export function isAsmenPosition(posOrRole?: string | null): boolean {
 }
 
 export function isAsmenProfile(profile: Partial<UserProfile>): boolean {
-  return isAsmenPosition(profile.position) || isAsmenPosition(profile.role);
+  return (
+    isAsmenPosition(profile.position) ||
+    isAsmenPosition(profile.role) ||
+    isAsmenPosition(extractPositionSuffixFromIdTitle(profile.idTitle))
+  );
 }
 
 export function isManagerTitlePosition(posOrRole?: string | null): boolean {

@@ -110,6 +110,7 @@ import {
   saveAnnualProgressToCloud,
   type RebuildLoginIndexesResult,
   saveBranchConfigToCloud,
+  saveBranchShareMetadataToCloud,
   saveBranchSheetsToCloud,
   saveManagerAssignedTargetInCloud,
   saveMonitoringCompletedUpsertsToCloud,
@@ -2788,6 +2789,16 @@ export default function App() {
       )
     : isOwnerRoleProfile && profileMatchesOwnerNik;
 
+  const matchedActiveStaffEntry = useMemo(() => {
+    const cleanProfileNik = normalizeNikText(profile.nik);
+    if (!cleanProfileNik || cleanProfileNik === '-') return null;
+    return (
+      staffList.find(
+        (st) => normalizeNikText(st.nik) === cleanProfileNik
+      ) || null
+    );
+  }, [staffList, profile.nik]);
+
   const isActiveRoleShareCapable = Boolean(
     !isLoggedOut &&
       !isTamuProfile(profile) &&
@@ -2797,6 +2808,11 @@ export default function App() {
         isAsmenProfile(profile) ||
         isManagerTitlePosition(profile.position) ||
         isManagerTitlePosition(profile.role) ||
+        (matchedActiveStaffEntry &&
+          !isTamuPosition(matchedActiveStaffEntry.position) &&
+          (isMsaOrFsaPosition(matchedActiveStaffEntry.position) ||
+            isAsmenPosition(matchedActiveStaffEntry.position) ||
+            isManagerTitlePosition(matchedActiveStaffEntry.position))) ||
         (Boolean(activeOwnerNikNorm) &&
           normalizeNikText(profile.nik) === activeOwnerNikNorm))
   );
@@ -2813,10 +2829,16 @@ export default function App() {
     }
     const cleanNik = String(profile.nik || '').trim();
     const cleanName = String(profile.name || '').trim();
-    if (!cleanNik || cleanNik === '-' || !cleanName) return;
+    const fallbackNames = matchedActiveStaffEntry?.name
+      ? [matchedActiveStaffEntry.name]
+      : [];
+    if (!cleanNik || cleanNik === '-' || (!cleanName && fallbackNames.length === 0)) {
+      return;
+    }
     void ensureDelegateSessionInCloud({
       nik: cleanNik,
       name: cleanName,
+      fallbackNames,
     });
   }, [
     isLoggedOut,
@@ -2825,6 +2847,7 @@ export default function App() {
     isPrimaryBootstrapAdmin,
     profile.nik,
     profile.name,
+    matchedActiveStaffEntry,
   ]);
 
   // 3a. Real-Time Sync branchSheets/* & PROGRES_TAHUNAN (mendukung Google Auth + Kode Akses)
@@ -5504,6 +5527,9 @@ export default function App() {
         await ensureDelegateSessionInCloud({
           nik: profile.nik,
           name: profile.name,
+          fallbackNames: matchedActiveStaffEntry?.name
+            ? [matchedActiveStaffEntry.name]
+            : [],
         });
       }
       const sharedAtLabel = formatUploadDateTime();
@@ -5555,68 +5581,161 @@ export default function App() {
           }
         : null;
 
-      const broadcastTasks: Promise<unknown>[] = [];
+      const isPermissionDeniedError = (error: unknown): boolean => {
+        const details = extractFirebaseErrorDetails(error);
+        const code = (details.code || '').toLowerCase();
+        const combined = `${details.message || ''} ${details.summary || ''}`.toLowerCase();
+        return (
+          code.includes('permission-denied') ||
+          combined.includes('permission-denied') ||
+          combined.includes('missing or insufficient permissions')
+        );
+      };
 
+      // 1. Kirim data UTAMA terlebih dahulu (branchSheets/* & PROGRES_TAHUNAN) agar tidak diblokir oleh metadata branchConfig/main
+      let operationalSharedOk = !hasOperationalData;
+      let annualSharedOk = !nextAnnual;
+      let primaryFailureError: unknown = null;
+
+      const primaryTasks: Promise<void>[] = [];
       if (hasOperationalData) {
-        broadcastTasks.push(
-          saveBranchConfigToCloud({
-            uid: activeUid,
-            profile: cloudConfigProfile,
-            excelData: nextExcel,
-            branchNotes,
-            marginTables,
-            notificationSound: notificationSettings.sound,
-            lainLainRange,
-            monitoringColumns,
-            parColumns,
-            pencairanColumns,
-            bulananConfig,
-            tahunanConfig,
-            parThresholds,
-            tableCustomizations,
-            shareRevision,
-            sharedAtLabel,
-            sharedByName,
-          }),
+        primaryTasks.push(
           saveBranchSheetsToCloud({
             uid: activeUid,
             excelData: nextExcel,
           })
+            .then(() => {
+              operationalSharedOk = true;
+            })
+            .catch((err) => {
+              if (!primaryFailureError) primaryFailureError = err;
+            })
         );
-
-        if (
-          finalCarryover.carriedOverCount > 0 ||
-          finalCarryover.excelOkeCount > 0
-        ) {
-          broadcastTasks.push(
-            saveAdmChecklistToCloud({
-              uid: activeUid,
-              items: finalCarryover.nextChecklist,
-            })
-          );
-        }
-        if (Object.keys(finalCarryover.registryUpserts).length > 0) {
-          broadcastTasks.push(
-            saveMonitoringCompletedUpsertsToCloud({
-              uid: activeUid,
-              upserts: finalCarryover.registryUpserts,
-            })
-          );
-        }
       }
-
       if (nextAnnual) {
-        broadcastTasks.push(
+        primaryTasks.push(
           saveAnnualProgressToCloud({
             uid: activeUid,
             annualData: nextAnnual,
           })
+            .then(() => {
+              annualSharedOk = true;
+            })
+            .catch((err) => {
+              if (!primaryFailureError) primaryFailureError = err;
+            })
         );
       }
 
-      await Promise.all(broadcastTasks);
+      await Promise.all(primaryTasks);
 
-      if (hasOperationalData) {
+      const anyPrimarySucceeded =
+        (hasOperationalData && operationalSharedOk) ||
+        (Boolean(nextAnnual) && annualSharedOk);
+
+      if (!anyPrimarySucceeded && primaryFailureError) {
+        throw primaryFailureError;
+      }
+
+      // 2. Sinkronisasi pendukung (carryover checklist, registry monitoring, & metadata branchConfig/main)
+      // Penolakan [permission-denied] pada branchConfig/main TIDAK membatalkan keberhasilan apabila data utama sudah terkirim.
+      const secondaryTasks: Promise<unknown>[] = [];
+
+      if (hasOperationalData && operationalSharedOk) {
+        if (
+          finalCarryover.carriedOverCount > 0 ||
+          finalCarryover.excelOkeCount > 0
+        ) {
+          secondaryTasks.push(
+            saveAdmChecklistToCloud({
+              uid: activeUid,
+              items: finalCarryover.nextChecklist,
+            }).catch((err) => {
+              console.warn('[Broadcast ADM Carryover Sync Skipped]', err);
+            })
+          );
+        }
+        if (Object.keys(finalCarryover.registryUpserts).length > 0) {
+          secondaryTasks.push(
+            saveMonitoringCompletedUpsertsToCloud({
+              uid: activeUid,
+              upserts: finalCarryover.registryUpserts,
+            }).catch((err) => {
+              console.warn('[Broadcast Monitoring Registry Sync Skipped]', err);
+            })
+          );
+        }
+
+        secondaryTasks.push(
+          (async () => {
+            const syncFullBranchConfig = () =>
+              saveBranchConfigToCloud({
+                uid: activeUid,
+                profile: cloudConfigProfile,
+                excelData: nextExcel,
+                branchNotes,
+                marginTables,
+                notificationSound: notificationSettings.sound,
+                lainLainRange,
+                monitoringColumns,
+                parColumns,
+                pencairanColumns,
+                bulananConfig,
+                tahunanConfig,
+                parThresholds,
+                tableCustomizations,
+                shareRevision,
+                sharedAtLabel,
+                sharedByName,
+              });
+
+            const syncShareMetaOnly = () =>
+              saveBranchShareMetadataToCloud({
+                uid: activeUid,
+                fileName: nextExcel.fileName,
+                uploadedAt: nextExcel.uploadedAt,
+                lastUpdate: nextProfile.lastUpdate,
+                shareRevision,
+                sharedAtLabel,
+                sharedByName,
+              });
+
+            try {
+              if (isPrimaryOwner || isPrimaryBootstrapAdmin) {
+                await syncFullBranchConfig();
+              } else {
+                const updatedMeta = await syncShareMetaOnly();
+                if (!updatedMeta) {
+                  await syncFullBranchConfig();
+                }
+              }
+            } catch (metaErr) {
+              if (isPermissionDeniedError(metaErr)) {
+                try {
+                  await syncShareMetaOnly();
+                  return;
+                } catch (fallbackErr) {
+                  console.warn(
+                    '[Broadcast Metadata Skipped - branchConfig/main permission-denied]',
+                    fallbackErr
+                  );
+                  return;
+                }
+              }
+              console.warn(
+                '[Broadcast Metadata Skipped - branchConfig/main]',
+                metaErr
+              );
+            }
+          })()
+        );
+      }
+
+      if (secondaryTasks.length > 0) {
+        await Promise.allSettled(secondaryTasks);
+      }
+
+      if (hasOperationalData && operationalSharedOk) {
         hasUnsharedExcelDraftRef.current = false;
         lastSeenShareRevisionRef.current = shareRevision;
         lastPublishedExcelMetaRef.current = {
@@ -5647,7 +5766,7 @@ export default function App() {
         setProfile(nextProfile);
       }
 
-      if (nextAnnual) {
+      if (nextAnnual && annualSharedOk) {
         hasUnsharedAnnualDraftRef.current = false;
         setAnnualProgressData(nextAnnual);
         try {
@@ -5669,12 +5788,18 @@ export default function App() {
       setBroadcastError(null);
 
       const carryoverMsg =
-        hasOperationalData && finalCarryover.carriedOverCount > 0
+        hasOperationalData &&
+        operationalSharedOk &&
+        finalCarryover.carriedOverCount > 0
           ? ` ${finalCarryover.carriedOverCount} item monitoring OKE & catatannya otomatis dipertahankan.`
           : '';
       const sharedNames = [
-        hasOperationalData ? `"${excelData.fileName}"` : '',
-        nextAnnual ? `Progres Tahunan "${nextAnnual.fileName}"` : '',
+        hasOperationalData && operationalSharedOk
+          ? `"${excelData.fileName}"`
+          : '',
+        nextAnnual && annualSharedOk
+          ? `Progres Tahunan "${nextAnnual.fileName}"`
+          : '',
       ]
         .filter(Boolean)
         .join(' & ');

@@ -144,8 +144,19 @@ service cloud.firestore {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.active == true &&
-        isDelegatePositionText(
-          get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position
+        get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position.upper() != 'TAMU' &&
+        (
+          isDelegatePositionText(
+            get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.position
+          ) ||
+          (
+            ('directoryId' in get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data) &&
+            isValidId(get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.directoryId) &&
+            exists(/databases/$(database)/documents/staffDirectory/$(get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.directoryId)) &&
+            isDelegatePositionText(
+              get(/databases/$(database)/documents/staffDirectory/$(get(/databases/$(database)/documents/approvedMembers/$(request.auth.uid)).data.directoryId)).data.position
+            )
+          )
         );
     }
 
@@ -240,6 +251,19 @@ service cloud.firestore {
         && (!('tableCustomizations' in data) || (data.tableCustomizations is map && data.tableCustomizations.size() <= 50))
         && (!('customObrolanScripts' in data) || (data.customObrolanScripts is map && data.customObrolanScripts.size() <= 40))
         && (!('staffAccessOverrides' in data) || (data.staffAccessOverrides is map && data.staffAccessOverrides.size() <= 200))
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && data.updatedAt == request.time;
+    }
+
+    function isValidBranchShareMetadata(data) {
+      return data is map
+        && data.keys().hasAll(['updatedByUid', 'updatedAt'])
+        && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 200))
+        && (!('uploadedAt' in data) || (data.uploadedAt is string && data.uploadedAt.size() <= 120))
+        && (!('lastUpdate' in data) || (data.lastUpdate is string && data.lastUpdate.size() <= 120))
+        && (!('shareRevision' in data) || (data.shareRevision is number && data.shareRevision >= 0))
+        && (!('sharedAtLabel' in data) || (data.sharedAtLabel is string && data.sharedAtLabel.size() <= 120))
+        && (!('sharedByName' in data) || (data.sharedByName is string && data.sharedByName.size() <= 120))
         && data.updatedByUid is string && data.updatedByUid == request.auth.uid
         && data.updatedAt == request.time;
     }
@@ -595,31 +619,45 @@ service cloud.firestore {
           )
         );
       allow update: if isValidId(docId)
-        && isValidBranchConfig(incoming())
         && (
-          isBranchManager() ||
           (
-            (isMsaFsaDelegate() || isActiveDelegateSession())
+            isValidBranchConfig(incoming())
             && (
-              (!('ownerEmail' in existing()) && !('ownerEmail' in incoming())) ||
-              ('ownerEmail' in existing() && 'ownerEmail' in incoming() && incoming().ownerEmail == existing().ownerEmail)
-            )
-            && (
-              (!('ownerNik' in existing()) && !('ownerNik' in incoming())) ||
-              ('ownerNik' in existing() && 'ownerNik' in incoming() && incoming().ownerNik == existing().ownerNik)
-            )
-            && (
-              (!('ownerName' in existing()) && !('ownerName' in incoming())) ||
-              ('ownerName' in existing() && 'ownerName' in incoming() && incoming().ownerName == existing().ownerName)
-            )
-            && (
-              (!('branchName' in existing()) && !('branchName' in incoming())) ||
-              ('branchName' in existing() && 'branchName' in incoming() && incoming().branchName == existing().branchName)
+              isBranchManager() ||
+              (
+                (isMsaFsaDelegate() || isActiveDelegateSession())
+                && (
+                  (!('ownerEmail' in existing()) && !('ownerEmail' in incoming())) ||
+                  ('ownerEmail' in existing() && 'ownerEmail' in incoming() && incoming().ownerEmail == existing().ownerEmail)
+                )
+                && (
+                  (!('ownerNik' in existing()) && !('ownerNik' in incoming())) ||
+                  ('ownerNik' in existing() && 'ownerNik' in incoming() && incoming().ownerNik == existing().ownerNik)
+                )
+                && (
+                  (!('ownerName' in existing()) && !('ownerName' in incoming())) ||
+                  ('ownerName' in existing() && 'ownerName' in incoming() && incoming().ownerName == existing().ownerName)
+                )
+                && (
+                  (!('branchName' in existing()) && !('branchName' in incoming())) ||
+                  ('branchName' in existing() && 'branchName' in incoming() && incoming().branchName == existing().branchName)
+                )
+              ) ||
+              (
+                isAuthenticated()
+                && incoming().diff(existing()).affectedKeys().hasOnly(['customObrolanScripts', 'updatedByUid', 'updatedAt'])
+              )
             )
           ) ||
           (
-            isAuthenticated()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['customObrolanScripts', 'updatedByUid', 'updatedAt'])
+            docId == 'main'
+            && (isManagerOrDelegate() || isActiveDelegateSession())
+            && isValidBranchShareMetadata(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fileName', 'uploadedAt', 'lastUpdate',
+              'shareRevision', 'sharedAtLabel', 'sharedByName',
+              'updatedByUid', 'updatedAt'
+            ])
           )
         );
       allow delete: if false;
