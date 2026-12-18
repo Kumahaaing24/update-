@@ -71,7 +71,8 @@ const CANONICAL_CACHE_KEY = `${SHARED_NAIK_PAR_LS_PREFIX}__canonical__`;
 const PENDING_PUBLISH_KEY = 'mybranch_shared_sampling_naik_par_pending_v1';
 const FIRESTORE_COLLECTION = 'admState';
 const FIRESTORE_DOC_ID = 'sampling_par_naik';
-const META_KEY = '__meta__';
+const META_KEY = '_meta';
+const RESERVED_FIRESTORE_FIELD_RE = /^__.*__$/;
 
 export function formatSamplingTimestamp(ms: number = Date.now()): string {
   try {
@@ -239,15 +240,51 @@ export function matchesSharedNaikParStaff(
   );
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Recursively sanitizes plain objects/arrays before Firestore setDoc/updateDoc:
+ * strips undefined values and any field matching Firestore's reserved /^__.*__$/ pattern.
+ */
+export function sanitizeFirestoreDataDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((entry) => entry !== undefined)
+      .map((entry) => sanitizeFirestoreDataDeep(entry)) as unknown as T;
+  }
+  if (!isPlainRecord(value)) {
+    return value;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (val === undefined) continue;
+    if (RESERVED_FIRESTORE_FIELD_RE.test(key)) continue;
+    clean[key] = sanitizeFirestoreDataDeep(val);
+  }
+  return clean as T;
+}
+
 export function toSafeFirestoreMapKey(rawId: string, indexFallback: number): string {
   const cleaned = String(rawId || '')
     .replace(/[^a-zA-Z0-9_-]/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 110);
-  if (!cleaned || cleaned === META_KEY) {
+  if (
+    !cleaned ||
+    cleaned === META_KEY ||
+    cleaned === 'meta' ||
+    RESERVED_FIRESTORE_FIELD_RE.test(cleaned)
+  ) {
     return `item_${indexFallback}`;
   }
-  return `p_${cleaned}`;
+  const candidate = `p_${cleaned}`;
+  return RESERVED_FIRESTORE_FIELD_RE.test(candidate)
+    ? `item_${indexFallback}`
+    : candidate;
 }
 
 export function buildNaikParPayloadHash(
@@ -517,7 +554,7 @@ function parseBundleFromFirestoreItemsMap(
 
   for (const [key, val] of Object.entries(mapObj)) {
     if (!val || typeof val !== 'object') continue;
-    if (key === META_KEY) {
+    if (key === META_KEY || key === 'meta' || key === '__meta__') {
       const m = val as Partial<SharedNaikParMeta>;
       meta = {
         branchKey: normalizeSamplingBranchKey(m.branchKey || fallbackBranchKey),
@@ -602,7 +639,15 @@ function serializeBundleToFirestoreItemsMap(
   }
   for (let i = 0; i < bundle.items.length; i++) {
     const item = bundle.items[i];
-    const key = item.safeKey || toSafeFirestoreMapKey(item.id, i);
+    const rawKey = String(item.safeKey || '').trim();
+    const key =
+      rawKey &&
+      rawKey !== META_KEY &&
+      rawKey !== 'meta' &&
+      !RESERVED_FIRESTORE_FIELD_RE.test(rawKey) &&
+      /^[a-zA-Z0-9_-]+$/.test(rawKey)
+        ? rawKey
+        : toSafeFirestoreMapKey(item.id, i);
     out[key] = {
       id: String(item.id || key),
       safeKey: key,
@@ -628,7 +673,7 @@ function serializeBundleToFirestoreItemsMap(
       updatedAtLabel: item.updatedAtLabel ? String(item.updatedAtLabel) : '',
     };
   }
-  return out;
+  return sanitizeFirestoreDataDeep(out);
 }
 
 async function ensureActiveCloudUser(forceRefreshToken = false) {
@@ -652,7 +697,9 @@ async function writeBundleToFirestoreWithRetry(
   if (!isOnline) return false;
 
   const docRef = doc(db, FIRESTORE_COLLECTION, FIRESTORE_DOC_ID);
-  const itemsMap = serializeBundleToFirestoreItemsMap(bundle);
+  const itemsMap = sanitizeFirestoreDataDeep(
+    serializeBundleToFirestoreItemsMap(bundle)
+  );
 
   const attemptWrite = async (forceRefresh: boolean) => {
     const user = await ensureActiveCloudUser(forceRefresh);
@@ -899,8 +946,16 @@ export async function updateSharedNaikParItemNotes(params: {
   }
 
   const targetItem = updatedItem as SharedNaikParItem;
-  const itemKey = targetItem.safeKey || toSafeFirestoreMapKey(targetItem.id, 0);
-  const serializedEntry = {
+  const rawItemKey = String(targetItem.safeKey || '').trim();
+  const itemKey =
+    rawItemKey &&
+    rawItemKey !== META_KEY &&
+    rawItemKey !== 'meta' &&
+    !RESERVED_FIRESTORE_FIELD_RE.test(rawItemKey) &&
+    /^[a-zA-Z0-9_-]+$/.test(rawItemKey)
+      ? rawItemKey
+      : toSafeFirestoreMapKey(targetItem.id, 0);
+  const serializedEntry = sanitizeFirestoreDataDeep({
     id: targetItem.id,
     safeKey: itemKey,
     namaNasabah: targetItem.namaNasabah,
@@ -923,7 +978,7 @@ export async function updateSharedNaikParItemNotes(params: {
     updatedByName: cleanUpdater,
     updatedAtMs: nowMs,
     updatedAtLabel: nowLabel,
-  };
+  });
 
   const attemptUpdate = async (forceRefresh: boolean) => {
     const user = await ensureActiveCloudUser(forceRefresh);
@@ -940,7 +995,9 @@ export async function updateSharedNaikParItemNotes(params: {
       });
     } else {
       await setDoc(docRef, {
-        items: serializeBundleToFirestoreItemsMap(nextBundle),
+        items: sanitizeFirestoreDataDeep(
+          serializeBundleToFirestoreItemsMap(nextBundle)
+        ),
         updatedByUid: user.uid,
         updatedAt: serverTimestamp(),
       });
