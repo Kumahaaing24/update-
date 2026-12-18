@@ -18,7 +18,15 @@ import {
   where,
 } from 'firebase/firestore';
 import { ArrowLeft, Eye, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { AdmView } from './components/AdmView';
 import { AnalisaView } from './components/AnalisaView';
 import {
@@ -41,6 +49,15 @@ import {
 } from './components/PWAInstallButton';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
+import { SamplingErrorBoundary } from './features/sampling/SamplingErrorBoundary';
+import { normalizeSamplingBranchKey } from './features/sampling/utils/samplingPersistence';
+import {
+  readSharedNaikParLocal,
+  SHARED_NAIK_PAR_EVENT,
+  subscribeSharedNaikParCloud,
+  updateSharedNaikParItemNotes,
+  type SharedNaikParBundle,
+} from './features/sampling/utils/sharedNaikParSync';
 import { usePWAOfflineStatus } from './hooks/usePWAInstall';
 import {
   APP_VERSION,
@@ -223,6 +240,7 @@ import {
   matchesStaffFilter,
   normalizeRekapSheetRows,
   parseWorkbookArrayBuffer,
+  resolveUserRoleScope,
   sanitizeLainLainRange,
   sanitizeMonitoringColumns,
   sanitizeParColumns,
@@ -260,6 +278,8 @@ import {
   writeOfflineMetaToLocalStorage,
   type OfflineStorageMeta,
 } from './utils/offlinePersistence';
+
+const SamplingModule = lazy(() => import('./features/sampling/SamplingModule'));
 
 const APP_STORAGE_KEY = 'my_branch_app_state_v1';
 const BRANCH_REGISTERED_STORAGE_KEY = 'my_branch_registered_v1';
@@ -2818,6 +2838,132 @@ export default function App() {
           normalizeNikText(profile.nik) === activeOwnerNikNorm))
   );
 
+  // Hak akses Sampling: HANYA untuk Manajer Cabang, ASMEN, FSA, dan MSA (diblokir untuk Staf Lapangan & Tamu)
+  const canAccessSampling = useMemo(() => {
+    if (isTamuProfile(profile)) return false;
+    const roleScope = resolveUserRoleScope(profile, cloudAccessStatus);
+    if (
+      roleScope === 'MANAJER' ||
+      roleScope === 'ASMEN' ||
+      roleScope === 'MSA_FSA'
+    ) {
+      return true;
+    }
+    if (roleScope === 'TAMU') return false;
+
+    // Jika sedang Pratinjau Lokal akun Staf Lapang, kunci agar tetap tidak dapat mengakses Sampling
+    if (profile.isLocalPreview) return false;
+
+    if (
+      matchedActiveStaffEntry &&
+      !isTamuPosition(matchedActiveStaffEntry.position) &&
+      (isManagerTitlePosition(matchedActiveStaffEntry.position) ||
+        isAsmenPosition(matchedActiveStaffEntry.position) ||
+        isMsaOrFsaPosition(matchedActiveStaffEntry.position))
+    ) {
+      return true;
+    }
+
+    if (isPrimaryOwner) return true;
+    return false;
+  }, [profile, cloudAccessStatus, matchedActiveStaffEntry, isPrimaryOwner]);
+
+  const samplingBranchKey = useMemo(
+    () =>
+      normalizeSamplingBranchKey(
+        ownerConfig.branchName || ownerConfig.nik || 'default_branch'
+      ),
+    [ownerConfig.branchName, ownerConfig.nik]
+  );
+
+  const [sharedNaikParBundle, setSharedNaikParBundle] =
+    useState<SharedNaikParBundle>(() =>
+      readSharedNaikParLocal(
+        ownerConfig.branchName || ownerConfig.nik || 'default_branch'
+      )
+    );
+
+  // Muat ulang & dengarkan pembaruan lokal shared Naik PAR per cabang
+  useEffect(() => {
+    setSharedNaikParBundle(readSharedNaikParLocal(samplingBranchKey));
+
+    const handleLocalUpdate = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ branchKey?: string; bundle?: SharedNaikParBundle }>
+      ).detail;
+      if (
+        detail?.bundle &&
+        (!detail.branchKey || detail.branchKey === samplingBranchKey)
+      ) {
+        setSharedNaikParBundle(detail.bundle);
+      } else {
+        setSharedNaikParBundle(readSharedNaikParLocal(samplingBranchKey));
+      }
+    };
+
+    window.addEventListener(SHARED_NAIK_PAR_EVENT, handleLocalUpdate);
+    return () => {
+      window.removeEventListener(SHARED_NAIK_PAR_EVENT, handleLocalUpdate);
+    };
+  }, [samplingBranchKey]);
+
+  // Sinkronisasi real-time data Naik PAR bersama cabang dari Firestore bila sesi aktif
+  useEffect(() => {
+    if (isLoggedOut || !activeSyncAuthUid) return;
+    return subscribeSharedNaikParCloud(samplingBranchKey, (bundle) => {
+      setSharedNaikParBundle(bundle);
+    });
+  }, [isLoggedOut, activeSyncAuthUid, samplingBranchKey]);
+
+  // Saring daftar Kenaikan PAR milik staf lapangan yang sedang login (atau dipratinjau)
+  const staffNaikParItemsForProfile = useMemo(() => {
+    if (canAccessSampling || isTamuProfile(profile)) return [];
+    if (!sharedNaikParBundle.items.length) return [];
+    const staffFilter = createGlobalStaffSessionFilter(
+      profile,
+      cloudAccessStatus
+    );
+    return sharedNaikParBundle.items.filter((item) =>
+      staffFilter.matches(item.namaStaf)
+    );
+  }, [canAccessSampling, profile, cloudAccessStatus, sharedNaikParBundle.items]);
+
+  const handleSaveStaffNaikParNotes = useCallback(
+    async (params: {
+      itemId: string;
+      safeKey: string;
+      keterangan: string;
+      rtl: string;
+    }) => {
+      const res = await updateSharedNaikParItemNotes({
+        branchKey: samplingBranchKey,
+        itemId: params.itemId,
+        safeKey: params.safeKey,
+        keterangan: params.keterangan,
+        rtl: params.rtl,
+        updatedByName: profile.name || profile.assignedStaff || 'Staf',
+      });
+      if (res.ok) {
+        setSharedNaikParBundle(readSharedNaikParLocal(samplingBranchKey));
+      }
+      return { ok: res.ok, syncedToCloud: res.syncedToCloud };
+    },
+    [samplingBranchKey, profile.name, profile.assignedStaff]
+  );
+
+  // Blokir akses langsung ke state/route Sampling untuk Staf Lapangan / Tamu
+  useEffect(() => {
+    if (isLoggedOut) return;
+    if (currentView === 'sampling' && !canAccessSampling) {
+      resetNavToRoot();
+      showToast(
+        'Akses Terbatas',
+        'Menu Sampling hanya dapat diakses oleh Manajer Cabang, ASMEN, FSA, dan MSA.',
+        'warning'
+      );
+    }
+  }, [isLoggedOut, currentView, canAccessSampling, resetNavToRoot, showToast]);
+
   // 2d. Pastikan sesi delegate (MSA/FSA, Asmen, atau Manajer Kode Akses) terdaftar di delegateSessions/{uid}
   useEffect(() => {
     if (
@@ -5115,6 +5261,17 @@ export default function App() {
 
   const handleNavigate = (view: ViewId) => {
     if (isTamuProfile(profile) && view === 'lainlain') return;
+    if (view === 'sampling' && !canAccessSampling) {
+      showToast(
+        'Akses Terbatas',
+        'Menu Sampling hanya dapat diakses oleh Manajer Cabang, ASMEN, FSA, dan MSA.',
+        'warning'
+      );
+      if (navStateRef.current.view !== 'home') {
+        resetNavToRoot();
+      }
+      return;
+    }
     const curr = navStateRef.current;
     if (view === 'home') {
       if (
@@ -8156,6 +8313,7 @@ export default function App() {
         currentView={currentView}
         unreadNotifCount={unreadNotifCount}
         isReadOnlyGuest={isTamuGuest}
+        canAccessSampling={canAccessSampling}
         onNavigate={handleNavigate}
         onOpenSettings={() => handleOpenSettingsSection('menu')}
         onLogout={handleLogout}
@@ -8231,6 +8389,10 @@ export default function App() {
               admChecklist={admChecklist}
               adminNotifications={adminNotifications}
               cloudAccessStatus={cloudAccessStatus}
+              canAccessSampling={canAccessSampling}
+              staffNaikParItems={staffNaikParItemsForProfile}
+              staffNaikParMeta={sharedNaikParBundle.meta}
+              onSaveStaffNaikParNotes={handleSaveStaffNaikParNotes}
               managerAssignedTargets={managerAssignedTargets}
               monitoringColumns={monitoringColumns}
               parColumns={parColumns}
@@ -8532,6 +8694,30 @@ export default function App() {
             onNavigate={handleNavigate}
             onShowToast={showToast}
           />
+        )}
+
+        {currentView === 'sampling' && canAccessSampling && (
+          <SamplingErrorBoundary>
+            <Suspense
+              fallback={
+                <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center space-y-2.5">
+                  <div className="w-8 h-8 border-2 border-teal-600 border-t-transparent rounded-full animate-spin mx-auto" />
+                  <p className="text-sm font-semibold text-slate-700">
+                    Memuat modul Sampling...
+                  </p>
+                </div>
+              }
+            >
+              <SamplingModule
+                branchKey={samplingBranchKey}
+                publisherName={profile.name || 'Manajer Cabang'}
+                publisherRole={profile.position || profile.role || ''}
+                sharedNaikParBundle={sharedNaikParBundle}
+                onSharedNaikParPublished={setSharedNaikParBundle}
+                onNotify={(title, msg, tone) => showToast(title, msg, tone)}
+              />
+            </Suspense>
+          </SamplingErrorBoundary>
         )}
 
         {currentView === 'lainlain' && !isTamuGuest && (

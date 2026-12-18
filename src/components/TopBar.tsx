@@ -8,6 +8,7 @@ interface TopBarProps {
   currentView: ViewId;
   unreadNotifCount: number;
   isReadOnlyGuest?: boolean;
+  canAccessSampling?: boolean;
   onNavigate: (view: ViewId) => void;
   onOpenSettings: () => void;
   onLogout?: () => void;
@@ -22,20 +23,24 @@ const NAV_ITEMS: { id: ViewId; label: string }[] = [
   { id: 'lainlain', label: 'Target' },
   { id: 'kalkulator', label: 'Kalkulator' },
   { id: 'analisa', label: 'Analisa' },
+  { id: 'sampling', label: 'Sampling' },
 ];
 
 export function TopBar({
   currentView,
   unreadNotifCount,
   isReadOnlyGuest = false,
+  canAccessSampling = false,
   onNavigate,
   onOpenSettings,
   onLogout,
 }: TopBarProps) {
   const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
-  const visibleNavItems = isReadOnlyGuest
-    ? NAV_ITEMS.filter((item) => item.id !== 'lainlain')
-    : NAV_ITEMS;
+  const visibleNavItems = NAV_ITEMS.filter((item) => {
+    if (isReadOnlyGuest && item.id === 'lainlain') return false;
+    if (!canAccessSampling && item.id === 'sampling') return false;
+    return true;
+  });
 
   return (
     <>

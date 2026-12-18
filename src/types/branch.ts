@@ -6,6 +6,7 @@ export type ViewId =
   | 'par'
   | 'adm'
   | 'analisa'
+  | 'sampling'
   | 'lainlain';
 
 export type LoanCategory = 'BIASA' | 'KHUSUS_SUDAH' | 'KHUSUS_BELUM';

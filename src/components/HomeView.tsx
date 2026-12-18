@@ -1,14 +1,21 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Activity,
+  AlertCircle,
   ArrowRight,
   Calculator,
   CircleDollarSign,
   ClipboardCheck,
   FileSpreadsheet,
+  FileText,
   LayoutGrid,
   TrendingUp,
 } from 'lucide-react';
+import { StaffNaikParModal } from '../features/sampling/components/StaffNaikParModal';
+import type {
+  SharedNaikParItem,
+  SharedNaikParMeta,
+} from '../features/sampling/utils/sharedNaikParSync';
 import { REKAP_COL_MAP } from '../constants/loanMargins';
 import type {
   AdmChecklistMap,
@@ -51,6 +58,15 @@ interface HomeViewProps {
   admChecklist: AdmChecklistMap;
   adminNotifications: AdminNotification[];
   cloudAccessStatus: 'GUEST' | 'ADMIN' | 'APPROVED' | 'PENDING' | 'REJECTED';
+  canAccessSampling?: boolean;
+  staffNaikParItems?: SharedNaikParItem[];
+  staffNaikParMeta?: SharedNaikParMeta | null;
+  onSaveStaffNaikParNotes?: (params: {
+    itemId: string;
+    safeKey: string;
+    keterangan: string;
+    rtl: string;
+  }) => Promise<{ ok: boolean; syncedToCloud: boolean }>;
   managerAssignedTargets?: ManagerAssignedTarget[];
   monitoringColumns?: MonitoringColumnsConfig;
   parColumns?: ParColumnsConfig;
@@ -60,6 +76,7 @@ interface HomeViewProps {
 }
 
 const EMPTY_HOME_ASSIGNED_TARGETS: ManagerAssignedTarget[] = [];
+const EMPTY_STAFF_NAIK_PAR_ITEMS: SharedNaikParItem[] = [];
 
 export function HomeView({
   profile,
@@ -68,6 +85,10 @@ export function HomeView({
   admChecklist,
   adminNotifications,
   cloudAccessStatus,
+  canAccessSampling = false,
+  staffNaikParItems = EMPTY_STAFF_NAIK_PAR_ITEMS,
+  staffNaikParMeta = null,
+  onSaveStaffNaikParNotes,
   managerAssignedTargets = EMPTY_HOME_ASSIGNED_TARGETS,
   monitoringColumns,
   parColumns,
@@ -75,6 +96,7 @@ export function HomeView({
   onNavigate,
   onOpenSettingsSection,
 }: HomeViewProps) {
+  const [naikParModalOpen, setNaikParModalOpen] = useState(false);
   const cleanBranchName = (branchName || '').trim();
   const sheets = excelData.sheets;
   const sessionFilter = useMemo(
@@ -394,6 +416,21 @@ export function HomeView({
           <div className="text-sm font-bold text-[#0f5c63]">
             {profile.idTitle}
           </div>
+
+          {!canAccessSampling && !isTamuGuest && staffNaikParItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setNaikParModalOpen(true)}
+              aria-label={`Buka daftar Kenaikan PAR (${staffNaikParItems.length} anggota)`}
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-[0.98] text-white text-xs font-extrabold shadow-sm shadow-rose-600/25 transition-all cursor-pointer shrink-0"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={2.2} />
+              <span>Kenaikan PAR</span>
+              <span className="px-1.5 py-0.5 rounded-md bg-white text-rose-700 text-[11px] font-extrabold tabular-nums leading-none">
+                {staffNaikParItems.length}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -617,9 +654,67 @@ export function HomeView({
 
       {/* Menu Utama (2-Column Mobile Grid, 3-Column Desktop Grid) */}
       <div className="space-y-3">
-        <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-          Menu Utama
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+            Menu Utama
+          </h2>
+
+          {!canAccessSampling && !isTamuGuest && staffNaikParItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setNaikParModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold transition-colors cursor-pointer"
+            >
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" strokeWidth={2.2} />
+              <span>Kenaikan PAR</span>
+              <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[11px] font-bold tabular-nums leading-none">
+                {staffNaikParItems.length}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {/* Kartu Ikon Merah Kenaikan PAR (Khusus Staf Lapangan saat ada kiriman Naik PAR) */}
+        {!canAccessSampling && !isTamuGuest && staffNaikParItems.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setNaikParModalOpen(true)}
+            className="group w-full text-left bg-rose-50/90 hover:bg-rose-600 active:bg-rose-700 border border-rose-200 border-l-4 border-l-rose-600 rounded-2xl p-4 sm:p-4.5 transition-all duration-200 ease-out hover:-translate-y-0.5 hover:shadow-lg hover:shadow-rose-600/20 active:scale-[0.99] cursor-pointer flex items-center justify-between gap-3.5 shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-600"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="relative w-11 h-11 rounded-xl bg-rose-600 text-white group-hover:bg-white/20 flex items-center justify-center shrink-0 transition-colors">
+                <AlertCircle className="w-5 h-5" strokeWidth={2.2} />
+                <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-rose-700 group-hover:bg-white group-hover:text-rose-700 text-white text-[11px] font-extrabold tabular-nums flex items-center justify-center border-2 border-rose-50">
+                  {staffNaikParItems.length}
+                </span>
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-extrabold text-sm sm:text-base text-rose-900 group-hover:text-white leading-snug font-display transition-colors">
+                    Kenaikan PAR ({staffNaikParItems.length} Anggota)
+                  </span>
+                </div>
+                <div className="text-xs text-rose-700/90 group-hover:text-rose-100 leading-snug mt-0.5 transition-colors">
+                  Total OS{' '}
+                  <strong className="tabular-nums">
+                    {formatRupiah(
+                      staffNaikParItems.reduce(
+                        (sum, it) => sum + (Number(it.jumlahOs) || 0),
+                        0
+                      )
+                    )}
+                  </strong>{' '}
+                  · Klik untuk lihat rincian &amp; isi Keterangan Manual / RTL
+                </div>
+              </div>
+            </div>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 text-white group-hover:bg-white/20 font-bold text-xs shrink-0 transition-colors">
+              <span className="hidden sm:inline">Buka Rincian</span>
+              <ArrowRight className="w-4 h-4" />
+            </div>
+          </button>
+        )}
+
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
           {menuCards
             .filter((card) => !(isTamuGuest && card.id === 'lainlain'))
@@ -652,27 +747,66 @@ export function HomeView({
           })}
         </div>
 
-        {/* Pintasan Analisa Progres */}
-        <button
-          type="button"
-          onClick={() => onNavigate('analisa')}
-          className="group w-full text-left bg-white border border-slate-200 border-l-4 border-l-teal-800 hover:bg-teal-900 active:bg-teal-900 hover:border-teal-800 active:border-teal-800 rounded-2xl p-4 sm:p-5 transition-all duration-200 ease-out hover:-translate-y-1 hover:shadow-lg hover:shadow-teal-900/20 active:scale-[0.99] cursor-pointer flex items-center justify-between gap-4 shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-800"
+        {/* Kartu Berdampingan: Analisa Progres & Sampling */}
+        <div
+          className={
+            canAccessSampling
+              ? 'grid grid-cols-1 sm:grid-cols-2 gap-3'
+              : 'grid grid-cols-1 gap-3'
+          }
         >
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-xl bg-teal-50 text-[#0f5c63] group-hover:bg-white/15 group-active:bg-white/15 group-hover:text-white group-active:text-white flex items-center justify-center shrink-0 transition-all duration-200 ease-out group-hover:scale-105">
-              <Activity className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="font-bold text-sm sm:text-base text-slate-900 group-hover:text-white group-active:text-white leading-snug font-display transition-colors duration-200">
-                Analisa Progres
+          {/* Pintasan Analisa Progres */}
+          <button
+            type="button"
+            onClick={() => onNavigate('analisa')}
+            className="group w-full h-full text-left bg-white border border-slate-200 border-l-4 border-l-teal-800 hover:bg-teal-900 active:bg-teal-900 hover:border-teal-800 active:border-teal-800 rounded-2xl p-4 sm:p-5 transition-all duration-200 ease-out hover:-translate-y-1 hover:shadow-lg hover:shadow-teal-900/20 active:scale-[0.99] cursor-pointer flex items-center justify-between gap-3.5 shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-800"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-11 h-11 rounded-xl bg-teal-50 text-[#0f5c63] group-hover:bg-white/15 group-active:bg-white/15 group-hover:text-white group-active:text-white flex items-center justify-center shrink-0 transition-all duration-200 ease-out group-hover:scale-105">
+                <Activity className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-bold text-sm sm:text-base text-slate-900 group-hover:text-white group-active:text-white leading-snug font-display transition-colors duration-200">
+                  Analisa Progres
+                </div>
+                <div className="text-xs text-slate-500 group-hover:text-teal-100/90 group-active:text-teal-100/90 transition-colors duration-200 line-clamp-1">
+                  Evaluasi capaian &amp; rekomendasi cabang
+                </div>
               </div>
             </div>
-          </div>
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 text-[#0f5c63] font-bold text-xs shrink-0 group-hover:bg-white/15 group-active:bg-white/15 group-hover:text-white group-active:text-white transition-colors duration-200">
-            <span className="hidden sm:inline">Buka Analisa</span>
-            <ArrowRight className="w-4 h-4" />
-          </div>
-        </button>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 text-[#0f5c63] font-bold text-xs shrink-0 group-hover:bg-white/15 group-active:bg-white/15 group-hover:text-white group-active:text-white transition-colors duration-200">
+              <span className="hidden lg:inline">Buka</span>
+              <ArrowRight className="w-4 h-4" />
+            </div>
+          </button>
+
+          {/* Menu Sampling (Hanya Manajer Cabang, ASMEN, FSA, dan MSA) */}
+          {canAccessSampling && (
+            <button
+              type="button"
+              onClick={() => onNavigate('sampling')}
+              className="group w-full h-full text-left bg-white border border-slate-200 border-l-4 border-l-teal-600 hover:bg-teal-900 active:bg-teal-900 hover:border-teal-800 active:border-teal-800 rounded-2xl p-4 sm:p-5 transition-all duration-200 ease-out hover:-translate-y-1 hover:shadow-lg hover:shadow-teal-900/20 active:scale-[0.99] cursor-pointer flex items-center justify-between gap-3.5 shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-800"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-xl bg-teal-50 text-teal-700 group-hover:bg-white/15 group-active:bg-white/15 group-hover:text-white group-active:text-white flex items-center justify-center shrink-0 transition-all duration-200 ease-out group-hover:scale-105">
+                  <FileText className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="font-bold text-sm sm:text-base text-slate-900 group-hover:text-white group-active:text-white leading-snug font-display transition-colors duration-200">
+                    Sampling
+                  </div>
+                  <div className="text-xs text-slate-500 group-hover:text-teal-100/90 group-active:text-teal-100/90 transition-colors duration-200 line-clamp-1">
+                    Sampling PAR, Tabungan &amp; CTR NOL
+                  </div>
+                </div>
+              </div>
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-50 text-teal-700 font-bold text-xs shrink-0 group-hover:bg-white/15 group-active:bg-white/15 group-hover:text-white group-active:text-white transition-colors duration-200">
+                <span className="hidden lg:inline">Buka</span>
+                <ArrowRight className="w-4 h-4" />
+              </div>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Informasi Terbaru Bottom Banner */}
@@ -751,6 +885,22 @@ export function HomeView({
           </div>
         )}
       </div>
+      {/* Modal Daftar Kenaikan PAR Staf */}
+      {!canAccessSampling && !isTamuGuest && (
+        <StaffNaikParModal
+          open={naikParModalOpen}
+          staffDisplayName={profile.name || profile.assignedStaff || 'Staf'}
+          items={staffNaikParItems}
+          meta={staffNaikParMeta}
+          onSaveItemNotes={async (params) => {
+            if (!onSaveStaffNaikParNotes) {
+              return { ok: false, syncedToCloud: false };
+            }
+            return onSaveStaffNaikParNotes(params);
+          }}
+          onClose={() => setNaikParModalOpen(false)}
+        />
+      )}
     </section>
   );
 }
