@@ -3,6 +3,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInAnonymously,
+  signInWithPopup,
   type User,
 } from 'firebase/auth';
 import {
@@ -262,6 +263,41 @@ export function classifyFirebaseAuthError(
 }
 
 let pendingAuthEnsurePromise: Promise<User | null> | null = null;
+let anonymousAuthUnavailable = false;
+
+function isAnonymousDisabledError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code.trim().toLowerCase()
+      : '';
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  return (
+    code === 'auth/admin-restricted-operation' ||
+    code === 'auth/operation-not-allowed' ||
+    msg.includes('admin-restricted-operation') ||
+    msg.includes('operation-not-allowed')
+  );
+}
+
+function isPermanentTokenExpiredError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code.trim().toLowerCase()
+      : '';
+  return (
+    code === 'auth/user-token-expired' ||
+    code === 'auth/invalid-user-token' ||
+    code === 'auth/user-disabled' ||
+    code === 'auth/user-not-found' ||
+    code === 'auth/token-expired'
+  );
+}
 
 export async function ensureFirebaseAuth(options?: {
   forceRefreshToken?: boolean;
@@ -301,21 +337,28 @@ export async function ensureFirebaseAuth(options?: {
       try {
         await current.getIdToken(forceRefreshToken);
         return current;
-      } catch {
+      } catch (firstErr) {
         if (typeof navigator !== 'undefined' && !navigator.onLine) {
           return auth.currentUser;
         }
-        try {
-          await current.getIdToken(true);
-          return current;
-        } catch {
-          // Keep current user reference if offline token refresh failed
-          if (auth.currentUser) return auth.currentUser;
+        if (isPermanentTokenExpiredError(firstErr)) {
+          current = null;
+        } else {
+          try {
+            await current.getIdToken(true);
+            return current;
+          } catch (secondErr) {
+            if (isPermanentTokenExpiredError(secondErr)) {
+              current = null;
+            } else if (auth.currentUser) {
+              return auth.currentUser;
+            }
+          }
         }
       }
     }
 
-    if (!current && allowAnonymous) {
+    if (!current && allowAnonymous && !anonymousAuthUnavailable) {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         return auth.currentUser;
       }
@@ -329,6 +372,9 @@ export async function ensureFirebaseAuth(options?: {
         }
         return current;
       } catch (err) {
+        if (isAnonymousDisabledError(err)) {
+          anonymousAuthUnavailable = true;
+        }
         console.warn('[Firebase Auth] signInAnonymously gagal:', err);
         return auth.currentUser;
       }
@@ -344,6 +390,138 @@ export async function ensureFirebaseAuth(options?: {
   });
   pendingAuthEnsurePromise = promise;
   return promise;
+}
+
+export interface InteractiveFirebaseAuthResult {
+  ok: boolean;
+  user: User | null;
+  reauthenticated: boolean;
+  code?: string;
+  title?: string;
+  message?: string;
+  isCancelled?: boolean;
+  isPopupBlocked?: boolean;
+}
+
+/**
+ * Memastikan sesi Firebase Auth aktif sebelum penulisan penting (mis. upload draf admState/checklist).
+ * Jika auth.currentUser sudah aktif, token disegarkan tanpa pop-up.
+ * Jika sesi belum aktif/kedaluwarsa (mis. login lokal/cache habis & anonymous auth nonaktif),
+ * langsung membuka autentikasi Google dalam user gesture agar staf bisa lanjut meng-upload tanpa kehilangan draf.
+ */
+export async function ensureFirebaseSessionOrPromptGoogle(options?: {
+  expectedEmail?: string;
+  forceRefreshToken?: boolean;
+}): Promise<InteractiveFirebaseAuthResult> {
+  if (!isFirebaseConfigured) {
+    return {
+      ok: false,
+      user: null,
+      reauthenticated: false,
+      code: 'app/firebase-not-configured',
+      title: 'Firebase Belum Terhubung',
+      message:
+        firebaseConfigIssue ||
+        'Konfigurasi Firebase belum aktif. Draf Anda tetap aman tersimpan di perangkat.',
+    };
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return {
+      ok: false,
+      user: auth.currentUser,
+      reauthenticated: false,
+      code: 'unavailable',
+      title: 'Jaringan Offline',
+      message:
+        'Jaringan offline. Draf aman tersimpan di HP, tekan Upload lagi saat ada sinyal.',
+    };
+  }
+
+  try {
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
+  } catch {
+    // ignore authStateReady errors
+  }
+
+  // Jika sudah ada sesi aktif, coba pakai / segarkan token terlebih dahulu
+  const existing = auth.currentUser;
+  if (existing) {
+    try {
+      await existing.getIdToken(Boolean(options?.forceRefreshToken));
+      return { ok: true, user: existing, reauthenticated: false };
+    } catch (tokenErr) {
+      if (!isPermanentTokenExpiredError(tokenErr)) {
+        try {
+          await existing.getIdToken(true);
+          return { ok: true, user: existing, reauthenticated: false };
+        } catch {
+          // Lanjut ke pemulihan sesi interaktif di bawah
+        }
+      }
+    }
+  }
+
+  // Coba anonymous auth hanya jika belum diketahui nonaktif di proyek ini
+  if (!anonymousAuthUnavailable) {
+    const ensured = await ensureFirebaseAuth({
+      forceRefreshToken: true,
+      allowAnonymous: true,
+    });
+    if (ensured?.uid) {
+      try {
+        await ensured.getIdToken(false);
+        return { ok: true, user: ensured, reauthenticated: false };
+      } catch {
+        // Lanjut ke login Google
+      }
+    }
+  }
+
+  // Sesi Firebase belum aktif atau kedaluwarsa: jalankan login Google langsung dalam gesture klik
+  try {
+    const provider = new GoogleAuthProvider();
+    const cleanHint = String(options?.expectedEmail || '')
+      .trim()
+      .toLowerCase();
+    provider.setCustomParameters({
+      prompt: 'select_account',
+      ...(cleanHint && cleanHint.includes('@') ? { login_hint: cleanHint } : {}),
+    });
+    const cred = await signInWithPopup(auth, provider);
+    if (cred.user?.uid) {
+      try {
+        await cred.user.getIdToken(true);
+      } catch {
+        // ignore pre-warm error
+      }
+      return { ok: true, user: cred.user, reauthenticated: true };
+    }
+  } catch (popupErr) {
+    const classified = classifyFirebaseAuthError(popupErr);
+    return {
+      ok: false,
+      user: null,
+      reauthenticated: false,
+      code: classified.code,
+      title: classified.title,
+      message: classified.message,
+      isCancelled: classified.isCancelled,
+      isPopupBlocked: classified.code === 'auth/popup-blocked',
+    };
+  }
+
+  return {
+    ok: false,
+    user: null,
+    reauthenticated: false,
+    code: 'auth/unauthenticated',
+    title: 'Sesi Login Perlu Diaktifkan',
+    message:
+      'Sesi autentikasi Firebase belum aktif. Draf Anda tetap aman tersimpan di perangkat — silakan login ulang menggunakan Akun Google di menu Pengaturan → Logout & Ganti Akun lalu coba Upload kembali.',
+  };
 }
 
 export enum OperationType {

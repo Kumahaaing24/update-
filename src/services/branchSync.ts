@@ -1187,13 +1187,27 @@ export async function uploadAdmDraftBatchToCloud(params: {
     );
   }
 
-  const authUser = await ensureFirebaseAuth({
-    forceRefreshToken: true,
-    allowAnonymous: true,
-  });
+  let authUser = auth.currentUser;
+  if (authUser) {
+    try {
+      await authUser.getIdToken(false);
+    } catch {
+      authUser = await ensureFirebaseAuth({
+        forceRefreshToken: true,
+        allowAnonymous: true,
+      });
+    }
+  } else {
+    authUser = await ensureFirebaseAuth({
+      forceRefreshToken: true,
+      allowAnonymous: true,
+    });
+  }
   if (!authUser || !authUser.uid) {
     const authErr = Object.assign(
-      new Error('Sesi autentikasi Firebase belum aktif untuk meng-upload draf.'),
+      new Error(
+        'Sesi autentikasi Firebase belum aktif atau telah kedaluwarsa. Hubungkan Akun Google atau login ulang untuk meng-upload draf.'
+      ),
       { code: 'auth/unauthenticated' }
     );
     handleFirestoreError(authErr, OperationType.WRITE, 'admState/checklist');

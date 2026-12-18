@@ -58,6 +58,7 @@ import {
   classifyFirebaseAuthError,
   db,
   ensureFirebaseAuth,
+  ensureFirebaseSessionOrPromptGoogle,
   extractFirebaseErrorDetails,
   firebaseConfigIssue,
   formatFirebaseErrorForDisplay,
@@ -6226,6 +6227,49 @@ export default function App() {
 
     setIsUploadingAdmDrafts(true);
     try {
+      // Pastikan sesi autentikasi Firebase aktif sebelum menulis ke admState/checklist.
+      // Jika sesi belum aktif atau kedaluwarsa, arahkan langsung ke autentikasi Google tanpa menghapus draf lokal.
+      const matchedRegAccount = registeredAccounts.find(
+        (acc) => normalizeNikText(acc.nik) === normalizeNikText(profile.nik)
+      );
+      const expectedEmail = String(
+        cloudUser?.email ||
+          matchedRegAccount?.email ||
+          matchedActiveStaffEntry?.email ||
+          ''
+      )
+        .trim()
+        .toLowerCase();
+
+      const authCheck = await ensureFirebaseSessionOrPromptGoogle({
+        expectedEmail,
+        forceRefreshToken: true,
+      });
+      if (!authCheck.ok || !authCheck.user?.uid) {
+        const isOfflineAuth = authCheck.code === 'unavailable';
+        const isCancelledAuth = Boolean(authCheck.isCancelled);
+        const toastTitle = isOfflineAuth
+          ? 'Jaringan Offline'
+          : isCancelledAuth
+          ? 'Login Google Dibatalkan'
+          : 'Sesi Login Perlu Diaktifkan';
+        const toastMessage = isOfflineAuth
+          ? 'Jaringan offline. Draf aman tersimpan di HP, tekan Upload lagi saat ada sinyal.'
+          : isCancelledAuth
+          ? 'Draf Anda tetap aman tersimpan di perangkat. Tekan Upload lagi dan pilih Akun Google Anda agar draf dapat dikirim ke server.'
+          : authCheck.isPopupBlocked
+          ? 'Draf Anda tetap aman tersimpan di perangkat. Popup login Google terblokir browser — silakan login ulang menggunakan Akun Google di menu Pengaturan → Logout & Ganti Akun, lalu tekan Upload kembali.'
+          : 'Sesi autentikasi Firebase belum aktif atau sudah kedaluwarsa. Draf Anda tetap aman tersimpan di perangkat — silakan login ulang menggunakan Akun Google di menu Pengaturan → Logout & Ganti Akun, lalu tekan Upload kembali.';
+        showToast(toastTitle, toastMessage, isCancelledAuth ? 'info' : 'warning');
+        return;
+      }
+
+      // Selaraskan state UID/user aktif agar sinkronisasi & upload berikutnya tetap konsisten
+      setActiveSyncAuthUid(authCheck.user.uid);
+      if (!authCheck.user.isAnonymous) {
+        setCloudUser(authCheck.user);
+      }
+
       // Lengkapi monitoringKey (No. Pinjaman / ID Anggota + Tgl Cair) & adminNote pada draf Monitoring bila belum terisi
       const monRowsForLookup = getSheetRowsCaseInsensitive(
         excelData.sheets,
@@ -6322,10 +6366,25 @@ export default function App() {
         (typeof navigator !== 'undefined' && !navigator.onLine) ||
         details.code === 'unavailable' ||
         /offline|network/i.test(details.message);
+      const isAuthErr =
+        details.code === 'auth/unauthenticated' ||
+        details.code === 'unauthenticated' ||
+        /unauthenticated|belum aktif|kedaluwarsa/i.test(details.message);
+      const isPermErr =
+        details.code === 'permission-denied' ||
+        /permission-denied|insufficient permissions/i.test(details.message);
       showToast(
-        isOfflineErr ? 'Jaringan Offline' : 'Upload Gagal',
+        isOfflineErr
+          ? 'Jaringan Offline'
+          : isAuthErr
+          ? 'Sesi Login Perlu Diaktifkan'
+          : 'Upload Gagal',
         isOfflineErr
           ? 'Jaringan offline. Draf aman tersimpan di HP, tekan Upload lagi saat ada sinyal.'
+          : isAuthErr
+          ? 'Sesi autentikasi Firebase belum aktif atau kedaluwarsa. Draf Anda tetap aman tersimpan di perangkat — silakan login ulang menggunakan Akun Google di menu Pengaturan → Logout & Ganti Akun, lalu tekan Upload kembali.'
+          : isPermErr
+          ? 'Draf tetap aman tersimpan di perangkat. Akun saat ini belum memiliki izin menulis ke admState/checklist — pastikan Anda login dengan Akun Google staf cabang yang terdaftar.'
           : `Draf tetap aman tersimpan di perangkat. Gagal mengirim ke server: ${
               details.summary.length > 130
                 ? `${details.summary.slice(0, 127)}...`
@@ -6340,6 +6399,9 @@ export default function App() {
     profile,
     isUploadingAdmDrafts,
     cloudAccessStatus,
+    cloudUser?.email,
+    registeredAccounts,
+    matchedActiveStaffEntry?.email,
     excelData.sheets,
     monitoringColumns,
     admChecklist,

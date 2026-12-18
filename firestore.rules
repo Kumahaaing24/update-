@@ -679,8 +679,14 @@ service cloud.firestore {
     match /admState/{stateId} {
       allow get: if isValidId(stateId) && isAuthenticated();
       allow list: if false;
-      allow create: if isValidId(stateId) && isAuthenticated() && isValidAdmState(incoming());
-      allow update: if isValidId(stateId) && isAuthenticated() && isValidAdmState(incoming())
+      allow create: if isValidId(stateId)
+        && isAuthenticated()
+        && !isTamuMember()
+        && isValidAdmState(incoming());
+      allow update: if isValidId(stateId)
+        && isAuthenticated()
+        && !isTamuMember()
+        && isValidAdmState(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedByUid', 'updatedAt']);
       allow delete: if false;
     }
