@@ -52,6 +52,10 @@ import { TopBar } from './components/TopBar';
 import { SamplingErrorBoundary } from './features/sampling/SamplingErrorBoundary';
 import { normalizeSamplingBranchKey } from './features/sampling/utils/samplingPersistence';
 import {
+  fetchSharedNaikParFromCloud,
+  flushPendingSharedNaikPar,
+  matchesSharedNaikParStaff,
+  mergeSharedNaikParBundles,
   readSharedNaikParLocal,
   SHARED_NAIK_PAR_EVENT,
   subscribeSharedNaikParCloud,
@@ -2883,21 +2887,20 @@ export default function App() {
       )
     );
 
-  // Muat ulang & dengarkan pembaruan lokal shared Naik PAR per cabang
+  // Muat ulang & dengarkan pembaruan lokal shared Naik PAR per cabang tanpa menimpa data cloud yang sudah masuk
   useEffect(() => {
-    setSharedNaikParBundle(readSharedNaikParLocal(samplingBranchKey));
+    const localBundle = readSharedNaikParLocal(samplingBranchKey);
+    setSharedNaikParBundle((prev) => mergeSharedNaikParBundles(prev, localBundle));
 
     const handleLocalUpdate = (ev: Event) => {
       const detail = (
         ev as CustomEvent<{ branchKey?: string; bundle?: SharedNaikParBundle }>
       ).detail;
-      if (
-        detail?.bundle &&
-        (!detail.branchKey || detail.branchKey === samplingBranchKey)
-      ) {
+      if (detail?.bundle) {
         setSharedNaikParBundle(detail.bundle);
       } else {
-        setSharedNaikParBundle(readSharedNaikParLocal(samplingBranchKey));
+        const refreshed = readSharedNaikParLocal(samplingBranchKey);
+        setSharedNaikParBundle((prev) => mergeSharedNaikParBundles(prev, refreshed));
       }
     };
 
@@ -2907,15 +2910,76 @@ export default function App() {
     };
   }, [samplingBranchKey]);
 
-  // Sinkronisasi real-time data Naik PAR bersama cabang dari Firestore bila sesi aktif
+  // Sinkronisasi real-time data Naik PAR bersama cabang dari Firestore (PC, HP, APK, & Mode Pratinjau Staf)
   useEffect(() => {
     if (isLoggedOut || !activeSyncAuthUid) return;
-    return subscribeSharedNaikParCloud(samplingBranchKey, (bundle) => {
-      setSharedNaikParBundle(bundle);
-    });
-  }, [isLoggedOut, activeSyncAuthUid, samplingBranchKey]);
 
-  // Saring daftar Kenaikan PAR milik staf lapangan yang sedang login (atau dipratinjau)
+    let cancelled = false;
+
+    // Kirim ulang antrean Naik PAR lokal yang tertunda begitu sesi auth/koneksi aktif
+    void flushPendingSharedNaikPar(samplingBranchKey).then((flushed) => {
+      if (!cancelled && flushed) {
+        setSharedNaikParBundle(flushed);
+      }
+    });
+
+    const unsub = subscribeSharedNaikParCloud(samplingBranchKey, (bundle) => {
+      if (!cancelled) {
+        setSharedNaikParBundle(bundle);
+      }
+    });
+
+    const handleReconnectRefresh = () => {
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      void flushPendingSharedNaikPar(samplingBranchKey).then((flushed) => {
+        if (!cancelled && flushed) {
+          setSharedNaikParBundle(flushed);
+        }
+      });
+      void fetchSharedNaikParFromCloud(samplingBranchKey).then((latest) => {
+        if (!cancelled && latest) {
+          setSharedNaikParBundle((prev) => mergeSharedNaikParBundles(prev, latest));
+        }
+      });
+    };
+
+    window.addEventListener('online', handleReconnectRefresh);
+    document.addEventListener('visibilitychange', handleReconnectRefresh);
+
+    return () => {
+      cancelled = true;
+      unsub();
+      window.removeEventListener('online', handleReconnectRefresh);
+      document.removeEventListener('visibilitychange', handleReconnectRefresh);
+    };
+  }, [isLoggedOut, activeSyncAuthUid, admSyncEpoch, samplingBranchKey]);
+
+  // Saat masuk Mode Pratinjau Staf (atau beralih staf pratinjau), pastikan data shared Naik PAR terbaru terbaca dari cloud
+  useEffect(() => {
+    if (isLoggedOut || !activeSyncAuthUid || !profile.isLocalPreview) return;
+    let cancelled = false;
+    void fetchSharedNaikParFromCloud(samplingBranchKey).then((latest) => {
+      if (!cancelled && latest) {
+        setSharedNaikParBundle((prev) => mergeSharedNaikParBundles(prev, latest));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isLoggedOut,
+    activeSyncAuthUid,
+    profile.isLocalPreview,
+    profile.name,
+    profile.nik,
+    samplingBranchKey,
+  ]);
+
+  // Saring daftar Kenaikan PAR milik staf lapangan yang sedang login (atau dipratinjau) dengan normalisasi nama & NIK
   const staffNaikParItemsForProfile = useMemo(() => {
     if (canAccessSampling || isTamuProfile(profile)) return [];
     if (!sharedNaikParBundle.items.length) return [];
@@ -2924,9 +2988,20 @@ export default function App() {
       cloudAccessStatus
     );
     return sharedNaikParBundle.items.filter((item) =>
-      staffFilter.matches(item.namaStaf)
+      matchesSharedNaikParStaff(item, {
+        profile,
+        cloudAccessStatus,
+        matchedStaffEntry: matchedActiveStaffEntry,
+        staffFilter,
+      })
     );
-  }, [canAccessSampling, profile, cloudAccessStatus, sharedNaikParBundle.items]);
+  }, [
+    canAccessSampling,
+    profile,
+    cloudAccessStatus,
+    matchedActiveStaffEntry,
+    sharedNaikParBundle.items,
+  ]);
 
   const handleSaveStaffNaikParNotes = useCallback(
     async (params: {
@@ -2942,13 +3017,16 @@ export default function App() {
         keterangan: params.keterangan,
         rtl: params.rtl,
         updatedByName: profile.name || profile.assignedStaff || 'Staf',
+        sourceBundle: sharedNaikParBundle,
       });
-      if (res.ok) {
+      if (res.ok && res.bundle) {
+        setSharedNaikParBundle(res.bundle);
+      } else if (res.ok) {
         setSharedNaikParBundle(readSharedNaikParLocal(samplingBranchKey));
       }
       return { ok: res.ok, syncedToCloud: res.syncedToCloud };
     },
-    [samplingBranchKey, profile.name, profile.assignedStaff]
+    [samplingBranchKey, profile.name, profile.assignedStaff, sharedNaikParBundle]
   );
 
   // Blokir akses langsung ke state/route Sampling untuk Staf Lapangan / Tamu
@@ -4547,17 +4625,29 @@ export default function App() {
       setActiveSyncAuthUid(authUser.uid);
 
       // Langkah 2 — Kirim Ulang Data Lokal Tertunda (Push) dengan deep sanitize & setDoc merge: true
-      const [flushRes] = await Promise.all([
+      const [flushRes, , flushedNaikPar] = await Promise.all([
         flushAdmSyncQueue(),
         flushPendingStaffTargets(),
+        flushPendingSharedNaikPar(samplingBranchKey),
       ]);
       setPendingAdmSyncCount(flushRes.remainingCount);
+      if (flushedNaikPar) {
+        setSharedNaikParBundle(flushedNaikPar);
+      }
 
-      // Langkah 3 — Tarik Paksa Data Terbaru dari Server (Force Pull: ADM, Monitoring, Konfigurasi Cabang, Notifikasi)
+      // Langkah 3 — Tarik Paksa Data Terbaru dari Server (Force Pull: ADM, Monitoring, Konfigurasi Cabang, Notifikasi, Shared Naik PAR)
       // Draf lokal di admLocalDrafts TIDAK dihapus atau ditimpa saat Segarkan ditekan
-      const latest = await fetchLatestAdmAndLogsFromCloud({
-        isManagerOrAdmin: isManagerOrAdminForAdmSync,
-      });
+      const [latest, latestNaikPar] = await Promise.all([
+        fetchLatestAdmAndLogsFromCloud({
+          isManagerOrAdmin: isManagerOrAdminForAdmSync,
+        }),
+        fetchSharedNaikParFromCloud(samplingBranchKey),
+      ]);
+      if (latestNaikPar) {
+        setSharedNaikParBundle((prev) =>
+          mergeSharedNaikParBundles(prev, latestNaikPar)
+        );
+      }
       const pendingLocal = getPendingAdmEntriesMap();
       if (latest.admItems) {
         setAdmChecklist((prev) => {
@@ -4615,6 +4705,7 @@ export default function App() {
   }, [
     isManualAdmSyncing,
     isManagerOrAdminForAdmSync,
+    samplingBranchKey,
     applyBranchConfigData,
     recordLastSyncTime,
     showToast,
@@ -8712,6 +8803,7 @@ export default function App() {
                 branchKey={samplingBranchKey}
                 publisherName={profile.name || 'Manajer Cabang'}
                 publisherRole={profile.position || profile.role || ''}
+                staffDirectory={staffList}
                 sharedNaikParBundle={sharedNaikParBundle}
                 onSharedNaikParPublished={setSharedNaikParBundle}
                 onNotify={(title, msg, tone) => showToast(title, msg, tone)}

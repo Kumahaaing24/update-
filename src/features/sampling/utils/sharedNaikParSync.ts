@@ -7,7 +7,12 @@ import {
   updateDoc,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db } from '../../../firebase';
+import { auth, db, ensureFirebaseAuth } from '../../../firebase';
+import type { UserProfile } from '../../../types/branch';
+import {
+  createGlobalStaffSessionFilter,
+  normalizeStaffName,
+} from '../../../utils/excelParser';
 import type { FindingItem } from '../types/report';
 import { normalizeSamplingBranchKey } from './samplingPersistence';
 
@@ -17,6 +22,9 @@ export interface SharedNaikParItem {
   namaNasabah: string;
   noCenter: string;
   namaStaf: string;
+  normalizedStaffName?: string;
+  staffNik?: string;
+  branchKey?: string;
   status: 'Naik PAR';
   jumlahOs: number;
   hariTanggal: string;
@@ -51,8 +59,16 @@ export interface SharedNaikParBundle {
   items: SharedNaikParItem[];
 }
 
+export interface StaffDirectoryLookupItem {
+  name: string;
+  nik?: string;
+  assignedStaff?: string;
+}
+
 export const SHARED_NAIK_PAR_EVENT = 'mybranch:shared-naik-par-updated';
 const SHARED_NAIK_PAR_LS_PREFIX = 'mybranch_shared_sampling_naik_par_v1:';
+const CANONICAL_CACHE_KEY = `${SHARED_NAIK_PAR_LS_PREFIX}__canonical__`;
+const PENDING_PUBLISH_KEY = 'mybranch_shared_sampling_naik_par_pending_v1';
 const FIRESTORE_COLLECTION = 'admState';
 const FIRESTORE_DOC_ID = 'sampling_par_naik';
 const META_KEY = '__meta__';
@@ -74,6 +90,153 @@ export function formatSamplingTimestamp(ms: number = Date.now()): string {
   } catch {
     return '';
   }
+}
+
+export function normalizeSharedStaffNik(rawNik: unknown): string {
+  return String(rawNik ?? '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .trim()
+    .toUpperCase();
+}
+
+/**
+ * Normalize staff name coming from Sampling PDFs or Staff Directory:
+ * strips common PDF prefixes/suffixes like "LO:", "FO:", "01 - ", "(12345)", "/ FO", punctuation,
+ * and collapses whitespace into canonical lowercase tokens.
+ */
+export function normalizeSharedStaffName(rawName: unknown): string {
+  const cleaned = String(rawName ?? '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/^\s*(?:LO|FO|AO|STAF|STAFF|PETUGAS)\s*[:\-–.]+\s*/i, '')
+    .replace(/^\s*\d{1,4}\s*[-–.)/]+\s*/, '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\s*(?:\/|-)\s*(?:FO|LO|AO|STAF|STAFF|LAPANG(?:AN)?)\s*$/i, '')
+    .replace(/[.,/\\_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return normalizeStaffName(cleaned);
+}
+
+function isSameNormalizedStaffText(aRaw: unknown, bRaw: unknown): boolean {
+  const a = normalizeSharedStaffName(aRaw);
+  const b = normalizeSharedStaffName(bRaw);
+  if (!a || !b || a === '-' || b === '-' || a === 'all' || b === 'all') {
+    return false;
+  }
+  if (a === b) return true;
+
+  const aTokens = a.split(' ').filter(Boolean);
+  const bTokens = b.split(' ').filter(Boolean);
+  if (aTokens.length === 0 || bTokens.length === 0) return false;
+
+  if (aTokens.length === 1 && a.length >= 3) {
+    if (bTokens.includes(a) || (a.length >= 4 && b.includes(a))) return true;
+  }
+  if (bTokens.length === 1 && b.length >= 3) {
+    if (aTokens.includes(b) || (b.length >= 4 && a.includes(b))) return true;
+  }
+  if (aTokens.length >= 2 && bTokens.length >= 2 && (a.includes(b) || b.includes(a))) {
+    return true;
+  }
+
+  return false;
+}
+
+function resolveStaffNikFromDirectory(
+  namaStaf: string,
+  directory?: StaffDirectoryLookupItem[]
+): string {
+  if (!Array.isArray(directory) || directory.length === 0) return '';
+  const targetNorm = normalizeSharedStaffName(namaStaf);
+  if (!targetNorm || targetNorm === 'tidak terdeteksi') return '';
+
+  // Prefer exact normalized match first
+  for (const entry of directory) {
+    const entryNik = normalizeSharedStaffNik(entry.nik);
+    if (!entryNik) continue;
+    if (
+      normalizeSharedStaffName(entry.name) === targetNorm ||
+      (entry.assignedStaff &&
+        normalizeSharedStaffName(entry.assignedStaff) === targetNorm)
+    ) {
+      return entryNik;
+    }
+  }
+
+  // Fallback to token-containment match (e.g. "ASMAD" <-> "M. ASMAD")
+  for (const entry of directory) {
+    const entryNik = normalizeSharedStaffNik(entry.nik);
+    if (!entryNik) continue;
+    if (
+      isSameNormalizedStaffText(entry.name, namaStaf) ||
+      (entry.assignedStaff && isSameNormalizedStaffText(entry.assignedStaff, namaStaf))
+    ) {
+      return entryNik;
+    }
+  }
+
+  return '';
+}
+
+export function matchesSharedNaikParStaff(
+  item: SharedNaikParItem,
+  params: {
+    profile: UserProfile;
+    cloudAccessStatus?: string;
+    matchedStaffEntry?: StaffDirectoryLookupItem | null;
+    staffFilter?: ReturnType<typeof createGlobalStaffSessionFilter>;
+  }
+): boolean {
+  const { profile, cloudAccessStatus, matchedStaffEntry } = params;
+  const staffFilter =
+    params.staffFilter ??
+    createGlobalStaffSessionFilter(profile, cloudAccessStatus);
+
+  // 1. Primary NIK identity match (strongest cross-device identifier when available)
+  const itemNik = normalizeSharedStaffNik(item.staffNik);
+  if (itemNik) {
+    const profileNik = normalizeSharedStaffNik(profile.nik);
+    const matchedEntryNik = normalizeSharedStaffNik(matchedStaffEntry?.nik);
+    if (
+      (profileNik && profileNik === itemNik) ||
+      (matchedEntryNik && matchedEntryNik === itemNik)
+    ) {
+      return true;
+    }
+  }
+
+  // 2. Existing global Indonesian staff session filter against both raw & cleaned staff name
+  const cleanedItemStaff = normalizeSharedStaffName(
+    item.normalizedStaffName || item.namaStaf
+  );
+  if (
+    staffFilter.matches(item.namaStaf) ||
+    (cleanedItemStaff && staffFilter.matches(cleanedItemStaff))
+  ) {
+    return true;
+  }
+
+  // 3. Normalized cross-candidate fallback (covers profile.name, assignedStaff, matchedActiveStaffEntry.name)
+  const candidateNames = [
+    profile.name,
+    profile.assignedStaff,
+    matchedStaffEntry?.name,
+    matchedStaffEntry?.assignedStaff,
+  ].filter(
+    (v): v is string =>
+      typeof v === 'string' &&
+      v.trim() !== '' &&
+      v.trim() !== '-' &&
+      v.trim().toUpperCase() !== 'ALL'
+  );
+
+  return candidateNames.some(
+    (cand) =>
+      isSameNormalizedStaffText(item.namaStaf, cand) ||
+      (cleanedItemStaff && isSameNormalizedStaffText(cleanedItemStaff, cand))
+  );
 }
 
 export function toSafeFirestoreMapKey(rawId: string, indexFallback: number): string {
@@ -105,7 +268,7 @@ export function buildNaikParPayloadHash(
         item.id.trim(),
         item.namaNasabah.trim().toUpperCase(),
         item.noCenter.trim(),
-        item.namaStaf.trim().toUpperCase(),
+        normalizeSharedStaffName(item.namaStaf) || item.namaStaf.trim().toUpperCase(),
         Math.round(Number(item.jumlahOs) || 0),
         item.keterangan.trim(),
         item.rtl.trim(),
@@ -124,10 +287,15 @@ export function buildSharedNaikParItems(
   findings: FindingItem[],
   checkedTransfers: Record<string, boolean>,
   publishedAtMs: number,
-  publishedAtLabel: string
+  publishedAtLabel: string,
+  options?: {
+    branchKey?: string;
+    staffDirectory?: StaffDirectoryLookupItem[];
+  }
 ): SharedNaikParItem[] {
   const usedKeys = new Set<string>();
   const result: SharedNaikParItem[] = [];
+  const normBranch = normalizeSamplingBranchKey(options?.branchKey);
 
   for (let i = 0; i < findings.length; i++) {
     const item = findings[i];
@@ -140,12 +308,22 @@ export function buildSharedNaikParItems(
     }
     usedKeys.add(safeKey);
 
+    const rawStaff = String(item.namaStaf || '-').trim().slice(0, 120);
+    const normalizedStaff = normalizeSharedStaffName(rawStaff).slice(0, 120);
+    const staffNik = resolveStaffNikFromDirectory(
+      rawStaff,
+      options?.staffDirectory
+    ).slice(0, 64);
+
     result.push({
       id: item.id,
       safeKey,
       namaNasabah: String(item.namaNasabah || '').trim().slice(0, 160),
       noCenter: String(item.noCenter || '-').trim().slice(0, 40),
-      namaStaf: String(item.namaStaf || '-').trim().slice(0, 120),
+      namaStaf: rawStaff,
+      normalizedStaffName: normalizedStaff,
+      staffNik,
+      branchKey: normBranch,
       status: 'Naik PAR',
       jumlahOs: Math.max(0, Math.round(Number(item.jumlahOs) || 0)),
       hariTanggal: String(item.hariTanggal || '-').trim().slice(0, 80),
@@ -167,7 +345,10 @@ export function groupNaikParItemsByStaff(
 ): Record<string, SharedNaikParItem[]> {
   const grouped: Record<string, SharedNaikParItem[]> = {};
   for (const item of items) {
-    const staffKey = String(item.namaStaf || 'Tanpa Staf').trim() || 'Tanpa Staf';
+    const staffKey =
+      normalizeSharedStaffName(item.normalizedStaffName || item.namaStaf) ||
+      String(item.namaStaf || 'Tanpa Staf').trim() ||
+      'Tanpa Staf';
     if (!grouped[staffKey]) {
       grouped[staffKey] = [];
     }
@@ -180,22 +361,72 @@ function getLocalStorageKey(branchKey: string): string {
   return `${SHARED_NAIK_PAR_LS_PREFIX}${normalizeSamplingBranchKey(branchKey)}`;
 }
 
-export function readSharedNaikParLocal(branchKey: string): SharedNaikParBundle {
+function parseLocalBundleJson(raw: string | null): SharedNaikParBundle | null {
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem(getLocalStorageKey(branchKey));
-    if (!raw) return { meta: null, items: [] };
     const parsed = JSON.parse(raw) as Partial<SharedNaikParBundle> | null;
-    if (!parsed || typeof parsed !== 'object') return { meta: null, items: [] };
+    if (!parsed || typeof parsed !== 'object') return null;
     const items = Array.isArray(parsed.items)
       ? parsed.items.filter(
           (it): it is SharedNaikParItem =>
             Boolean(it && typeof it === 'object' && it.id && it.namaNasabah)
         )
       : [];
-    return {
-      meta: parsed.meta && typeof parsed.meta === 'object' ? parsed.meta : null,
-      items,
-    };
+    const meta =
+      parsed.meta && typeof parsed.meta === 'object'
+        ? (parsed.meta as SharedNaikParMeta)
+        : null;
+    if (!meta && items.length === 0) return null;
+    return { meta, items };
+  } catch {
+    return null;
+  }
+}
+
+export function readSharedNaikParLocal(branchKey: string): SharedNaikParBundle {
+  const normBranch = normalizeSamplingBranchKey(branchKey);
+  try {
+    const branchBundle = parseLocalBundleJson(
+      localStorage.getItem(getLocalStorageKey(normBranch))
+    );
+    const canonicalBundle = parseLocalBundleJson(
+      localStorage.getItem(CANONICAL_CACHE_KEY)
+    );
+
+    if (branchBundle && canonicalBundle) {
+      const branchTs = branchBundle.meta?.publishedAtMs || 0;
+      const canonicalTs = canonicalBundle.meta?.publishedAtMs || 0;
+      const canonicalBranch = normalizeSamplingBranchKey(
+        canonicalBundle.meta?.branchKey || normBranch
+      );
+      if (
+        canonicalTs > branchTs &&
+        (normBranch === 'default_branch' ||
+          canonicalBranch === normBranch ||
+          canonicalBundle.meta?.syncSource === 'cloud')
+      ) {
+        return canonicalBundle;
+      }
+      return branchBundle;
+    }
+
+    if (branchBundle) return branchBundle;
+
+    if (canonicalBundle) {
+      const canonicalBranch = normalizeSamplingBranchKey(
+        canonicalBundle.meta?.branchKey || normBranch
+      );
+      if (
+        normBranch === 'default_branch' ||
+        canonicalBranch === 'default_branch' ||
+        canonicalBranch === normBranch ||
+        canonicalBundle.meta?.syncSource === 'cloud'
+      ) {
+        return canonicalBundle;
+      }
+    }
+
+    return { meta: null, items: [] };
   } catch {
     return { meta: null, items: [] };
   }
@@ -205,8 +436,15 @@ export function writeSharedNaikParLocal(
   branchKey: string,
   bundle: SharedNaikParBundle
 ): void {
+  const normBranch = normalizeSamplingBranchKey(branchKey);
+  const metaBranch = normalizeSamplingBranchKey(bundle.meta?.branchKey || normBranch);
+  const serialized = JSON.stringify(bundle);
   try {
-    localStorage.setItem(getLocalStorageKey(branchKey), JSON.stringify(bundle));
+    localStorage.setItem(getLocalStorageKey(normBranch), serialized);
+    if (metaBranch !== normBranch) {
+      localStorage.setItem(getLocalStorageKey(metaBranch), serialized);
+    }
+    localStorage.setItem(CANONICAL_CACHE_KEY, serialized);
   } catch {
     // ignore quota errors
   }
@@ -214,12 +452,56 @@ export function writeSharedNaikParLocal(
     window.dispatchEvent(
       new CustomEvent(SHARED_NAIK_PAR_EVENT, {
         detail: {
-          branchKey: normalizeSamplingBranchKey(branchKey),
+          branchKey: normBranch,
           bundle,
         },
       })
     );
   }
+}
+
+function readPendingPublishBundle(): SharedNaikParBundle | null {
+  try {
+    return parseLocalBundleJson(localStorage.getItem(PENDING_PUBLISH_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function writePendingPublishBundle(bundle: SharedNaikParBundle | null): void {
+  try {
+    if (!bundle) {
+      localStorage.removeItem(PENDING_PUBLISH_KEY);
+    } else {
+      localStorage.setItem(PENDING_PUBLISH_KEY, JSON.stringify(bundle));
+    }
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function mergeSharedNaikParBundles(
+  current: SharedNaikParBundle,
+  incoming: SharedNaikParBundle
+): SharedNaikParBundle {
+  const currentHasData = Boolean(current.meta || current.items.length > 0);
+  const incomingHasData = Boolean(incoming.meta || incoming.items.length > 0);
+  if (!incomingHasData) return current;
+  if (!currentHasData) return incoming;
+
+  // Prefer cloud bundle over stale local cache unless local is strictly newer pending publish
+  const curTs = current.meta?.publishedAtMs || 0;
+  const incTs = incoming.meta?.publishedAtMs || 0;
+  if (incoming.meta?.syncSource === 'cloud') {
+    if (current.meta?.syncSource === 'local' && curTs > incTs) {
+      return current;
+    }
+    return incoming;
+  }
+  if (current.meta?.syncSource === 'cloud' && curTs >= incTs) {
+    return current;
+  }
+  return incTs >= curTs ? incoming : current;
 }
 
 function parseBundleFromFirestoreItemsMap(
@@ -255,12 +537,21 @@ function parseBundleFromFirestoreItemsMap(
 
     const row = val as Partial<SharedNaikParItem>;
     if (!row.namaNasabah) continue;
+    const rawStaff = String(row.namaStaf || '-');
+    const normStaff =
+      typeof row.normalizedStaffName === 'string' && row.normalizedStaffName.trim()
+        ? normalizeSharedStaffName(row.normalizedStaffName)
+        : normalizeSharedStaffName(rawStaff);
+
     items.push({
       id: String(row.id || key),
       safeKey: String(row.safeKey || key),
       namaNasabah: String(row.namaNasabah || ''),
       noCenter: String(row.noCenter || '-'),
-      namaStaf: String(row.namaStaf || '-'),
+      namaStaf: rawStaff,
+      normalizedStaffName: normStaff,
+      staffNik: row.staffNik ? normalizeSharedStaffNik(row.staffNik) : '',
+      branchKey: normalizeSamplingBranchKey(row.branchKey || meta?.branchKey || fallbackBranchKey),
       status: 'Naik PAR',
       jumlahOs: Math.max(0, Math.round(Number(row.jumlahOs) || 0)),
       hariTanggal: String(row.hariTanggal || '-'),
@@ -294,45 +585,106 @@ function serializeBundleToFirestoreItemsMap(
   bundle: SharedNaikParBundle
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
+  const metaBranch = normalizeSamplingBranchKey(bundle.meta?.branchKey);
   if (bundle.meta) {
     out[META_KEY] = {
-      branchKey: bundle.meta.branchKey,
-      publishedAtMs: bundle.meta.publishedAtMs,
-      publishedAtLabel: bundle.meta.publishedAtLabel,
-      publishedByName: bundle.meta.publishedByName,
-      publishedByRole: bundle.meta.publishedByRole,
-      transactionDateLabel: bundle.meta.transactionDateLabel,
-      payloadHash: bundle.meta.payloadHash,
+      branchKey: metaBranch,
+      publishedAtMs: Number(bundle.meta.publishedAtMs) || 0,
+      publishedAtLabel: String(bundle.meta.publishedAtLabel || ''),
+      publishedByName: String(bundle.meta.publishedByName || ''),
+      publishedByRole: String(bundle.meta.publishedByRole || ''),
+      transactionDateLabel: String(bundle.meta.transactionDateLabel || ''),
+      payloadHash: String(bundle.meta.payloadHash || ''),
       totalItems: bundle.items.length,
-      staffCount: bundle.meta.staffCount,
-      revision: bundle.meta.revision,
+      staffCount: Number(bundle.meta.staffCount) || 0,
+      revision: Number(bundle.meta.revision) || 1,
     };
   }
   for (let i = 0; i < bundle.items.length; i++) {
     const item = bundle.items[i];
     const key = item.safeKey || toSafeFirestoreMapKey(item.id, i);
     out[key] = {
-      id: item.id,
+      id: String(item.id || key),
       safeKey: key,
-      namaNasabah: item.namaNasabah,
-      noCenter: item.noCenter,
-      namaStaf: item.namaStaf,
+      namaNasabah: String(item.namaNasabah || ''),
+      noCenter: String(item.noCenter || '-'),
+      namaStaf: String(item.namaStaf || '-'),
+      normalizedStaffName:
+        item.normalizedStaffName || normalizeSharedStaffName(item.namaStaf),
+      staffNik: item.staffNik ? normalizeSharedStaffNik(item.staffNik) : '',
+      branchKey: normalizeSamplingBranchKey(item.branchKey || metaBranch),
       status: 'Naik PAR',
-      jumlahOs: item.jumlahOs,
-      hariTanggal: item.hariTanggal,
-      noId: item.noId,
-      kelompok: item.kelompok,
-      jenis: item.jenis,
-      keterangan: item.keterangan,
-      rtl: item.rtl,
-      publishedAtMs: item.publishedAtMs,
-      publishedAtLabel: item.publishedAtLabel,
-      updatedByName: item.updatedByName || '',
-      updatedAtMs: item.updatedAtMs || 0,
-      updatedAtLabel: item.updatedAtLabel || '',
+      jumlahOs: Math.max(0, Math.round(Number(item.jumlahOs) || 0)),
+      hariTanggal: String(item.hariTanggal || '-'),
+      noId: String(item.noId || ''),
+      kelompok: String(item.kelompok || ''),
+      jenis: String(item.jenis || ''),
+      keterangan: String(item.keterangan || ''),
+      rtl: String(item.rtl || ''),
+      publishedAtMs: Number(item.publishedAtMs) || 0,
+      publishedAtLabel: String(item.publishedAtLabel || ''),
+      updatedByName: item.updatedByName ? String(item.updatedByName) : '',
+      updatedAtMs: Number(item.updatedAtMs) || 0,
+      updatedAtLabel: item.updatedAtLabel ? String(item.updatedAtLabel) : '',
     };
   }
   return out;
+}
+
+async function ensureActiveCloudUser(forceRefreshToken = false) {
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+  if (!isOnline) return null;
+  try {
+    const user = await ensureFirebaseAuth({
+      allowAnonymous: true,
+      forceRefreshToken,
+    });
+    return user || auth.currentUser || null;
+  } catch {
+    return auth.currentUser || null;
+  }
+}
+
+async function writeBundleToFirestoreWithRetry(
+  bundle: SharedNaikParBundle
+): Promise<boolean> {
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+  if (!isOnline) return false;
+
+  const docRef = doc(db, FIRESTORE_COLLECTION, FIRESTORE_DOC_ID);
+  const itemsMap = serializeBundleToFirestoreItemsMap(bundle);
+
+  const attemptWrite = async (forceRefresh: boolean) => {
+    const user = await ensureActiveCloudUser(forceRefresh);
+    if (!user?.uid) {
+      throw new Error('Firebase Auth belum aktif');
+    }
+    await setDoc(docRef, {
+      items: itemsMap,
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  };
+
+  try {
+    await attemptWrite(false);
+    return true;
+  } catch (firstErr) {
+    console.warn(
+      '[Sampling] Percobaan pertama sinkron Naik PAR ke Firestore gagal, mencoba refresh sesi:',
+      firstErr
+    );
+    try {
+      await attemptWrite(true);
+      return true;
+    } catch (secondErr) {
+      console.warn(
+        '[Sampling] Sinkron Naik PAR ke Firestore gagal setelah retry, fallback lokal disimpan:',
+        secondErr
+      );
+      return false;
+    }
+  }
 }
 
 export interface PublishSharedNaikParResult {
@@ -351,6 +703,7 @@ export async function publishSharedNaikParToBranch(params: {
   publishedByRole: string;
   transactionDateLabel: string;
   previousRevision?: number;
+  staffDirectory?: StaffDirectoryLookupItem[];
 }): Promise<PublishSharedNaikParResult> {
   const normBranch = normalizeSamplingBranchKey(params.branchKey);
   const nowMs = Date.now();
@@ -359,7 +712,11 @@ export async function publishSharedNaikParToBranch(params: {
     params.findings,
     params.checkedTransfers,
     nowMs,
-    nowLabel
+    nowLabel,
+    {
+      branchKey: normBranch,
+      staffDirectory: params.staffDirectory,
+    }
   );
   const grouped = groupNaikParItemsByStaff(items);
   const staffGroupsCount = Object.keys(grouped).length;
@@ -385,29 +742,21 @@ export async function publishSharedNaikParToBranch(params: {
   // Always persist locally first so offline & same-device flows work immediately
   writeSharedNaikParLocal(normBranch, bundle);
 
-  const currentUser = auth.currentUser;
   const isOnline = typeof navigator === 'undefined' || navigator.onLine;
-  if (!currentUser || !isOnline) {
+  if (!isOnline) {
+    writePendingPublishBundle(bundle);
     return {
       ok: true,
       syncedToCloud: false,
       bundle,
       staffGroupsCount,
-      message: !isOnline
-        ? `Tersimpan lokal (${items.length} Naik PAR untuk ${staffGroupsCount} staf). Akan siap dibagikan saat koneksi online.`
-        : `Tersimpan lokal (${items.length} Naik PAR untuk ${staffGroupsCount} staf). Sesi cloud belum aktif.`,
+      message: `Tersimpan lokal (${items.length} Naik PAR untuk ${staffGroupsCount} staf). Akan otomatis tersinkron ke cloud saat online.`,
     };
   }
 
-  try {
-    const docRef = doc(db, FIRESTORE_COLLECTION, FIRESTORE_DOC_ID);
-    const itemsMap = serializeBundleToFirestoreItemsMap(bundle);
-    await setDoc(docRef, {
-      items: itemsMap,
-      updatedByUid: currentUser.uid,
-      updatedAt: serverTimestamp(),
-    });
-
+  const synced = await writeBundleToFirestoreWithRetry(bundle);
+  if (synced) {
+    writePendingPublishBundle(null);
     const cloudBundle: SharedNaikParBundle = {
       ...bundle,
       meta: bundle.meta ? { ...bundle.meta, syncSource: 'cloud' } : null,
@@ -419,17 +768,69 @@ export async function publishSharedNaikParToBranch(params: {
       syncedToCloud: true,
       bundle: cloudBundle,
       staffGroupsCount,
-      message: `${items.length} data Naik PAR berhasil dibagikan ke ${staffGroupsCount} staf cabang.`,
+      message: `${items.length} data Naik PAR berhasil dibagikan ke ${staffGroupsCount} staf cabang (sinkron PC & HP).`,
     };
+  }
+
+  writePendingPublishBundle(bundle);
+  return {
+    ok: true,
+    syncedToCloud: false,
+    bundle,
+    staffGroupsCount,
+    message: `Tersimpan lokal (${items.length} Naik PAR untuk ${staffGroupsCount} staf). Sinkronisasi cloud tertunda — akan dikirim ulang otomatis.`,
+  };
+}
+
+export async function flushPendingSharedNaikPar(
+  branchKey: string
+): Promise<SharedNaikParBundle | null> {
+  const pending = readPendingPublishBundle();
+  if (!pending || !pending.meta) return null;
+
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+  if (!isOnline) return null;
+
+  const synced = await writeBundleToFirestoreWithRetry(pending);
+  if (!synced) return null;
+
+  writePendingPublishBundle(null);
+  const normBranch = normalizeSamplingBranchKey(
+    pending.meta.branchKey || branchKey
+  );
+  const cloudBundle: SharedNaikParBundle = {
+    ...pending,
+    meta: { ...pending.meta, syncSource: 'cloud' },
+  };
+  writeSharedNaikParLocal(normBranch, cloudBundle);
+  return cloudBundle;
+}
+
+export async function fetchSharedNaikParFromCloud(
+  branchKey: string
+): Promise<SharedNaikParBundle | null> {
+  const normBranch = normalizeSamplingBranchKey(branchKey);
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+  if (!isOnline) return null;
+
+  const user = await ensureActiveCloudUser(false);
+  if (!user?.uid) return null;
+
+  try {
+    const docRef = doc(db, FIRESTORE_COLLECTION, FIRESTORE_DOC_ID);
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) return null;
+
+    const data = snap.data() as { items?: unknown } | undefined;
+    const parsed = parseBundleFromFirestoreItemsMap(data?.items, normBranch);
+    if (parsed.meta || parsed.items.length > 0) {
+      writeSharedNaikParLocal(normBranch, parsed);
+      return parsed;
+    }
+    return null;
   } catch (err) {
-    console.warn('[Sampling] Gagal sinkronisasi Naik PAR ke cloud, fallback lokal digunakan:', err);
-    return {
-      ok: true,
-      syncedToCloud: false,
-      bundle,
-      staffGroupsCount,
-      message: `Tersimpan lokal (${items.length} Naik PAR untuk ${staffGroupsCount} staf). Sinkronisasi cloud tertunda.`,
-    };
+    console.warn('[Sampling] Gagal mengambil data Naik PAR dari cloud:', err);
+    return null;
   }
 }
 
@@ -440,9 +841,20 @@ export async function updateSharedNaikParItemNotes(params: {
   keterangan: string;
   rtl: string;
   updatedByName: string;
-}): Promise<{ ok: boolean; syncedToCloud: boolean; updatedItem: SharedNaikParItem | null }> {
+  sourceBundle?: SharedNaikParBundle;
+}): Promise<{
+  ok: boolean;
+  syncedToCloud: boolean;
+  updatedItem: SharedNaikParItem | null;
+  bundle: SharedNaikParBundle | null;
+}> {
   const normBranch = normalizeSamplingBranchKey(params.branchKey);
-  const currentBundle = readSharedNaikParLocal(normBranch);
+  const localBundle = readSharedNaikParLocal(normBranch);
+  const currentBundle =
+    params.sourceBundle && params.sourceBundle.items.length > 0
+      ? mergeSharedNaikParBundles(localBundle, params.sourceBundle)
+      : localBundle;
+
   const nowMs = Date.now();
   const nowLabel = formatSamplingTimestamp(nowMs);
   const cleanKet = String(params.keterangan || '').trim().slice(0, 400);
@@ -466,10 +878,10 @@ export async function updateSharedNaikParItemNotes(params: {
   });
 
   if (!updatedItem) {
-    return { ok: false, syncedToCloud: false, updatedItem: null };
+    return { ok: false, syncedToCloud: false, updatedItem: null, bundle: null };
   }
 
-  const nextMeta = currentBundle.meta
+  const nextMeta: SharedNaikParMeta | null = currentBundle.meta
     ? {
         ...currentBundle.meta,
         payloadHash: buildNaikParPayloadHash(nextItems),
@@ -481,56 +893,74 @@ export async function updateSharedNaikParItemNotes(params: {
   };
   writeSharedNaikParLocal(normBranch, nextBundle);
 
-  const currentUser = auth.currentUser;
   const isOnline = typeof navigator === 'undefined' || navigator.onLine;
-  if (!currentUser || !isOnline) {
-    return { ok: true, syncedToCloud: false, updatedItem };
+  if (!isOnline) {
+    return { ok: true, syncedToCloud: false, updatedItem, bundle: nextBundle };
   }
 
-  try {
+  const targetItem = updatedItem as SharedNaikParItem;
+  const itemKey = targetItem.safeKey || toSafeFirestoreMapKey(targetItem.id, 0);
+  const serializedEntry = {
+    id: targetItem.id,
+    safeKey: itemKey,
+    namaNasabah: targetItem.namaNasabah,
+    noCenter: targetItem.noCenter,
+    namaStaf: targetItem.namaStaf,
+    normalizedStaffName:
+      targetItem.normalizedStaffName || normalizeSharedStaffName(targetItem.namaStaf),
+    staffNik: targetItem.staffNik ? normalizeSharedStaffNik(targetItem.staffNik) : '',
+    branchKey: normalizeSamplingBranchKey(targetItem.branchKey || normBranch),
+    status: 'Naik PAR',
+    jumlahOs: targetItem.jumlahOs,
+    hariTanggal: targetItem.hariTanggal,
+    noId: targetItem.noId,
+    kelompok: targetItem.kelompok,
+    jenis: targetItem.jenis,
+    keterangan: targetItem.keterangan,
+    rtl: targetItem.rtl,
+    publishedAtMs: targetItem.publishedAtMs,
+    publishedAtLabel: targetItem.publishedAtLabel,
+    updatedByName: cleanUpdater,
+    updatedAtMs: nowMs,
+    updatedAtLabel: nowLabel,
+  };
+
+  const attemptUpdate = async (forceRefresh: boolean) => {
+    const user = await ensureActiveCloudUser(forceRefresh);
+    if (!user?.uid) {
+      throw new Error('Firebase Auth belum aktif');
+    }
     const docRef = doc(db, FIRESTORE_COLLECTION, FIRESTORE_DOC_ID);
     const snap = await getDoc(docRef);
-    const targetItem = updatedItem as SharedNaikParItem;
-    const itemKey = targetItem.safeKey || toSafeFirestoreMapKey(targetItem.id, 0);
-    const serializedEntry = {
-      id: targetItem.id,
-      safeKey: itemKey,
-      namaNasabah: targetItem.namaNasabah,
-      noCenter: targetItem.noCenter,
-      namaStaf: targetItem.namaStaf,
-      status: 'Naik PAR',
-      jumlahOs: targetItem.jumlahOs,
-      hariTanggal: targetItem.hariTanggal,
-      noId: targetItem.noId,
-      kelompok: targetItem.kelompok,
-      jenis: targetItem.jenis,
-      keterangan: targetItem.keterangan,
-      rtl: targetItem.rtl,
-      publishedAtMs: targetItem.publishedAtMs,
-      publishedAtLabel: targetItem.publishedAtLabel,
-      updatedByName: cleanUpdater,
-      updatedAtMs: nowMs,
-      updatedAtLabel: nowLabel,
-    };
-
     if (snap.exists()) {
       await updateDoc(docRef, {
         [`items.${itemKey}`]: serializedEntry,
-        updatedByUid: currentUser.uid,
+        updatedByUid: user.uid,
         updatedAt: serverTimestamp(),
       });
     } else {
       await setDoc(docRef, {
         items: serializeBundleToFirestoreItemsMap(nextBundle),
-        updatedByUid: currentUser.uid,
+        updatedByUid: user.uid,
         updatedAt: serverTimestamp(),
       });
     }
+  };
 
-    return { ok: true, syncedToCloud: true, updatedItem };
-  } catch (err) {
-    console.warn('[Sampling] Gagal menyimpan update catatan Naik PAR ke cloud, tersimpan lokal:', err);
-    return { ok: true, syncedToCloud: false, updatedItem };
+  try {
+    await attemptUpdate(false);
+    return { ok: true, syncedToCloud: true, updatedItem, bundle: nextBundle };
+  } catch {
+    try {
+      await attemptUpdate(true);
+      return { ok: true, syncedToCloud: true, updatedItem, bundle: nextBundle };
+    } catch (err) {
+      console.warn(
+        '[Sampling] Gagal menyimpan update catatan Naik PAR ke cloud, tersimpan lokal:',
+        err
+      );
+      return { ok: true, syncedToCloud: false, updatedItem, bundle: nextBundle };
+    }
   }
 }
 
@@ -544,10 +974,21 @@ export function subscribeSharedNaikParCloud(
   return onSnapshot(
     docRef,
     (snap) => {
-      if (!snap.exists()) return;
+      if (!snap.exists()) {
+        return;
+      }
       const data = snap.data() as { items?: unknown } | undefined;
       const parsed = parseBundleFromFirestoreItemsMap(data?.items, normBranch);
       if (parsed.meta || parsed.items.length > 0) {
+        const pending = readPendingPublishBundle();
+        if (
+          pending?.meta &&
+          parsed.meta &&
+          pending.meta.publishedAtMs > parsed.meta.publishedAtMs
+        ) {
+          // Local device has a newer queued publish waiting to flush
+          return;
+        }
         writeSharedNaikParLocal(normBranch, parsed);
         onUpdate(parsed);
       }

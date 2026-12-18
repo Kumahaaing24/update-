@@ -62,12 +62,14 @@ import {
   buildNaikParPayloadHash,
   publishSharedNaikParToBranch,
   type SharedNaikParBundle,
+  type StaffDirectoryLookupItem,
 } from './utils/sharedNaikParSync';
 
 export interface SamplingModuleProps {
   branchKey?: string;
   publisherName?: string;
   publisherRole?: string;
+  staffDirectory?: StaffDirectoryLookupItem[];
   sharedNaikParBundle?: SharedNaikParBundle;
   onSharedNaikParPublished?: (bundle: SharedNaikParBundle) => void;
   onNotify?: (
@@ -136,6 +138,7 @@ export default function SamplingModule({
   branchKey = 'default_branch',
   publisherName = 'Manajer Cabang',
   publisherRole = '',
+  staffDirectory,
   sharedNaikParBundle,
   onSharedNaikParPublished,
   onNotify,
@@ -1180,9 +1183,17 @@ export default function SamplingModule({
     return lastPublishMeta;
   }, [lastPublishMeta, sharedNaikParBundle]);
 
+  const isCurrentNaikParPendingCloud = Boolean(
+    activeNaikParFindings.length > 0 &&
+      effectivePublishMeta &&
+      effectivePublishMeta.syncSource === 'local' &&
+      effectivePublishMeta.payloadHash === currentNaikParHash
+  );
+
   const isCurrentNaikParAlreadySent = Boolean(
     activeNaikParFindings.length > 0 &&
       effectivePublishMeta &&
+      effectivePublishMeta.syncSource === 'cloud' &&
       effectivePublishMeta.payloadHash === currentNaikParHash
   );
 
@@ -1206,6 +1217,7 @@ export default function SamplingModule({
         publishedByRole: publisherRole,
         transactionDateLabel: transactionDateInfo.label,
         previousRevision: sharedNaikParBundle?.meta?.revision || 0,
+        staffDirectory,
       });
 
       if (res.ok && res.bundle.meta) {
@@ -1226,7 +1238,7 @@ export default function SamplingModule({
             ? 'Kenaikan PAR Dibagikan ke Staf'
             : 'Kenaikan PAR Tersimpan Lokal',
           res.message,
-          res.syncedToCloud ? 'success' : 'info'
+          res.syncedToCloud ? 'success' : 'warning'
         );
       }
     } finally {
@@ -1243,6 +1255,7 @@ export default function SamplingModule({
     publisherRole,
     transactionDateInfo.label,
     sharedNaikParBundle,
+    staffDirectory,
     onSharedNaikParPublished,
     onNotify,
   ]);
@@ -1296,9 +1309,11 @@ export default function SamplingModule({
                     <span>
                       {isPublishingNaikPar
                         ? 'Mengirim...'
-                        : effectivePublishMeta
-                          ? `Bagikan Pembaruan (${activeNaikParFindings.length})`
-                          : `Bagikan ke Staf (${activeNaikParFindings.length})`}
+                        : isCurrentNaikParPendingCloud
+                          ? `Kirim ke Cloud (${activeNaikParFindings.length})`
+                          : effectivePublishMeta
+                            ? `Bagikan Pembaruan (${activeNaikParFindings.length})`
+                            : `Bagikan ke Staf (${activeNaikParFindings.length})`}
                     </span>
                   </>
                 )}
@@ -1331,8 +1346,10 @@ export default function SamplingModule({
               >
                 <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={2} />
                 {isCurrentNaikParAlreadySent
-                  ? 'Naik PAR Terkirim'
-                  : 'Ada Perubahan Belum Dibagikan'}
+                  ? 'Naik PAR Terkirim ke Cloud'
+                  : isCurrentNaikParPendingCloud
+                    ? 'Tersimpan Lokal · Belum Sinkron Cloud'
+                    : 'Ada Perubahan Belum Dibagikan'}
               </span>
               <span className="tabular-nums font-medium text-slate-700">
                 Terakhir kirim: <strong>{effectivePublishMeta.publishedAtLabel}</strong>
