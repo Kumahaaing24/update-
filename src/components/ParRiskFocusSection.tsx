@@ -490,8 +490,7 @@ export function ParRiskFocusSection({
 
       {!ctapRisk.hasData ? (
         <div className="rounded-xl bg-slate-50 border border-slate-200 p-5 text-center text-xs sm:text-sm text-slate-500">
-          Data peta PAR belum tersedia untuk cakupan{' '}
-          <strong>{scopeLabel}</strong>.
+          Data belum tersedia
         </div>
       ) : (
         <>

@@ -353,7 +353,7 @@ export function TeamRadarSection({
     if (!topPointStaff && !bestOsReductionStaff) {
       return (
         <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-500 text-center">
-          Belum ada data kinerja staf yang tercatat.
+          Data belum tersedia
         </div>
       );
     }

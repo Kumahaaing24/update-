@@ -485,7 +485,7 @@ export function ParRootCauseSection({
 
       {!rootCause.hasData ? (
         <div className="rounded-xl bg-slate-50 border border-slate-200 p-5 text-center text-xs sm:text-sm text-slate-500">
-          {rootCause.conclusionText}
+          Data belum tersedia
         </div>
       ) : (
         <>

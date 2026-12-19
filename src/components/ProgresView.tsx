@@ -2439,13 +2439,10 @@ export function ProgresView({
           <div className="space-y-5">
             {tahunanData.staffList.length === 0 ? (
               !annualProgressData?.fileName ? (
-                <div className="rounded-2xl bg-[#004d4d] text-white p-8 text-center space-y-2 shadow-sm">
+                <div className="rounded-2xl bg-[#004d4d] text-white p-8 text-center shadow-sm">
                   <div className="text-base font-extrabold">
-                    Posisi Akhir Cabang
+                    Posisi Akhir Cabang belum tersedia
                   </div>
-                  <p className="text-xs sm:text-sm text-teal-100/90 max-w-md mx-auto">
-                    Belum ada data Posisi Akhir Cabang dari sheet SPL pada file Progres Tahunan. Silakan unggah file Progres Tahunan pada menu Pengaturan → Upload Data.
-                  </p>
                 </div>
               ) : null
             ) : (
@@ -2880,9 +2877,9 @@ export function ProgresView({
                     colSpan={Math.max(activeCols.length, 1)}
                     className="py-8 text-center text-slate-400"
                   >
-                    {isUsingAnnualRekapStaf
-                      ? `Belum ada data sheet ${annualRekapStafSource.sheetLabel} dari file Progres Tahunan. Silakan unggah file Progres Tahunan pada tab Upload Progres Tahunan.`
-                      : `Belum ada data sheet ${period}. Silakan unggah file Excel laporan atau muat contoh data.`}
+                    {baseRekapRows.length > 0 && searchQuery.trim()
+                      ? 'Tidak ada data yang sesuai filter.'
+                      : 'Data belum tersedia'}
                   </td>
                 </tr>
               ) : (

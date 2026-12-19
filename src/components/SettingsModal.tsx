@@ -3247,13 +3247,13 @@ export function SettingsModal({
                             </div>
                             {excelData.sharedAtLabel ? (
                               <div className="text-[#0f5c63] font-semibold">
-                                Terakhir dibagikan ke semua staf:{' '}
+                                Terakhir dikirim ke semua:{' '}
                                 <strong>{excelData.sharedAtLabel}</strong>
                               </div>
                             ) : (
                               <div>
                                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]">
-                                  Belum dibagikan ke staf
+                                  Belum dikirim ke semua
                                 </span>
                               </div>
                             )}
@@ -3292,8 +3292,8 @@ export function SettingsModal({
                               <Send className="w-4 h-4 shrink-0" />
                               <span>
                                 {isBroadcastingResults
-                                  ? 'Membagikan...'
-                                  : 'Bagikan ke Staf'}
+                                  ? 'Mengirim...'
+                                  : 'Kirim Ke Semua'}
                               </span>
                             </button>
                           )}
@@ -3317,7 +3317,7 @@ export function SettingsModal({
                             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                             <div className="min-w-0 space-y-1">
                               <div className="text-xs font-bold text-rose-800">
-                                Gagal Membagikan Hasil
+                                Gagal Mengirim Data
                               </div>
                               <div className="text-[11px] font-mono text-rose-700 break-words select-text leading-relaxed">
                                 {broadcastError}
@@ -3329,11 +3329,7 @@ export function SettingsModal({
                         {confirmClearExcel && (
                           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
                             <div className="text-xs font-semibold text-rose-900 leading-relaxed">
-                              Hapus data file Excel/CSV Progres Berjalan dan laporan turunan file
-                              tersebut (sheet cabang, status checklist ADM/Monitoring,
-                              dan log penyelesaian)? Data Progres Tahunan, inputan menu Target, Daftar
-                              Staf, email Google, kode akses cabang, dan sesi login
-                              aktif tetap aman dan tidak terhapus.
+                              Hapus data Progres Bulanan?
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
                               <button
@@ -3416,13 +3412,13 @@ export function SettingsModal({
                               </div>
                               {annualProgressData.sharedAtLabel ? (
                                 <div className="text-[#0f5c63] font-semibold">
-                                  Terakhir dibagikan ke semua staf:{' '}
+                                  Terakhir dikirim ke semua:{' '}
                                   <strong>{annualProgressData.sharedAtLabel}</strong>
                                 </div>
                               ) : (
                                 <div>
                                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]">
-                                    Belum dibagikan ke staf
+                                    Belum dikirim ke semua
                                   </span>
                                 </div>
                               )}
@@ -3507,8 +3503,8 @@ export function SettingsModal({
                               <Send className="w-4 h-4 shrink-0" />
                               <span>
                                 {isBroadcastingResults
-                                  ? 'Membagikan...'
-                                  : 'Bagikan ke Staf'}
+                                  ? 'Mengirim...'
+                                  : 'Kirim Ke Semua'}
                               </span>
                             </button>
                           )}
@@ -3535,7 +3531,7 @@ export function SettingsModal({
                             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                             <div className="min-w-0 space-y-1">
                               <div className="text-xs font-bold text-rose-800">
-                                Gagal Membagikan Hasil
+                                Gagal Mengirim Data
                               </div>
                               <div className="text-[11px] font-mono text-rose-700 break-words select-text leading-relaxed">
                                 {broadcastError}
@@ -3547,7 +3543,7 @@ export function SettingsModal({
                         {confirmClearAnnual && onClearAnnualProgressData && (
                           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
                             <div className="text-xs font-semibold text-rose-900 leading-relaxed">
-                              Hapus data rekap Progres Tahunan (JANUARI–DESEMBER)? Data Progres Berjalan, Target, Daftar Staf, dan pengaturan cabang lainnya tetap aman dan tidak terpengaruh.
+                              Hapus Progres Tahunan?
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
                               <button

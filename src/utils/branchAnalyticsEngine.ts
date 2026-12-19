@@ -1081,7 +1081,7 @@ export function computeBranchAnalysis({
 
   const executiveNarrative = hasExcelData
     ? healthDirectiveMap[healthStatus]
-    : 'Belum ada data laporan aktif yang dimuat. Unggah laporan cabang lewat menu Pengaturan biar langsung kelihatan kondisi cabang & langkah lapangannya.';
+    : 'Data belum tersedia';
 
   // Block 2: Plan (Lain-Lain) vs Realization (Excel)
   const scopedPlans = isBranchScope

@@ -460,10 +460,8 @@ export function DetailParBulananSection({
             </h2>
           </div>
         </div>
-        <div className="rounded-xl bg-slate-50 border border-slate-200 p-5 text-center text-xs text-slate-500">
-          {lockedStaffMode && rawStaffRows.length > 0
-            ? `Data analisis PAR atas nama ${staffFilterName || 'Anda'} belum ditemukan pada sheet CTAP.`
-            : 'Data analisis PAR pada sheet CTAP belum tersedia. Silakan unggah file Excel laporan cabang terbaru melalui menu Pengaturan.'}
+        <div className="rounded-xl bg-slate-50 border border-slate-200 p-5 text-center text-xs sm:text-sm text-slate-500">
+          Data belum tersedia
         </div>
       </div>
     );

@@ -30,8 +30,7 @@ export function DynamicExcelRangeTable({
   if (extracted.activeColumns.length === 0) {
     return (
       <div className="py-10 px-4 text-center text-xs text-slate-500">
-        {emptyMessage ||
-          `Tidak ada kolom dengan judul (header) aktif pada sheet "${extracted.sheetName}" rentang ${extracted.startCol}–${extracted.endCol} (Baris Header ${extracted.headerRow}).`}
+        {emptyMessage || 'Data belum tersedia'}
       </div>
     );
   }
@@ -72,8 +71,7 @@ export function DynamicExcelRangeTable({
               colSpan={extracted.activeColumns.length}
               className="py-8 px-4 text-center text-slate-400"
             >
-              {emptyMessage ||
-                `Tidak ada data pada sheet "${extracted.sheetName}" untuk ditampilkan.`}
+              {emptyMessage || 'Data belum tersedia'}
             </td>
           </tr>
         ) : (

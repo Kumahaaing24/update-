@@ -289,8 +289,8 @@ export function WeeklyParTrafficChart({
       </div>
 
       {!traffic.hasDatedRows ? (
-        <div className="rounded-xl bg-slate-50 border border-slate-200 p-5 text-center text-xs text-slate-500">
-          {traffic.summaryText}
+        <div className="rounded-xl bg-slate-50 border border-slate-200 p-5 text-center text-xs sm:text-sm text-slate-500">
+          Data belum tersedia
         </div>
       ) : (
         <div className="space-y-3">

@@ -647,7 +647,9 @@ export function ParView({
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-10 text-center text-slate-400">
-                    Tidak ada data PAR yang sesuai.
+                    {mappedRows.length === 0
+                      ? 'Data belum tersedia'
+                      : 'Tidak ada data PAR yang sesuai.'}
                   </td>
                 </tr>
               ) : (

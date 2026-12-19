@@ -324,6 +324,7 @@ const EMPTY_PUBLISHED_EXCEL_META: PublishedExcelMetaSnapshot = {
 
 function readInitialUnsharedExcelDraft(): {
   pending: boolean;
+  createdAtMs: number;
   publishedMeta: PublishedExcelMetaSnapshot;
 } {
   try {
@@ -331,21 +332,25 @@ function readInitialUnsharedExcelDraft(): {
     if (!raw) {
       return {
         pending: false,
+        createdAtMs: 0,
         publishedMeta: { ...EMPTY_PUBLISHED_EXCEL_META },
       };
     }
     if (raw === '1') {
       return {
         pending: true,
+        createdAtMs: 0,
         publishedMeta: { ...EMPTY_PUBLISHED_EXCEL_META },
       };
     }
     const parsed = JSON.parse(raw) as {
       pending?: boolean;
+      createdAtMs?: number;
       publishedMeta?: Partial<PublishedExcelMetaSnapshot>;
     } | null;
     return {
       pending: Boolean(parsed?.pending),
+      createdAtMs: Number(parsed?.createdAtMs || 0) || 0,
       publishedMeta: {
         fileName: String(parsed?.publishedMeta?.fileName || ''),
         uploadedAt: String(parsed?.publishedMeta?.uploadedAt || ''),
@@ -358,6 +363,7 @@ function readInitialUnsharedExcelDraft(): {
   } catch {
     return {
       pending: false,
+      createdAtMs: 0,
       publishedMeta: { ...EMPTY_PUBLISHED_EXCEL_META },
     };
   }
@@ -1110,6 +1116,8 @@ export default function App() {
   const userModifiedExcelInSessionRef = useRef<boolean>(false);
   const userModifiedAnnualInSessionRef = useRef<boolean>(false);
   const hasUnsharedAnnualDraftRef = useRef<boolean>(false);
+  const localAnnualDraftCreatedAtMsRef = useRef<number>(0);
+  const lastSeenAnnualShareRevisionRef = useRef<number>(0);
   const [offlineStorageMeta, setOfflineStorageMeta] =
     useState<OfflineStorageMeta | null>(() => readOfflineMetaFromLocalStorage());
   const [isHydratingOfflineVault, setIsHydratingOfflineVault] =
@@ -1326,12 +1334,22 @@ export default function App() {
   isLoggedOutRef.current = isLoggedOut;
   const initialDraftState = readInitialUnsharedExcelDraft();
   const hasUnsharedExcelDraftRef = useRef<boolean>(initialDraftState.pending);
+  const localExcelDraftCreatedAtMsRef = useRef<number>(
+    initialDraftState.createdAtMs
+  );
   const lastPublishedExcelMetaRef = useRef<PublishedExcelMetaSnapshot>(
     initialDraftState.publishedMeta
   );
   const canKeepLocalDraftRef = useRef<boolean>(false);
   canKeepLocalDraftRef.current = Boolean(
-    isCloudAdmin || isMsaFsaCloudDelegate || !cloudUser
+    isCloudAdmin ||
+      isMsaFsaCloudDelegate ||
+      isBranchManagerCloudMember ||
+      isAsmenProfile(profile) ||
+      isMsaOrFsaProfile(profile) ||
+      isManagerTitlePosition(profile.position) ||
+      isManagerTitlePosition(profile.role) ||
+      !cloudUser
   );
   const lastSeenShareRevisionRef = useRef<number>((() => {
     try {
@@ -3059,9 +3077,13 @@ export default function App() {
     }
     const cleanNik = String(profile.nik || '').trim();
     const cleanName = String(profile.name || '').trim();
-    const fallbackNames = matchedActiveStaffEntry?.name
-      ? [matchedActiveStaffEntry.name]
-      : [];
+    const fallbackNames = Array.from(
+      new Set(
+        [matchedActiveStaffEntry?.name, profile.assignedStaff]
+          .map((n) => String(n || '').trim())
+          .filter((n) => Boolean(n) && n.toUpperCase() !== 'ALL')
+      )
+    );
     if (!cleanNik || cleanNik === '-' || (!cleanName && fallbackNames.length === 0)) {
       return;
     }
@@ -3077,10 +3099,11 @@ export default function App() {
     isPrimaryBootstrapAdmin,
     profile.nik,
     profile.name,
+    profile.assignedStaff,
     matchedActiveStaffEntry,
   ]);
 
-  // 3a. Real-Time Sync branchSheets/* & PROGRES_TAHUNAN (mendukung Google Auth + Kode Akses)
+  // 3a. Real-Time Sync branchSheets/* & PROGRES_TAHUNAN (mendukung Google Auth + Kode Akses; dua arah untuk semua role termasuk Manajer)
   useEffect(() => {
     if (isLoggedOut || !activeSyncAuthUid) return;
 
@@ -3094,11 +3117,37 @@ export default function App() {
         onSnapshot(
           doc(db, 'branchSheets', docId),
           (snap) => {
+            const snapData = snap.exists() ? snap.data() : null;
+            const snapUpdatedByUid =
+              snapData && typeof snapData.updatedByUid === 'string'
+                ? snapData.updatedByUid
+                : '';
+            const snapUpdatedAtMs = snapData
+              ? timestampToMs(snapData.updatedAt)
+              : 0;
+            const isNewerRemoteSheetPublish =
+              !snap.metadata.fromCache &&
+              Boolean(snapUpdatedByUid) &&
+              snapUpdatedByUid !== activeSyncAuthUid &&
+              (localExcelDraftCreatedAtMsRef.current === 0 ||
+                snapUpdatedAtMs === 0 ||
+                snapUpdatedAtMs > localExcelDraftCreatedAtMsRef.current);
+
             if (
               hasUnsharedExcelDraftRef.current &&
               canKeepLocalDraftRef.current
             ) {
-              return;
+              if (isNewerRemoteSheetPublish) {
+                hasUnsharedExcelDraftRef.current = false;
+                localExcelDraftCreatedAtMsRef.current = 0;
+                try {
+                  localStorage.removeItem(UNSHARED_EXCEL_DRAFT_STORAGE_KEY);
+                } catch {
+                  // ignore storage errors
+                }
+              } else {
+                return;
+              }
             }
             if (!snap.exists()) {
               // Jangan pernah menghapus data lokal yang sudah tersimpan jika snapshot berasal dari cache/offline
@@ -3165,16 +3214,37 @@ export default function App() {
       );
     });
 
-    // b2. branchSheets/PROGRES_TAHUNAN (data rekap progres tahunan antar-bulan, terpisah dari Progres Berjalan)
+    // b2. branchSheets/PROGRES_TAHUNAN (data rekap progres tahunan antar-bulan, terpisah dari Progres Berjalan; dua arah untuk semua role termasuk Manajer)
     unsubs.push(
       onSnapshot(
         doc(db, 'branchSheets', ANNUAL_PROGRESS_DOC_ID),
         (snap) => {
+          const snapData = snap.exists() ? snap.data() : null;
+          const snapUpdatedByUid =
+            snapData && typeof snapData.updatedByUid === 'string'
+              ? snapData.updatedByUid
+              : '';
+          const snapUpdatedAtMs = snapData
+            ? timestampToMs(snapData.updatedAt)
+            : 0;
+          const isNewerRemoteAnnualPublish =
+            !snap.metadata.fromCache &&
+            Boolean(snapUpdatedByUid) &&
+            snapUpdatedByUid !== activeSyncAuthUid &&
+            (localAnnualDraftCreatedAtMsRef.current === 0 ||
+              snapUpdatedAtMs === 0 ||
+              snapUpdatedAtMs > localAnnualDraftCreatedAtMsRef.current);
+
           if (
             hasUnsharedAnnualDraftRef.current &&
             canKeepLocalDraftRef.current
           ) {
-            return;
+            if (isNewerRemoteAnnualPublish) {
+              hasUnsharedAnnualDraftRef.current = false;
+              localAnnualDraftCreatedAtMsRef.current = 0;
+            } else {
+              return;
+            }
           }
           if (!snap.exists()) {
             if (
@@ -3215,6 +3285,32 @@ export default function App() {
               savedAtMs: nowMs,
               savedAtLabel: formatOfflineTimestamp(nowMs),
             });
+            const incomingAnnualRev = Number(parsed.shareRevision || 0);
+            if (
+              incomingAnnualRev > 0 &&
+              incomingAnnualRev > lastSeenAnnualShareRevisionRef.current
+            ) {
+              lastSeenAnnualShareRevisionRef.current = incomingAnnualRev;
+              if (
+                !snap.metadata.fromCache &&
+                snapUpdatedByUid &&
+                snapUpdatedByUid !== activeSyncAuthUid
+              ) {
+                emitRichNotificationRef.current({
+                  kind: 'info',
+                  badge: 'PROGRES TAHUNAN',
+                  title: parsed.sharedByName
+                    ? `Progres Tahunan dari ${parsed.sharedByName}`
+                    : 'Pembaruan Progres Tahunan',
+                  message: `${parsed.fileName} dikirim ${
+                    parsed.sharedAtLabel || parsed.uploadedAt || 'baru saja'
+                  }.`,
+                  tag: `mybranch-annual-share-${incomingAnnualRev}`,
+                  actionLabel: 'Lihat Progres',
+                  targetView: 'progres',
+                });
+              }
+            }
           }
         },
         (error) => {
@@ -3843,11 +3939,34 @@ export default function App() {
           : lastPublishedExcelMetaRef.current.lastUpdate,
       };
 
+      const isNewerRemoteSharePublish =
+        typeof incomingShareRev === 'number' &&
+        incomingShareRev > 0 &&
+        Boolean(currentUid) &&
+        data.updatedByUid !== currentUid &&
+        incomingShareRev >
+          Math.max(
+            lastSeenShareRevisionRef.current,
+            localExcelDraftCreatedAtMsRef.current
+          );
+
+      if (isNewerRemoteSharePublish && hasUnsharedExcelDraftRef.current) {
+        hasUnsharedExcelDraftRef.current = false;
+        localExcelDraftCreatedAtMsRef.current = 0;
+        try {
+          localStorage.removeItem(UNSHARED_EXCEL_DRAFT_STORAGE_KEY);
+        } catch {
+          // ignore storage errors
+        }
+        setAdmSyncEpoch((prev) => prev + 1);
+      }
+
       const preserveLocalDraft =
         hasUnsharedExcelDraftRef.current && canKeepLocalDraftRef.current;
 
       if (!canKeepLocalDraftRef.current && hasUnsharedExcelDraftRef.current) {
         hasUnsharedExcelDraftRef.current = false;
+        localExcelDraftCreatedAtMsRef.current = 0;
         try {
           localStorage.removeItem(UNSHARED_EXCEL_DRAFT_STORAGE_KEY);
         } catch {
@@ -3973,8 +4092,10 @@ export default function App() {
           emitRichNotificationRef.current({
             kind: 'info',
             badge: 'PEMBARUAN DATA',
-            title: 'Hasil Laporan Baru dari Manajer',
-            message: `${fileLabel} dibagikan ${timeLabel}.`,
+            title: incomingSharedBy
+              ? `Pembaruan Laporan dari ${incomingSharedBy}`
+              : 'Pembaruan Laporan Cabang',
+            message: `${fileLabel} dikirim ${timeLabel}.`,
             tag: `mybranch-share-${incomingShareRev}`,
             actionLabel: 'Lihat Progres',
             targetView: 'progres',
@@ -5551,12 +5672,15 @@ export default function App() {
           lastUpdate: `Pratinjau Lokal ${timeStr}`,
         };
 
+        const draftCreatedAtMs = Date.now();
         hasUnsharedExcelDraftRef.current = true;
+        localExcelDraftCreatedAtMsRef.current = draftCreatedAtMs;
         try {
           localStorage.setItem(
             UNSHARED_EXCEL_DRAFT_STORAGE_KEY,
             JSON.stringify({
               pending: true,
+              createdAtMs: draftCreatedAtMs,
               publishedMeta: lastPublishedExcelMetaRef.current,
             })
           );
@@ -5609,7 +5733,7 @@ export default function App() {
 
         showToast(
           'Pratinjau Lokal Tersimpan',
-          `File "${file.name}" (${sheetCount} sheet) siap diperiksa di perangkat Anda.${carryoverInfo} Klik "Bagikan ke Staf" untuk mengirim ke semua staf.`
+          `File "${file.name}" (${sheetCount} sheet) siap diperiksa di perangkat Anda.${carryoverInfo} Klik "Kirim Ke Semua" untuk mengirim ke seluruh akun cabang.`
         );
       } catch (err) {
         console.error(err);
@@ -5650,6 +5774,7 @@ export default function App() {
 
         userModifiedAnnualInSessionRef.current = true;
         hasUnsharedAnnualDraftRef.current = true;
+        localAnnualDraftCreatedAtMsRef.current = Date.now();
         offlineVaultHydratedRef.current = true;
         setBroadcastError(null);
         setAnnualProgressData(parsed);
@@ -5679,7 +5804,7 @@ export default function App() {
 
         showToast(
           'Progres Tahunan Terbaca',
-          `File "${file.name}" siap dianalisa tanpa menimpa Progres Berjalan. ${summaryText} Klik "Bagikan ke Staf" agar staf juga dapat melihatnya.`
+          `File "${file.name}" siap dianalisa tanpa menimpa Progres Berjalan. ${summaryText} Klik "Kirim Ke Semua" agar seluruh akun cabang dapat melihatnya.`
         );
       } catch (err) {
         console.error(err);
@@ -5698,6 +5823,7 @@ export default function App() {
     const emptyAnnual = createEmptyAnnualProgressData();
     userModifiedAnnualInSessionRef.current = true;
     hasUnsharedAnnualDraftRef.current = false;
+    localAnnualDraftCreatedAtMsRef.current = 0;
     setAnnualProgressData(emptyAnnual);
     try {
       localStorage.removeItem('mybranch_annual_progress_v1');
@@ -5715,9 +5841,17 @@ export default function App() {
       try {
         await ensureFirebaseAuth({ allowAnonymous: true });
         if (!isPrimaryBootstrapAdmin) {
+          const fallbackNames = Array.from(
+            new Set(
+              [matchedActiveStaffEntry?.name, profile.assignedStaff]
+                .map((n) => String(n || '').trim())
+                .filter((n) => Boolean(n) && n.toUpperCase() !== 'ALL')
+            )
+          );
           await ensureDelegateSessionInCloud({
             nik: profile.nik,
             name: profile.name,
+            fallbackNames,
           });
         }
         await deleteAnnualProgressInCloud();
@@ -5740,7 +5874,7 @@ export default function App() {
     if (!hasOperationalData && !hasAnnualData) {
       showToast(
         'Belum Ada Data Laporan',
-        'Unggah file Progres Berjalan atau Progres Tahunan terlebih dahulu sebelum membagikan hasil ke staf.',
+        'Unggah file Progres Berjalan atau Progres Tahunan terlebih dahulu sebelum mengirim ke semua akun.',
         'warning'
       );
       return;
@@ -5749,7 +5883,7 @@ export default function App() {
     if (!isActiveRoleShareCapable) {
       showToast(
         'Akses Terbatas',
-        'Hanya akun Manajer, MSA/FSA, atau Asmen yang dapat membagikan pembaruan data ke seluruh staf.',
+        'Hanya akun Manajer, MSA/FSA, atau Asmen yang dapat mengirim pembaruan data ke seluruh akun cabang.',
         'warning'
       );
       return;
@@ -5758,7 +5892,7 @@ export default function App() {
     if (!navigator.onLine) {
       showToast(
         'Koneksi Internet Diperlukan',
-        'Aktifkan koneksi internet Anda untuk membagikan pembaruan data ke seluruh staf.',
+        'Aktifkan koneksi internet Anda untuk mengirim pembaruan data ke seluruh akun cabang.',
         'warning'
       );
       return;
@@ -5772,18 +5906,23 @@ export default function App() {
       if (!activeUid) {
         throw Object.assign(
           new Error(
-            'Sesi sinkronisasi cloud belum aktif. Periksa koneksi internet lalu coba Bagikan ke Staf kembali.'
+            'Sesi sinkronisasi cloud belum aktif. Periksa koneksi internet lalu coba Kirim Ke Semua kembali.'
           ),
           { code: 'auth/unauthenticated' }
         );
       }
       if (!isPrimaryBootstrapAdmin) {
+        const fallbackNames = Array.from(
+          new Set(
+            [matchedActiveStaffEntry?.name, profile.assignedStaff]
+              .map((n) => String(n || '').trim())
+              .filter((n) => Boolean(n) && n.toUpperCase() !== 'ALL')
+          )
+        );
         await ensureDelegateSessionInCloud({
           nik: profile.nik,
           name: profile.name,
-          fallbackNames: matchedActiveStaffEntry?.name
-            ? [matchedActiveStaffEntry.name]
-            : [],
+          fallbackNames,
         });
       }
       const sharedAtLabel = formatUploadDateTime();
@@ -5991,6 +6130,7 @@ export default function App() {
 
       if (hasOperationalData && operationalSharedOk) {
         hasUnsharedExcelDraftRef.current = false;
+        localExcelDraftCreatedAtMsRef.current = 0;
         lastSeenShareRevisionRef.current = shareRevision;
         lastPublishedExcelMetaRef.current = {
           fileName: nextExcel.fileName,
@@ -6022,6 +6162,8 @@ export default function App() {
 
       if (nextAnnual && annualSharedOk) {
         hasUnsharedAnnualDraftRef.current = false;
+        localAnnualDraftCreatedAtMsRef.current = 0;
+        lastSeenAnnualShareRevisionRef.current = shareRevision;
         setAnnualProgressData(nextAnnual);
         try {
           localStorage.setItem(
@@ -6059,14 +6201,14 @@ export default function App() {
         .join(' & ');
 
       showToast(
-        'Hasil Dibagikan ke Semua Staf',
-        `Pembaruan laporan ${sharedNames} (${sharedAtLabel}) telah dikirim ke aplikasi seluruh staf.${carryoverMsg}`
+        'Data Terkirim Ke Semua',
+        `Pembaruan laporan ${sharedNames} (${sharedAtLabel}) telah dikirim ke semua akun cabang termasuk Manajer & seluruh staf.${carryoverMsg}`
       );
     } catch (err) {
       console.error(err);
       const detailMessage = formatFirebaseErrorForDisplay(err);
       setBroadcastError(detailMessage);
-      showToast('Gagal Membagikan Hasil', detailMessage, 'error');
+      showToast('Gagal Mengirim Data', detailMessage, 'error');
     } finally {
       setIsBroadcastingResults(false);
     }
@@ -6196,6 +6338,7 @@ export default function App() {
     reminderKeyShownRef.current = '';
     lastSeenShareRevisionRef.current = 0;
     hasUnsharedExcelDraftRef.current = false;
+    localExcelDraftCreatedAtMsRef.current = 0;
     lastPublishedExcelMetaRef.current = { ...EMPTY_PUBLISHED_EXCEL_META };
     setExcelData(nextExcel);
     setProfile(nextProfile);

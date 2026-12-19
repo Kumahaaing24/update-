@@ -884,6 +884,8 @@ export function PencairanView({
                           Tampilkan Semua Minggu
                         </button>
                       </div>
+                    ) : mappedRows.length === 0 ? (
+                      'Data belum tersedia'
                     ) : (
                       'Tidak ada data pencairan pada kategori ini.'
                     )}

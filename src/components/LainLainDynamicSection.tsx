@@ -1433,9 +1433,7 @@ export function LainLainDynamicSection({
 
       {!parsedTable ? (
         <div className="py-10 text-center text-xs text-slate-400 bg-slate-50 rounded-xl border border-slate-200/60">
-          {rows.length === 0
-            ? 'Belum ada data tambahan pada laporan Excel.'
-            : `Tidak ada data pada rentang Kolom ${effectiveRange.startCol}–${effectiveRange.endCol} (Header baris ${effectiveRange.headerRow}, Data baris ${effectiveRange.dataStartRow}–${effectiveRange.dataEndRow > 0 ? effectiveRange.dataEndRow : 'Akhir'}).`}
+          Data belum tersedia
         </div>
       ) : (
         <>
@@ -1592,9 +1590,7 @@ export function LainLainDynamicSection({
             <div className="py-8 text-center text-xs text-slate-400 bg-slate-50 rounded-xl border border-slate-200/60">
               {searchQuery.trim()
                 ? 'Tidak ada baris yang cocok dengan pencarian Anda.'
-                : staffFilterName
-                ? `Belum ada data untuk staf ${staffFilterName}.`
-                : 'Belum ada data untuk ditampilkan.'}
+                : 'Data belum tersedia'}
             </div>
           ) : (
             <TableFullscreenWrapper

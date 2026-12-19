@@ -1240,17 +1240,10 @@ export function AnnualProgressAnalyticsSection({
 
       {/* Isi Analisa */}
       {monthlyPoints.length === 0 ? (
-        <div className="p-6 text-center space-y-1.5">
-          <div className="text-sm font-bold text-slate-800">
-            {populatedMonths.length === 0
-              ? 'Belum Ada Bulan yang Terisi Angka Capaian'
-              : `Data ${selectedStaffDisplayName} Tidak Ditemukan pada Bulan Terisi`}
+        <div className="p-6 text-center">
+          <div className="text-xs sm:text-sm text-slate-500">
+            Data belum tersedia
           </div>
-          <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-            {populatedMonths.length === 0
-              ? 'Sheet bulanan terdeteksi namun seluruh bulan masih kosong. Setelah angka capaian diisi pada file rekap tahunan dan diunggah ulang, grafik pergerakan antar-bulan akan tampil otomatis.'
-              : 'Nama staf belum muncul pada sheet bulan yang terisi di file Progres Tahunan saat ini.'}
-          </p>
         </div>
       ) : (
         <div className="p-4 sm:p-5 space-y-5">

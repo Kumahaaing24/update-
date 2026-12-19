@@ -2305,8 +2305,6 @@ export function ProgresKlasemenSection({
 
   // Empty state when no BULANAN / TAHUNAN data or no active logged-in staff matched
   if (allScoredEntries.length === 0) {
-    const filteredOutAllTahunan =
-      isTahunanPeriod && rawPeriodStaffCount > 0 && excludedInactiveCount > 0;
     return (
       <div className="animate-klasemen bg-white rounded-2xl border border-slate-200 p-6 sm:p-10 text-center space-y-4">
         <div className="w-12 h-12 mx-auto rounded-xl bg-teal-50 text-[#0f5c63] flex items-center justify-center">
@@ -2314,19 +2312,8 @@ export function ProgresKlasemenSection({
         </div>
         <div className="space-y-1.5">
           <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-            {filteredOutAllTahunan
-              ? 'Belum Ada Staf Aktif pada Klasemen Tahunan'
-              : `Klasemen ${periodLabel} Belum Tersedia`}
+            Klasemen {periodLabel} Belum Tersedia
           </h2>
-          <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto leading-relaxed">
-            {filteredOutAllTahunan
-              ? `Sheet SPL pada file Progres Tahunan memiliki ${rawPeriodStaffCount} nama staf, namun belum ada yang cocok dengan daftar staf aktif yang sudah terdaftar dan login.`
-              : isTahunanPeriod
-              ? annualProgressData?.fileName
-                ? `Sheet SPL pada file Progres Tahunan (${annualProgressData.fileName}) belum ditemukan atau belum berisi data staf. Pastikan file Progres Tahunan memiliki sheet SPL lalu unggah ulang pada menu Pengaturan → Upload Data.`
-                : 'File Progres Tahunan (sheet SPL) belum diunggah. Unggah file Progres Tahunan pada menu Pengaturan → Upload Data → Progres Tahunan untuk menampilkan Klasemen Tahunan.'
-              : 'Data Ringkasan Capaian (sheet BULANAN) belum ditemukan. Unggah file Excel laporan cabang pada menu Pengaturan untuk menampilkan peringkat klasemen staf.'}
-          </p>
         </div>
       </div>
     );
@@ -2348,19 +2335,8 @@ export function ProgresKlasemenSection({
           </div>
           <div className="space-y-1.5">
             <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
-              Data Klasemen {periodLabel} Anda Belum Ditemukan
+              Klasemen {periodLabel} Belum Tersedia
             </h2>
-            <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto leading-relaxed">
-              Nama akun{' '}
-              <strong className="text-slate-800">
-                {sessionFilter.displayName || profile.name}
-              </strong>{' '}
-              belum tercatat pada{' '}
-              {isTahunanPeriod
-                ? 'sheet SPL (file Progres Tahunan)'
-                : 'sheet BULANAN'}{' '}
-              aktif. Hubungi Manajer Cabang jika ada perbedaan penulisan nama.
-            </p>
           </div>
         </div>
       );

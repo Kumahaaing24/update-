@@ -415,9 +415,7 @@ export function TahunanOpsBulananSection({
 
       {parsedRows.length === 0 ? (
         <div className="bg-white rounded-2xl p-6 border border-slate-200/80 text-center text-xs sm:text-sm text-slate-500">
-          Belum ada data operasional pada rentang kolom A–AG dari sheet{' '}
-          <strong>SPL</strong>. Unggah file laporan Excel lengkap untuk
-          menampilkan ringkasan keanggotaan dan sebaran produk pinjaman.
+          Data belum tersedia
         </div>
       ) : (
         <>

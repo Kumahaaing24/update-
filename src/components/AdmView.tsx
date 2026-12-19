@@ -1524,6 +1524,8 @@ export function AdmView({
                       ? 'Tidak ada jadwal untuk hari ini'
                       : activeMonth !== 'ALL' && activeMonthLabel && monthFilteredAdm.length === 0
                       ? `Tidak ada kekurangan ADM untuk bulan ${activeMonthLabel}.`
+                      : allScopedAdm.length === 0
+                      ? 'Data belum tersedia'
                       : validAdm.length === 0
                       ? 'Tidak ada kekurangan administrasi tercatat.'
                       : 'Tidak ada data kekurangan ADM yang sesuai filter.'}
@@ -2038,7 +2040,7 @@ export function AdmView({
                       ? 'Seluruh berkas monitoring sudah selesai dilengkapi.'
                       : searchMon.trim()
                       ? 'Tidak ada data monitoring yang sesuai filter.'
-                      : 'Belum ada data monitoring.'}
+                      : 'Data belum tersedia'}
                   </td>
                 </tr>
               ) : (
@@ -2363,7 +2365,7 @@ export function AdmView({
                       ? `Tidak ada monitoring yang diselesaikan pada ${completedDateLabel}.`
                       : searchCompletedMon.trim()
                       ? 'Tidak ada laporan monitoring terselesaikan yang sesuai filter.'
-                      : 'Belum ada data monitoring yang terselesaikan.'}
+                      : 'Data belum tersedia'}
                   </td>
                 </tr>
               ) : (
