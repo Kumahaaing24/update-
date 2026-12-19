@@ -7133,14 +7133,10 @@ export default function App() {
               ? row._colHeaders
               : [];
             const nextCols = [...row._cols];
-            for (let c = 6; c <= 10 && c < nextCols.length; c++) {
+            for (let c = 6; c <= 11 && c < nextCols.length; c++) {
               const hdr = String(headers[c] ?? '').trim().toUpperCase();
-              const shouldClearCol =
-                !hdr ||
-                exportHeaderSet.has(hdr) ||
-                /^(?:COL|KOLOM)[_\s]*\d+$/i.test(hdr);
               if (
-                shouldClearCol &&
+                exportHeaderSet.has(hdr) &&
                 nextCols[c] !== undefined &&
                 String(nextCols[c] ?? '').trim() !== ''
               ) {

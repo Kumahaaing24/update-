@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowRightLeft,
   Building2,
   Check,
   CheckCircle2,
   Copy,
+  Download,
   FileText,
   Plus,
   RotateCcw,
@@ -1745,7 +1745,7 @@ export default function SamplingModule({
                               title="Download Data Transfer (.xlsx)"
                               className="w-full sm:w-auto min-w-0 min-h-[32px] sm:min-h-[34px] px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold rounded-lg border border-teal-700 bg-teal-50 hover:bg-teal-100 text-teal-800 disabled:opacity-40 disabled:pointer-events-none transition-colors inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap"
                             >
-                              <ArrowRightLeft className="hidden sm:block w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+                              <Download className="hidden sm:block w-3.5 h-3.5 text-teal-700 shrink-0" strokeWidth={2} />
                               <span className="sm:hidden truncate">Transfer (.xlsx)</span>
                               <span className="hidden sm:inline">Data Transfer (.xlsx)</span>
                             </button>

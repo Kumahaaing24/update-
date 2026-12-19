@@ -8,7 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  FileSpreadsheet,
+  Download,
 } from 'lucide-react';
 import type {
   CenterNolPendapatanItem,
@@ -243,7 +243,7 @@ export const CenterNolPendapatanView: React.FC<CenterNolPendapatanViewProps> = (
               title="Download Daftar Center Nol Pendapatan (.xlsx)"
               className="w-full sm:w-auto min-w-0 min-h-[32px] sm:min-h-[34px] px-1.5 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold rounded-lg border border-teal-700 bg-teal-50 hover:bg-teal-100 text-teal-800 disabled:opacity-40 disabled:pointer-events-none transition-colors inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap"
             >
-              <FileSpreadsheet className="hidden sm:block w-3.5 h-3.5 shrink-0" strokeWidth={1.85} />
+              <Download className="hidden sm:block w-3.5 h-3.5 text-teal-700 shrink-0" strokeWidth={2} />
               <span className="sm:hidden truncate">Excel (.xlsx)</span>
               <span className="hidden sm:inline">Download Excel (.xlsx)</span>
             </button>

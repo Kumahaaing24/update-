@@ -306,29 +306,51 @@ export function AdmView({
             : r['KETERANAN'] || r['KETERANGAN'] || '-'
         ).trim();
 
-        const excelManualNote = String(
-          cols[6] !== undefined && cols[6] !== ''
+        const colHeaders = Array.isArray(r._colHeaders) ? r._colHeaders : [];
+        const getNamedExcelVal = (headerCandidates: string[]): unknown => {
+          const upperSet = new Set(headerCandidates.map((h) => h.toUpperCase()));
+          for (const key of headerCandidates) {
+            if (r[key] !== undefined && r[key] !== null && String(r[key]).trim() !== '') {
+              return r[key];
+            }
+          }
+          for (let cIdx = 0; cIdx < colHeaders.length; cIdx++) {
+            const hdr = String(colHeaders[cIdx] ?? '').trim().toUpperCase();
+            if (upperSet.has(hdr) && cols[cIdx] !== undefined && cols[cIdx] !== null && String(cols[cIdx]).trim() !== '') {
+              return cols[cIdx];
+            }
+          }
+          return '';
+        };
+
+        const col6Header = String(colHeaders[6] ?? '').trim().toUpperCase();
+        const namedPoinVal = getNamedExcelVal(['POIN', 'Poin', 'POINT', 'Point']);
+        const poin = String(
+          namedPoinVal !== ''
+            ? namedPoinVal
+            : col6Header !== 'KETERANGAN MANUAL' &&
+              cols[6] !== undefined &&
+              cols[6] !== null &&
+              String(cols[6]).trim() !== ''
             ? cols[6]
-            : r['KETERANGAN MANUAL'] || r['Keterangan Manual'] || ''
+            : ''
+        ).trim();
+
+        const excelManualNote = String(
+          getNamedExcelVal(['KETERANGAN MANUAL', 'Keterangan Manual'])
         ).trim();
         const excelStatusText = String(
-          cols[7] !== undefined && cols[7] !== ''
-            ? cols[7]
-            : r['STATUS'] || r['Status'] || ''
+          getNamedExcelVal(['STATUS', 'Status'])
         ).trim();
-        const excelCompletedAt =
-          cols[8] !== undefined && cols[8] !== ''
-            ? cols[8]
-            : r['TANGGAL PENYELESAIAN'] || r['Tanggal Penyelesaian'] || '';
+        const excelCompletedAt = getNamedExcelVal([
+          'TANGGAL PENYELESAIAN',
+          'Tanggal Penyelesaian',
+        ]);
         const excelAdminNote = String(
-          cols[9] !== undefined && cols[9] !== ''
-            ? cols[9]
-            : r['CATATAN ADMIN'] || r['Catatan Admin'] || ''
+          getNamedExcelVal(['CATATAN ADMIN', 'Catatan Admin'])
         ).trim();
         const excelVerifyText = String(
-          cols[10] !== undefined && cols[10] !== ''
-            ? cols[10]
-            : r['VERIFIKASI ADMIN'] || r['Verifikasi Admin'] || ''
+          getNamedExcelVal(['VERIFIKASI ADMIN', 'Verifikasi Admin'])
         ).trim();
 
         const legacyKey = `ADM_${idx}_${namaAnggota}_${center}`.replace(
@@ -420,6 +442,7 @@ export function AdmView({
           hariTglSearch: formatTwoLineDateSearchText(rawTgl),
           keterangan,
           namaStaf,
+          poin,
           done: isDone,
           isDraft,
           verifiedByAdmin,
@@ -640,6 +663,7 @@ export function AdmView({
         formatCtrLabel(item.center).toLowerCase().includes(q) ||
         item.keterangan.toLowerCase().includes(q) ||
         item.namaStaf.toLowerCase().includes(q) ||
+        item.poin.toLowerCase().includes(q) ||
         item.hariTglSearch.toLowerCase().includes(q) ||
         item.completedAtSearch.toLowerCase().includes(q) ||
         item.manualNote.toLowerCase().includes(q) ||
@@ -978,6 +1002,7 @@ export function AdmView({
         center: item.center,
         rawTgl: item.rawTgl,
         keterangan: item.keterangan,
+        poin: item.poin,
         manualNote: item.manualNote,
         excelManualNote: item.excelManualNote,
         done: item.done,
@@ -1412,7 +1437,7 @@ export function AdmView({
                       } ke format Excel (.xlsx)`
                 }
               >
-                <Download className="w-3.5 h-3.5 shrink-0" />
+                <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
                 <span>Download Excel</span>
               </button>
             )}
@@ -1452,6 +1477,7 @@ export function AdmView({
             { key: 'hariTgl', defaultLabel: 'Hari / Tgl', lockMapping: true },
             { key: 'keterangan', defaultLabel: 'Keterangan', lockMapping: true },
             { key: 'namaStaf', defaultLabel: 'Nama Staf', lockMapping: true },
+            { key: 'poin', defaultLabel: 'Poin', lockMapping: true },
             { key: 'keteranganManual', defaultLabel: 'Keterangan Manual', lockMapping: true },
             { key: 'status', defaultLabel: 'Status', lockMapping: true },
             { key: 'tanggalPenyelesaian', defaultLabel: 'Tanggal Penyelesaian', lockMapping: true },
@@ -1474,6 +1500,9 @@ export function AdmView({
                   {getCustomHeader('adm_kekurangan', 'namaStaf', 'Nama Staf')}
                 </th>
                 <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
+                  {getCustomHeader('adm_kekurangan', 'poin', 'Poin')}
+                </th>
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_kekurangan', 'keteranganManual', 'Keterangan Manual')}
                 </th>
                 <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
@@ -1490,7 +1519,7 @@ export function AdmView({
             <tbody className="divide-y divide-slate-100 text-slate-800">
               {filteredAdm.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400">
+                  <td colSpan={9} className="py-8 text-center text-slate-400">
                     {filterTodayOnly && todayAllAdmCount === 0
                       ? 'Tidak ada jadwal untuk hari ini'
                       : activeMonth !== 'ALL' && activeMonthLabel && monthFilteredAdm.length === 0
@@ -1579,6 +1608,15 @@ export function AdmView({
                       </td>
                       <td className="py-2 px-2.5 text-center font-semibold text-slate-800 whitespace-nowrap align-top">
                         {item.namaStaf}
+                      </td>
+                      <td
+                        className={`py-2 px-2.5 text-center font-bold tabular-nums whitespace-nowrap align-top ${
+                          item.poin.startsWith('-')
+                            ? 'text-rose-700'
+                            : 'text-slate-800'
+                        }`}
+                      >
+                        {item.poin || '-'}
                       </td>
                       <td className="py-2 px-2.5 text-center whitespace-normal break-words min-w-[150px] max-w-[240px] leading-snug align-top">
                         {effectiveReadOnly ? (
@@ -1895,7 +1933,7 @@ export function AdmView({
                       } ke format Excel (.xlsx)`
                 }
               >
-                <Download className="w-3.5 h-3.5 shrink-0" />
+                <Download className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
                 <span>Download Excel</span>
               </button>
             )}

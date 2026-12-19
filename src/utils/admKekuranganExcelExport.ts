@@ -8,6 +8,7 @@ export interface AdmKekuranganExcelExportItem {
   center: string;
   rawTgl: unknown;
   keterangan: string;
+  poin: string;
   manualNote: string;
   excelManualNote?: string;
   done: boolean;
@@ -21,13 +22,14 @@ export interface AdmKekuranganExcelExportItem {
   excelAdminNote?: string;
 }
 
-const DEFAULT_HEADERS_A_TO_F = [
+const DEFAULT_HEADERS_A_TO_G = [
   'NO',
   'NAMA STAF',
   'NAMA ANGGOTA',
   'CENTER',
   'TANGGAL',
   'KETERANGAN',
+  'POIN',
 ];
 
 function isPlaceholderHeader(text: string): boolean {
@@ -118,19 +120,21 @@ export function exportDetailKekuranganAdmExcel(
     )?.rawRow._colHeaders || [];
 
   const headerRow: string[] = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 7; i++) {
     const rawHeader = String(firstHeaders[i] ?? '').trim();
+    const isLegacyManualHeader =
+      i === 6 && rawHeader.toUpperCase() === 'KETERANGAN MANUAL';
     headerRow.push(
-      rawHeader && !isPlaceholderHeader(rawHeader)
+      rawHeader && !isPlaceholderHeader(rawHeader) && !isLegacyManualHeader
         ? rawHeader
-        : DEFAULT_HEADERS_A_TO_F[i]
+        : DEFAULT_HEADERS_A_TO_G[i]
     );
   }
-  headerRow.push('KETERANGAN MANUAL'); // G (6)
-  headerRow.push('STATUS'); // H (7)
-  headerRow.push('TANGGAL PENYELESAIAN'); // I (8)
-  headerRow.push('CATATAN ADMIN'); // J (9)
-  headerRow.push('VERIFIKASI ADMIN'); // K (10)
+  headerRow.push('KETERANGAN MANUAL'); // H (7)
+  headerRow.push('STATUS'); // I (8)
+  headerRow.push('TANGGAL PENYELESAIAN'); // J (9)
+  headerRow.push('CATATAN ADMIN'); // K (10)
+  headerRow.push('VERIFIKASI ADMIN'); // L (11)
 
   const aoa: (string | number)[][] = [headerRow];
 
@@ -145,15 +149,12 @@ export function exportDetailKekuranganAdmExcel(
         ? item.rawTgl
         : '');
     const colF = getSourceColCell(item.rawRow, 5) ?? item.keterangan;
+    const colG = item.poin !== '' ? item.poin : '';
 
-    const sourceManualNote = String(
-      item.excelManualNote ?? getSourceColCell(item.rawRow, 6) ?? ''
-    ).trim();
+    const sourceManualNote = String(item.excelManualNote ?? '').trim();
     const resolvedManualNote = item.manualNote.trim() || sourceManualNote || '';
 
-    const sourceStatusText = String(
-      item.excelStatusText ?? getSourceColCell(item.rawRow, 7) ?? ''
-    ).trim();
+    const sourceStatusText = String(item.excelStatusText ?? '').trim();
     const isCompletedStatus = item.verifiedByAdmin || item.done || item.isDraft;
     const resolvedStatus = isCompletedStatus
       ? 'Sudah'
@@ -163,16 +164,10 @@ export function exportDetailKekuranganAdmExcel(
 
     const resolvedCompletedAt =
       resolvedStatus.toLowerCase() === 'sudah'
-        ? formatDateDDMMYYYY(
-            item.completedAt ||
-              item.excelCompletedAt ||
-              getSourceColCell(item.rawRow, 8)
-          )
+        ? formatDateDDMMYYYY(item.completedAt || item.excelCompletedAt)
         : '';
 
-    const sourceAdminNote = String(
-      item.excelAdminNote ?? getSourceColCell(item.rawRow, 9) ?? ''
-    ).trim();
+    const sourceAdminNote = String(item.excelAdminNote ?? '').trim();
     const resolvedAdminNote = item.verifiedByAdmin
       ? ''
       : item.adminNote.trim() || sourceAdminNote || '';
@@ -190,6 +185,7 @@ export function exportDetailKekuranganAdmExcel(
       colD,
       colE,
       colF,
+      colG,
       resolvedManualNote,
       resolvedStatus,
       resolvedCompletedAt,
@@ -222,11 +218,12 @@ export function exportDetailKekuranganAdmExcel(
     { wch: 10 }, // D: CENTER
     { wch: 14 }, // E: TANGGAL
     { wch: 26 }, // F: KETERANGAN
-    { wch: 28 }, // G: KETERANGAN MANUAL
-    { wch: 12 }, // H: STATUS
-    { wch: 22 }, // I: TANGGAL PENYELESAIAN
-    { wch: 28 }, // J: CATATAN ADMIN
-    { wch: 18 }, // K: VERIFIKASI ADMIN
+    { wch: 10 }, // G: POIN
+    { wch: 28 }, // H: KETERANGAN MANUAL
+    { wch: 12 }, // I: STATUS
+    { wch: 22 }, // J: TANGGAL PENYELESAIAN
+    { wch: 28 }, // K: CATATAN ADMIN
+    { wch: 18 }, // L: VERIFIKASI ADMIN
   ];
 
   const wb = XLSX.utils.book_new();
