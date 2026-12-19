@@ -19,6 +19,7 @@ import {
 } from './detailParAnalytics';
 import {
   buildStableAdmChecklistKey,
+  buildStableAdmKekuranganKey,
   DEFAULT_REKAP_SHEET_CONFIG,
   extractRekapSheetData,
   formatThresholdPctValue,
@@ -724,24 +725,35 @@ export function computeBranchAnalysis({
       const center = String(
         cols[3] !== undefined && cols[3] !== '' ? cols[3] : r['CENTER'] || '-'
       ).trim();
+      const keterangan = String(
+        cols[5] !== undefined && cols[5] !== ''
+          ? cols[5]
+          : r['KETERANAN'] || r['KETERANGAN'] || '-'
+      ).trim();
       const legacyKey = `ADM_${idx}_${namaAnggota}_${center}`.replace(
         /[^a-zA-Z0-9_]/g,
         '_'
       );
-      const stableKey = buildStableAdmChecklistKey(
+      const baseStableKey = buildStableAdmChecklistKey(
         'Kekurangan Adm',
         namaAnggota,
         center
       );
+      const stableKey = buildStableAdmKekuranganKey(
+        namaAnggota,
+        center,
+        keterangan
+      );
       const checkState = getAdmChecklistEntry(
         admChecklist,
         stableKey,
+        baseStableKey,
         legacyKey
       ) || { done: false, note: '' };
       return {
         namaStaf,
         namaAnggota,
-        done: Boolean(checkState.done),
+        done: Boolean(checkState.done || checkState.verifiedByAdmin),
       };
     })
     .filter(

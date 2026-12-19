@@ -10,6 +10,8 @@ import {
   Copy,
 } from 'lucide-react';
 import type {
+  DetilTransaksiRow,
+  PendapatanSavingsRow,
   SortDirection,
   SukarelaFilterState,
   SukarelaFindingItem,
@@ -19,11 +21,15 @@ import {
   buildSukarelaRecapText,
   formatCompactHariTanggal,
   formatRupiah,
-  formatShortKelompok,
+  normalizeCenter,
+  normalizeMemberId,
+  normalizeName,
 } from '../utils/formatters';
 
 interface SukarelaFindingsViewProps {
   allItems: SukarelaFindingItem[];
+  savingsRows?: PendapatanSavingsRow[];
+  detilRows?: DetilTransaksiRow[];
   onUpdateKeterangan: (id: string, value: string) => void;
 }
 
@@ -36,8 +42,51 @@ const INITIAL_SUKARELA_FILTERS: SukarelaFilterState = {
   alasan: 'Semua',
 };
 
+function normalizeCenterKey(raw: string): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed || trimmed === '-') return '';
+  const base = normalizeCenter(trimmed);
+  if (!base || base === '-') return '';
+  return base.replace(/^0+(?=\d)/, '');
+}
+
+function normalizeIdKey(raw: string): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed || trimmed === '-') return '';
+  const fromHelper = normalizeMemberId(trimmed);
+  if (fromHelper) {
+    return fromHelper.replace(/^0+(?=\d)/, '');
+  }
+  return trimmed.replace(/^0+(?=\S)/, '').toUpperCase();
+}
+
+function formatSukarelaKelompok(rawKelompok: string): string {
+  const trimmed = (rawKelompok || '').trim();
+  if (!trimmed || trimmed === '-') return '';
+  const stripped = trimmed
+    .replace(/^(?:KELOMPOK|KLPK|KLP|K)\.?\s*[-:]?\s*/i, '')
+    .trim();
+  return stripped ? `K ${stripped}` : '';
+}
+
+function formatSukarelaCenter(rawCenter: string): string {
+  const trimmed = (rawCenter || '').trim();
+  if (!trimmed || trimmed === '-') return '';
+  const stripped = trimmed.replace(/^(?:CENTER|CTR)\.?\s*[-:]?\s*/i, '').trim();
+  return stripped ? `CTR ${stripped}` : '';
+}
+
+function formatKelompokCenterLine(rawKelompok: string, rawCenter: string): string {
+  const parts = [formatSukarelaKelompok(rawKelompok), formatSukarelaCenter(rawCenter)].filter(
+    Boolean
+  );
+  return parts.join(' - ');
+}
+
 export const SukarelaFindingsView: React.FC<SukarelaFindingsViewProps> = ({
   allItems,
+  savingsRows = [],
+  detilRows = [],
   onUpdateKeterangan,
 }) => {
   const [filters, setFilters] = useState<SukarelaFilterState>(INITIAL_SUKARELA_FILTERS);
@@ -45,6 +94,231 @@ export const SukarelaFindingsView: React.FC<SukarelaFindingsViewProps> = ({
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   const [page, setPage] = useState(1);
   const [copied, setCopied] = useState(false);
+
+  const reviewBalanceLookup = useMemo(() => {
+    const byFileCenterId = new Map<
+      string,
+      { balance: number; withd: number; hariRayaWithd: number; totalDebet: number }
+    >();
+    const byCenterId = new Map<
+      string,
+      { balance: number; withd: number; hariRayaWithd: number; totalDebet: number }
+    >();
+
+    for (const row of savingsRows) {
+      const normCenter = normalizeCenterKey(row.noCenter || row.normCenter || '');
+      const normId = normalizeIdKey(row.noId || row.normId || '');
+      if (!normCenter || !normId) continue;
+
+      const bal = Math.max(0, Number(row.sukarelaBalance) || 0);
+      const withd = Math.abs(Number(row.sukarelaWithd) || 0);
+      const hrWithd = Math.abs(Number(row.hariRayaWithd) || 0);
+      const rowDebet =
+        Math.max(0, Number(row.loansDept) || 0) +
+        Math.max(0, Number(row.wajibDept) || 0) +
+        Math.max(0, Number(row.hariRayaDept) || 0);
+      const fileKey = `${row.fileId}::${normCenter}::${normId}`;
+      const existing = byFileCenterId.get(fileKey);
+      if (existing) {
+        existing.balance = Math.max(existing.balance, bal);
+        existing.withd += withd;
+        existing.hariRayaWithd += hrWithd;
+        existing.totalDebet += rowDebet;
+      } else {
+        byFileCenterId.set(fileKey, {
+          balance: bal,
+          withd,
+          hariRayaWithd: hrWithd,
+          totalDebet: rowDebet,
+        });
+      }
+    }
+
+    for (const [fileKey, entry] of byFileCenterId.entries()) {
+      const sepIdx = fileKey.indexOf('::');
+      const centerIdKey = sepIdx >= 0 ? fileKey.slice(sepIdx + 2) : fileKey;
+      const existingCenter = byCenterId.get(centerIdKey);
+      if (!existingCenter || (existingCenter.balance <= 0 && entry.balance > 0)) {
+        byCenterId.set(centerIdKey, entry);
+      }
+    }
+
+    return { byFileCenterId, byCenterId };
+  }, [savingsRows]);
+
+  const detilWithdrawalLookup = useMemo(() => {
+    type DetilWithdrawalEntry = {
+      wajibNegativeAbs: number;
+      wajibAnyAbs: number;
+      sukarelaWithd: number;
+    };
+    const byCenterId = new Map<string, DetilWithdrawalEntry>();
+    const byCenterName = new Map<string, DetilWithdrawalEntry>();
+
+    const addEntry = (
+      target: Map<string, DetilWithdrawalEntry>,
+      key: string,
+      wajibVal: number,
+      sukWithdVal: number
+    ) => {
+      const existing = target.get(key) || {
+        wajibNegativeAbs: 0,
+        wajibAnyAbs: 0,
+        sukarelaWithd: 0,
+      };
+      if (wajibVal < 0) existing.wajibNegativeAbs += Math.abs(wajibVal);
+      if (wajibVal !== 0) existing.wajibAnyAbs += Math.abs(wajibVal);
+      if (sukWithdVal > 0) existing.sukarelaWithd += sukWithdVal;
+      target.set(key, existing);
+    };
+
+    for (const d of detilRows) {
+      const normCenter = normalizeCenterKey(d.noCenter || d.normCenter || '');
+      const normId = normalizeIdKey(d.clientId || d.normId || '');
+      const normName = normalizeName(d.namaNasabah || d.normName || '');
+      const wajibVal = Number(d.wajib) || 0;
+      const sukWithdVal = Math.abs(Number(d.sukarelaWithd) || 0);
+      if (wajibVal === 0 && sukWithdVal === 0) continue;
+
+      if (normCenter && normId) {
+        addEntry(byCenterId, `${normCenter}::${normId}`, wajibVal, sukWithdVal);
+      }
+      if (normCenter && normName) {
+        addEntry(byCenterName, `${normCenter}::${normName}`, wajibVal, sukWithdVal);
+      }
+    }
+
+    return { byCenterId, byCenterName };
+  }, [detilRows]);
+
+  const anggotaKeluarSet = useMemo(() => {
+    const flagged = new Set<string>();
+    if (detilRows.length === 0) return flagged;
+
+    for (const item of allItems) {
+      const normCenter = normalizeCenterKey(item.noCenter || '');
+      const normId = normalizeIdKey(item.noId || '');
+      const normName = normalizeName(item.namaNasabah || '');
+
+      const reviewMatched =
+        normCenter && normId
+          ? (reviewBalanceLookup.byFileCenterId.get(
+              `${item.fileId}::${normCenter}::${normId}`
+            ) ?? reviewBalanceLookup.byCenterId.get(`${normCenter}::${normId}`))
+          : undefined;
+
+      // No debet/transaction in Review Pendapatan Center (Total Debet = 0 or absent from Review)
+      const noPendapatanDebet =
+        item.totalDebet <= 0 || (!reviewMatched && savingsRows.length > 0);
+      if (!noPendapatanDebet) continue;
+
+      const detilEntry =
+        (normCenter && normId
+          ? detilWithdrawalLookup.byCenterId.get(`${normCenter}::${normId}`)
+          : undefined) ??
+        (normCenter && normName
+          ? detilWithdrawalLookup.byCenterName.get(`${normCenter}::${normName}`)
+          : undefined);
+      if (!detilEntry) continue;
+
+      // Simpanan Wajib withdrawal (> 0) in Detil Transaksi
+      const hasWajibWithdrawal =
+        detilEntry.wajibNegativeAbs > 0 ||
+        (item.wajibDept <= 0 && detilEntry.wajibAnyAbs > 0);
+      if (!hasWajibWithdrawal) continue;
+
+      // Accompanied by Sukarela and/or Hari Raya withdrawal
+      const hasSukarelaOrHrWithdrawal =
+        item.jumlahPengambilan > 0 ||
+        detilEntry.sukarelaWithd > 0 ||
+        (reviewMatched?.withd ?? 0) > 0 ||
+        (reviewMatched?.hariRayaWithd ?? 0) > 0;
+
+      if (hasSukarelaOrHrWithdrawal) {
+        flagged.add(item.id);
+      }
+    }
+
+    return flagged;
+  }, [allItems, detilRows.length, detilWithdrawalLookup, reviewBalanceLookup, savingsRows.length]);
+
+  const sisaSaldoComputed = useMemo(() => {
+    const byItemId = new Map<string, number | null>();
+    const misses: Array<{
+      namaNasabah: string;
+      rawCenter: string;
+      rawId: string;
+      normCenter: string;
+      normId: string;
+      lookupKey: string;
+      reason: 'no-review-data' | 'key-not-found-in-sukarela-map' | 'sukarela-balance-empty-or-zero';
+      reviewWithd: number;
+      itemSukarelaBalance: number;
+      itemJumlahPengambilan: number;
+    }> = [];
+
+    for (const item of allItems) {
+      const normCenter = normalizeCenterKey(item.noCenter || '');
+      const normId = normalizeIdKey(item.noId || '');
+      const lookupKey = `${normCenter}::${normId}`;
+      const matched =
+        normCenter && normId
+          ? (reviewBalanceLookup.byFileCenterId.get(`${item.fileId}::${lookupKey}`) ??
+            reviewBalanceLookup.byCenterId.get(lookupKey))
+          : undefined;
+
+      const reviewBalance =
+        matched && Number.isFinite(matched.balance) ? Math.max(0, matched.balance) : 0;
+      const fallbackItemBalance = Number.isFinite(item.sukarelaBalance)
+        ? Math.max(0, item.sukarelaBalance)
+        : 0;
+      const effectiveBalance = reviewBalance > 0 ? reviewBalance : fallbackItemBalance;
+
+      const reviewWithd =
+        matched && Number.isFinite(matched.withd) ? Math.abs(matched.withd) : 0;
+      const fallbackItemWithd = Number.isFinite(item.jumlahPengambilan)
+        ? Math.abs(item.jumlahPengambilan)
+        : 0;
+      const effectiveWithd = reviewWithd > 0 ? reviewWithd : fallbackItemWithd;
+
+      if (effectiveBalance > 0) {
+        byItemId.set(item.id, Math.max(0, effectiveBalance - effectiveWithd));
+      } else {
+        byItemId.set(item.id, null);
+        misses.push({
+          namaNasabah: item.namaNasabah,
+          rawCenter: item.noCenter,
+          rawId: item.noId,
+          normCenter,
+          normId,
+          lookupKey,
+          reason:
+            savingsRows.length === 0
+              ? 'no-review-data'
+              : !matched
+                ? 'key-not-found-in-sukarela-map'
+                : 'sukarela-balance-empty-or-zero',
+          reviewWithd: matched?.withd ?? 0,
+          itemSukarelaBalance: item.sukarelaBalance,
+          itemJumlahPengambilan: item.jumlahPengambilan,
+        });
+      }
+    }
+
+    return { byItemId, misses };
+  }, [allItems, reviewBalanceLookup, savingsRows]);
+
+  React.useEffect(() => {
+    if (allItems.length === 0 || sisaSaldoComputed.misses.length === 0) return;
+    console.warn('[Sampling][Sukarela] Sisa Saldo miss:', {
+      missCount: sisaSaldoComputed.misses.length,
+      totalItems: allItems.length,
+      reviewSavingsRowsCount: savingsRows.length,
+      sukarelaMapSize: reviewBalanceLookup.byCenterId.size,
+      sampleMapKeys: Array.from(reviewBalanceLookup.byCenterId.keys()).slice(0, 10),
+      misses: sisaSaldoComputed.misses,
+    });
+  }, [allItems.length, savingsRows.length, reviewBalanceLookup, sisaSaldoComputed]);
 
   const filteredItems = useMemo(() => {
     const filtered = allItems.filter((item) => {
@@ -283,7 +557,7 @@ export const SukarelaFindingsView: React.FC<SukarelaFindingsViewProps> = ({
               <table className="w-full text-left border-separate border-spacing-0">
                 <thead>
                   <tr className="bg-[#0F5C5C] text-xs font-semibold text-white">
-                    <th className="sticky top-0 left-0 z-30 w-[184px] min-w-[184px] max-w-[184px] bg-[#0F5C5C] border-b border-r border-white/10 py-3 pl-3.5 pr-2.5 text-left whitespace-nowrap">
+                    <th className="sticky top-0 left-0 z-30 w-[196px] min-w-[196px] max-w-[196px] bg-[#0F5C5C] border-b border-r border-white/15 shadow-[4px_0_8px_-4px_rgba(15,23,42,0.28)] py-3 pl-3.5 pr-2.5 text-left whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => handleSortChange('namaNasabah')}
@@ -291,16 +565,6 @@ export const SukarelaFindingsView: React.FC<SukarelaFindingsViewProps> = ({
                       >
                         Nama Anggota
                         {renderSortIcon('namaNasabah')}
-                      </button>
-                    </th>
-                    <th className="sticky top-0 left-[184px] z-30 w-[92px] min-w-[92px] bg-[#0F5C5C] border-b border-r border-white/15 shadow-[4px_0_8px_-4px_rgba(15,23,42,0.28)] py-3 px-2.5 text-center whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => handleSortChange('noCenter')}
-                        className="inline-flex items-center justify-center gap-1 text-white hover:text-teal-100 transition-colors mx-auto"
-                      >
-                        No Center
-                        {renderSortIcon('noCenter')}
                       </button>
                     </th>
                     <th className="sticky top-0 z-20 bg-[#0F5C5C] border-b border-r border-white/10 py-3 px-2.5 text-left whitespace-nowrap">
@@ -351,10 +615,15 @@ export const SukarelaFindingsView: React.FC<SukarelaFindingsViewProps> = ({
                 <tbody className="text-sm bg-white">
                   {paginatedItems.map((item) => {
                     const { hari, tanggal } = formatCompactHariTanggal(item.hariTanggal);
-                    const shortKelompok = formatShortKelompok(item.kelompok);
+                    const kelompokCenterLine = formatKelompokCenterLine(
+                      item.kelompok,
+                      item.noCenter
+                    );
+                    const sisaSaldo = sisaSaldoComputed.byItemId.get(item.id) ?? null;
+                    const isAnggotaKeluar = anggotaKeluarSet.has(item.id);
                     return (
                     <tr key={item.id} className="group bg-white hover:bg-teal-50/30 transition-colors">
-                      <td className="sticky left-0 z-10 w-[184px] min-w-[184px] max-w-[184px] bg-white group-hover:bg-[#f4fbfa] border-b border-slate-100 py-2.5 pl-3.5 pr-2.5 align-middle transition-colors">
+                      <td className="sticky left-0 z-10 w-[196px] min-w-[196px] max-w-[196px] bg-white group-hover:bg-[#f4fbfa] border-b border-slate-100 border-r border-r-slate-200 shadow-[4px_0_6px_-4px_rgba(15,23,42,0.10)] py-2.5 pl-3.5 pr-2.5 align-middle transition-colors">
                         <div className="font-bold uppercase text-slate-900 break-words leading-snug text-[13px]">
                           {item.namaNasabah}
                         </div>
@@ -363,16 +632,18 @@ export const SukarelaFindingsView: React.FC<SukarelaFindingsViewProps> = ({
                             ID {item.noId}
                           </div>
                         )}
-                        {shortKelompok && (
+                        {kelompokCenterLine && (
                           <div className="text-[11px] font-medium text-slate-500 tabular-nums mt-0.5 leading-snug">
-                            {shortKelompok}
+                            {kelompokCenterLine}
                           </div>
                         )}
-                      </td>
-                      <td className="sticky left-[184px] z-10 w-[92px] min-w-[92px] bg-white group-hover:bg-[#f4fbfa] border-b border-slate-100 border-r border-r-slate-200 shadow-[4px_0_6px_-4px_rgba(15,23,42,0.10)] py-2.5 px-2.5 text-center align-middle whitespace-nowrap transition-colors">
-                        <span className="tabular-nums font-semibold text-slate-800 text-[13px]">
-                          {item.noCenter}
-                        </span>
+                        {isAnggotaKeluar && (
+                          <div className="mt-1">
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 leading-none whitespace-nowrap">
+                              Anggota keluar
+                            </span>
+                          </div>
+                        )}
                       </td>
                       <td className="border-b border-slate-100 py-2.5 px-2.5 align-middle whitespace-nowrap">
                         {tanggal ? (
@@ -404,6 +675,9 @@ export const SukarelaFindingsView: React.FC<SukarelaFindingsViewProps> = ({
                         <div className="tabular-nums font-extrabold text-red-700 text-[15px] tracking-tight">
                           {formatRupiah(item.jumlahPengambilan)}
                         </div>
+                        <div className="text-[11px] font-medium tabular-nums text-slate-500 mt-0.5 leading-snug">
+                          Sisa Saldo: {sisaSaldo !== null ? formatRupiah(sisaSaldo) : '-'}
+                        </div>
                         <div
                           className={`text-[11px] font-semibold mt-0.5 ${
                             item.overTotalDebet ? 'text-red-600' : 'text-teal-700'
@@ -434,7 +708,9 @@ export const SukarelaFindingsView: React.FC<SukarelaFindingsViewProps> = ({
           <div className="md:hidden space-y-2">
             {paginatedItems.map((item) => {
               const { hari, tanggal } = formatCompactHariTanggal(item.hariTanggal);
-              const shortKelompok = formatShortKelompok(item.kelompok);
+              const kelompokCenterLine = formatKelompokCenterLine(item.kelompok, item.noCenter);
+              const sisaSaldo = sisaSaldoComputed.byItemId.get(item.id) ?? null;
+              const isAnggotaKeluar = anggotaKeluarSet.has(item.id);
               return (
                 <article
                   key={item.id}
@@ -445,17 +721,17 @@ export const SukarelaFindingsView: React.FC<SukarelaFindingsViewProps> = ({
                       <h3 className="text-[13px] font-bold uppercase text-slate-900 break-words leading-snug">
                         {item.namaNasabah}
                       </h3>
+                      {item.noId && (
+                        <div className="text-[11px] font-medium text-slate-500 tabular-nums mt-0.5 leading-snug">
+                          ID {item.noId}
+                        </div>
+                      )}
+                      {kelompokCenterLine && (
+                        <div className="text-[11px] font-medium text-slate-500 tabular-nums mt-0.5 leading-snug">
+                          {kelompokCenterLine}
+                        </div>
+                      )}
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-medium text-slate-500 leading-snug">
-                        {item.noId && (
-                          <span className="tabular-nums whitespace-nowrap">
-                            ID {item.noId}
-                          </span>
-                        )}
-                        {shortKelompok && (
-                          <span className="tabular-nums whitespace-nowrap">
-                            {shortKelompok}
-                          </span>
-                        )}
                         <span className="font-medium text-slate-700 whitespace-nowrap">{item.namaStaf}</span>
                         {tanggal && (
                           <span className="whitespace-nowrap">
@@ -466,9 +742,11 @@ export const SukarelaFindingsView: React.FC<SukarelaFindingsViewProps> = ({
                       </div>
                     </div>
 
-                    <span className="shrink-0 px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 tabular-nums text-[11px] font-semibold whitespace-nowrap">
-                      Ctr {item.noCenter}
-                    </span>
+                    {isAnggotaKeluar && (
+                      <span className="shrink-0 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold whitespace-nowrap">
+                        Anggota keluar
+                      </span>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-1.5 pt-1.5 border-t border-slate-100">
@@ -496,6 +774,9 @@ export const SukarelaFindingsView: React.FC<SukarelaFindingsViewProps> = ({
                       </span>
                       <span className="block text-[14px] font-extrabold tabular-nums tracking-tight text-red-700 mt-0.5 leading-snug whitespace-nowrap">
                         {formatRupiah(item.jumlahPengambilan)}
+                      </span>
+                      <span className="block text-[10px] font-medium tabular-nums text-slate-600 mt-0.5 leading-snug whitespace-nowrap">
+                        Sisa Saldo: {sisaSaldo !== null ? formatRupiah(sisaSaldo) : '-'}
                       </span>
                       <span
                         className={`block text-[10px] font-semibold mt-0.5 leading-snug ${

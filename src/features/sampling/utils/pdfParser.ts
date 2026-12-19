@@ -1660,6 +1660,46 @@ function detectPendapatanLayout(rows: PdfRow[]): PendapatanLayout | null {
     }
   }
 
+  // Direct X-range recovery for SIMPANAN SUKARELA BALANCE when cluster grouping missed it
+  // (e.g. when SIMPANAN WAJIB has DEPT-only and absorbed Sukarela's BALANCE, or Sukarela's BALANCE sat left of its parent header)
+  let sukarelaBalCol: HeaderCol | null = sukarelaCluster?.bal || null;
+  const sukarelaDeptCol: HeaderCol | null = sukarelaCluster?.dept || null;
+  const sukarelaWithdCol: HeaderCol | null = sukarelaCluster?.withd || null;
+  const sukarelaRightBound =
+    sukarelaDeptCol && sukarelaWithdCol
+      ? Math.min(sukarelaDeptCol.x, sukarelaWithdCol.x)
+      : (sukarelaDeptCol?.x ?? sukarelaWithdCol?.x ?? null);
+
+  if (
+    (!sukarelaBalCol || (sukarelaRightBound !== null && sukarelaBalCol.x > sukarelaRightBound)) &&
+    (sukarelaDeptCol || sukarelaWithdCol || dedupedAnchors.some((a) => a.kind === 'sukarela'))
+  ) {
+    const sukarelaAnchor = dedupedAnchors.find((a) => a.kind === 'sukarela') || null;
+    const leftBoundX = wajibCluster?.dept
+      ? wajibCluster.dept.xEnd - 2
+      : loansDeptCol.xEnd - 2;
+    const rightBoundX =
+      sukarelaRightBound !== null
+        ? sukarelaRightBound + 2
+        : sukarelaAnchor
+          ? sukarelaAnchor.xEnd + 35
+          : Infinity;
+
+    const sukarelaBalCandidates = postLoanSubCols
+      .filter(
+        (c) =>
+          classifySavingsSubRole(c.upper) === 'bal' &&
+          c !== hariRayaBalCol &&
+          c.x > leftBoundX &&
+          c.x < rightBoundX
+      )
+      .sort((a, b) => b.x - a.x);
+
+    if (sukarelaBalCandidates.length > 0) {
+      sukarelaBalCol = sukarelaBalCandidates[0];
+    }
+  }
+
   const loansDeptLeafIdx = finalLeafCols.indexOf(loansDeptCol);
   const boundaries: number[] = [];
   for (let i = 0; i < finalLeafCols.length - 1; i++) {
@@ -1699,14 +1739,14 @@ function detectPendapatanLayout(rows: PdfRow[]): PendapatanLayout | null {
     balance: getIntervalForCol(loansBalanceCol, 'balance'),
     dept: getIntervalForCol(loansDeptCol, 'dept'),
     wajibDept: wajibCluster?.dept ? getIntervalForCol(wajibCluster.dept, 'wajibDept') : null,
-    sukarelaBalance: sukarelaCluster?.bal
-      ? getIntervalForCol(sukarelaCluster.bal, 'sukarelaBalance')
+    sukarelaBalance: sukarelaBalCol
+      ? getIntervalForCol(sukarelaBalCol, 'sukarelaBalance')
       : null,
-    sukarelaDept: sukarelaCluster?.dept
-      ? getIntervalForCol(sukarelaCluster.dept, 'sukarelaDept')
+    sukarelaDept: sukarelaDeptCol
+      ? getIntervalForCol(sukarelaDeptCol, 'sukarelaDept')
       : null,
-    sukarelaWithd: sukarelaCluster?.withd
-      ? getIntervalForCol(sukarelaCluster.withd, 'sukarelaWithd')
+    sukarelaWithd: sukarelaWithdCol
+      ? getIntervalForCol(sukarelaWithdCol, 'sukarelaWithd')
       : null,
     hariRayaBalance: hariRayaBalCol ? getIntervalForCol(hariRayaBalCol, 'hariRayaBalance') : null,
     hariRayaDept: hariRayaDeptCol ? getIntervalForCol(hariRayaDeptCol, 'hariRayaDept') : null,

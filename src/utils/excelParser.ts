@@ -2589,8 +2589,45 @@ export function buildStableAdmChecklistKey(
 }
 
 /**
+ * Kunci unik stabil khusus item Detail Kekurangan ADM berbasis
+ * Nama Anggota + Center + Jenis Keterangan.
+ * Dijamin aman untuk Firestore map key (tanpa prefix/suffix "__").
+ */
+export function buildStableAdmKekuranganKey(
+  namaAnggota: string,
+  center: string,
+  jenisKeterangan: string
+): string {
+  const normToken = (raw: string, fallback: string, maxLen: number): string =>
+    String(raw || '')
+      .replace(/\u00A0/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, maxLen) || fallback;
+
+  const anggotaToken = normToken(namaAnggota, 'anggota', 42);
+  const centerToken = normToken(center, 'ctr', 18);
+  const ketToken = normToken(jenisKeterangan, 'ket', 42);
+  return `adm_k_${anggotaToken}_${centerToken}_${ketToken}`
+    .replace(/_+$/g, '')
+    .slice(0, 118);
+}
+
+/**
+ * Mengidentifikasi apakah sebuah kunci checklist milik Detail Kekurangan ADM
+ * (bukan Rincian Monitoring).
+ */
+export function isAdmKekuranganChecklistKey(key: string): boolean {
+  const k = String(key || '').trim();
+  return k.startsWith('adm_k_') || k.startsWith('adm__') || k.startsWith('ADM_');
+}
+
+/**
  * Mengambil status checklist menggunakan kunci stabil baru dengan fallback
- * ke kunci lama (berbasis indeks baris) agar data lama tetap terbaca utuh.
+ * ke kunci stabil lama dan kunci berbasis indeks baris agar data lama tetap terbaca utuh.
  */
 export function getAdmChecklistEntry(
   admChecklist:
@@ -2604,18 +2641,23 @@ export function getAdmChecklistEntry(
           returnedByAdmin?: boolean;
           returnedAtMs?: number;
           returnedByName?: string;
+          verifiedByAdmin?: boolean;
+          verifiedAtMs?: number;
+          verifiedByName?: string;
           monitoringKey?: string;
         }
       >
     | undefined
     | null,
   stableKey: string,
-  legacyKey?: string
+  legacyKey?: string,
+  extraFallbackKey?: string
 ) {
   if (!admChecklist) return undefined;
   return (
     admChecklist[stableKey] ||
-    (legacyKey ? admChecklist[legacyKey] : undefined)
+    (legacyKey ? admChecklist[legacyKey] : undefined) ||
+    (extraFallbackKey ? admChecklist[extraFallbackKey] : undefined)
   );
 }
 

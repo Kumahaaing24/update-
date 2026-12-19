@@ -35,6 +35,8 @@ import {
 } from '../utils/authCrypto';
 import {
   buildStableAdmChecklistKey,
+  buildStableAdmKekuranganKey,
+  isAdmKekuranganChecklistKey,
   isAsmenPosition,
   isMsaOrFsaPosition,
   isTamuPosition,
@@ -794,6 +796,18 @@ function sanitizeAdmChecklistItemForCloud(
   if (item?.returnedByName !== undefined) {
     base.returnedByName = String(item.returnedByName ?? '').slice(0, 120);
   }
+  if (item?.verifiedByAdmin !== undefined) {
+    base.verifiedByAdmin = Boolean(item.verifiedByAdmin);
+  }
+  if (
+    typeof item?.verifiedAtMs === 'number' &&
+    Number.isFinite(item.verifiedAtMs)
+  ) {
+    base.verifiedAtMs = Math.floor(item.verifiedAtMs);
+  }
+  if (item?.verifiedByName !== undefined) {
+    base.verifiedByName = String(item.verifiedByName ?? '').slice(0, 120);
+  }
   if (item?.monitoringKey) {
     const cleanKey = sanitizeFirestoreKey(String(item.monitoringKey), 100);
     if (cleanKey) {
@@ -1056,6 +1070,69 @@ export async function saveAdmChecklistToCloud(params: {
   }
 }
 
+export async function resetAdmKekuranganChecklistInCloud(params: {
+  uid?: string;
+}): Promise<{ clearedCount: number; remainingItems: AdmChecklistMap }> {
+  const path = 'admState/checklist';
+  const authUser = await ensureFirebaseAuth({ allowAnonymous: true });
+  const resolvedUid = String(authUser?.uid || params.uid || '').trim();
+  if (!authUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi Firebase Auth belum aktif untuk mereset data administrasi.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, path);
+  }
+
+  let existingCloudItems: AdmChecklistMap = {};
+  try {
+    const snap = await getDoc(doc(db, 'admState', 'checklist'));
+    if (
+      snap.exists() &&
+      snap.data().items &&
+      typeof snap.data().items === 'object'
+    ) {
+      existingCloudItems = snap.data().items as AdmChecklistMap;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  let clearedCount = 0;
+  const preservedRaw: AdmChecklistMap = {};
+  const sanitizedPreserved: Record<string, Record<string, unknown>> = {};
+
+  for (const [key, val] of Object.entries(existingCloudItems)) {
+    if (isAdmKekuranganChecklistKey(key)) {
+      clearedCount += 1;
+      continue;
+    }
+    const safeKey = sanitizeFirestoreKey(key, 120);
+    if (!safeKey || !val) continue;
+    preservedRaw[safeKey] = val;
+    sanitizedPreserved[safeKey] = sanitizeAdmChecklistItemForCloud(val);
+  }
+
+  const cleanPayload = sanitizeFirestorePayload({
+    items: sanitizedPreserved,
+    updatedByUid: resolvedUid,
+  });
+
+  try {
+    await setDoc(doc(db, 'admState', 'checklist'), {
+      ...cleanPayload,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+
+  return {
+    clearedCount,
+    remainingItems: preservedRaw,
+  };
+}
+
 export async function saveAdmChecklistEntryToCloud(params: {
   uid?: string;
   rowKey: string;
@@ -1232,7 +1309,15 @@ export async function uploadAdmDraftBatchToCloud(params: {
 
   validDrafts.forEach((draft, idx) => {
     const stableKey = sanitizeFirestoreKey(
-      buildStableAdmChecklistKey(draft.category, draft.anggota, draft.center),
+      draft.category === 'Kekurangan Adm'
+        ? draft.rowKey && draft.rowKey.startsWith('adm_k_')
+          ? draft.rowKey
+          : buildStableAdmKekuranganKey(
+              draft.anggota,
+              draft.center,
+              draft.systemNote
+            )
+        : buildStableAdmChecklistKey(draft.category, draft.anggota, draft.center),
       120
     );
     if (!stableKey) return;
@@ -1250,6 +1335,7 @@ export async function uploadAdmDraftBatchToCloud(params: {
       note: cleanManualNote,
       completedAt,
       returnedByAdmin: false,
+      ...(draft.category === 'Kekurangan Adm' ? { verifiedByAdmin: false } : {}),
       ...(cleanAdminNote ? { adminNote: cleanAdminNote.slice(0, 300) } : {}),
       ...(safeMonKey ? { monitoringKey: safeMonKey } : {}),
     };
@@ -1506,6 +1592,23 @@ export function enqueueAdmSyncTasks(newTasks: AdmSyncQueueTask[]): number {
   }
   writeAdmSyncQueue(next);
   return next.length;
+}
+
+export function clearAdmKekuranganSyncQueue(): number {
+  const current = readAdmSyncQueue();
+  const remaining = current.filter((task) => {
+    if (task.kind === 'adm_entry') {
+      return !isAdmKekuranganChecklistKey(task.rowKey);
+    }
+    if (task.kind === 'completion_log') {
+      return !isAdmKekuranganChecklistKey(task.notification?.rowKey || '');
+    }
+    return true;
+  });
+  if (remaining.length !== current.length) {
+    writeAdmSyncQueue(remaining);
+  }
+  return remaining.length;
 }
 
 let activeAdmQueueFlushPromise: Promise<{

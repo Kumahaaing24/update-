@@ -21,12 +21,12 @@ import {
   sanitizePencairanColumns,
 } from '../utils/excelParser';
 import {
+  extractExcelDateIso,
   formatCtrLabel,
   formatIsoDateToDisplayLabel,
   formatNumberID,
   formatRupiah,
   formatTwoLineDateSearchText,
-  getExcelDateMonthWeek,
   isExcelDateMatchingIso,
   parseNumericValue,
 } from '../utils/formatters';
@@ -34,6 +34,83 @@ import { useTableCustomization } from '../contexts/TableCustomizationContext';
 import { DisbursementDatePicker } from './DisbursementDatePicker';
 import { TableFullscreenWrapper } from './TableFullscreenWrapper';
 import { TwoLineDateCell } from './TwoLineDateCell';
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const MS_PER_WEEK = 7 * MS_PER_DAY;
+
+function parseIsoDateUtcParts(
+  dateIso: string
+): { year: number; month: number; day: number; utcMs: number } | null {
+  const m = dateIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const year = parseInt(m[1], 10);
+  const month = parseInt(m[2], 10);
+  const day = parseInt(m[3], 10);
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
+  }
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  if (day > daysInMonth) return null;
+  return { year, month, day, utcMs: Date.UTC(year, month - 1, day) };
+}
+
+/**
+ * Timestamp UTC hari Senin pada blok kalender Senin–Jumat yang memuat `utcMs`.
+ * (Senin=0, Selasa=1, ..., Jumat=4, Sabtu=5, Minggu=6)
+ */
+function getWeekMondayUtcMs(utcMs: number): number {
+  const dow = new Date(utcMs).getUTCDay();
+  const mondayBasedDow = (dow + 6) % 7;
+  return utcMs - mondayBasedDow * MS_PER_DAY;
+}
+
+/**
+ * Fallback jangkar Senin blok 1 bila bulan terkait belum memiliki tanggal pencairan:
+ * diambil dari hari kerja pertama (Senin–Jumat) di bulan tersebut.
+ */
+function getCalendarFirstWeekdayAnchorMondayUtcMs(
+  year: number,
+  month: number
+): number {
+  const firstDayUtcMs = Date.UTC(year, month - 1, 1);
+  const dow = new Date(firstDayUtcMs).getUTCDay();
+  if (dow === 6) return Date.UTC(year, month - 1, 3); // Sabtu -> Senin tgl 3
+  if (dow === 0) return Date.UTC(year, month - 1, 2); // Minggu -> Senin tgl 2
+  return getWeekMondayUtcMs(firstDayUtcMs);
+}
+
+/**
+ * Hitung nomor minggu (1, 2, 3, 4, 5, ...) mengikuti blok kalender Senin–Jumat:
+ * Blok 1 dimulai dari tanggal pencairan paling awal di bulan aktif hingga Jumat terdekat,
+ * lalu setiap hari Senin berikutnya membuka minggu baru hingga akhir bulan.
+ */
+function getBlockWeekNumber(
+  dateUtcMs: number,
+  anchorMondayUtcMs: number
+): number {
+  const weekMondayUtcMs = getWeekMondayUtcMs(dateUtcMs);
+  const diffWeeks = Math.round(
+    (weekMondayUtcMs - anchorMondayUtcMs) / MS_PER_WEEK
+  );
+  return Math.max(1, diffWeeks + 1);
+}
+
+function getMonthTotalBlockWeeks(
+  year: number,
+  month: number,
+  anchorMondayUtcMs: number
+): number {
+  const lastDayUtcMs = Date.UTC(year, month, 0);
+  return getBlockWeekNumber(lastDayUtcMs, anchorMondayUtcMs);
+}
 
 interface PencairanViewProps {
   sheets: ExcelSheetsMap;
@@ -45,6 +122,7 @@ interface PencairanViewProps {
 }
 
 interface MappedPencairanRow {
+  rowIndex: number;
   center: string;
   namaAnggota: string;
   jenisPinjaman: string;
@@ -53,6 +131,9 @@ interface MappedPencairanRow {
   namaStaf: string;
   jangkaWaktu: string;
   rawTglCair: unknown;
+  dateIso: string | null;
+  monthKey: string;
+  weekNumber: number | null;
   tglCairSearch: string;
   jmlPencairan: number;
   osPokok: number;
@@ -98,6 +179,7 @@ export function PencairanView({
   onResetPencairanColumns,
 }: PencairanViewProps) {
   const [filterType, setFilterType] = useState<PencairanFilter>('ALL');
+  const [selectedWeek, setSelectedWeek] = useState<string>('ALL');
   const [selectedDateIso, setSelectedDateIso] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const selectedDateLabel = useMemo(
@@ -118,15 +200,75 @@ export function PencairanView({
     [pencairanColumns]
   );
 
-  const mappedRows = useMemo<MappedPencairanRow[]>(() => {
+  const { mappedRows, monthAnchorMap, activeMonthTotalWeeks } = useMemo(() => {
     const rawRows = getSheetRowsCaseInsensitive(
       sheets,
       'DETAIL PENCAIRAN dan TPK'
     );
+
+    // Pass 1: tentukan jangkar blok Minggu 1 (Senin dari tanggal pencairan paling awal)
+    // per bulan dari seluruh baris valid cabang agar konsisten untuk semua peran/staf.
+    const earliestUtcMsByMonth = new Map<string, number>();
+    const monthCounts = new Map<string, number>();
+
+    for (let rawIdx = 0; rawIdx < rawRows.length; rawIdx++) {
+      const r = rawRows[rawIdx];
+      const rawCols = Array.isArray(r._cols) ? r._cols : [];
+      const rowJoined = rawCols
+        .slice(0, 12)
+        .map((v) => String(v ?? '').trim())
+        .join(' ');
+      const weekMarkerMatch = rowJoined.match(/\bMINGGU\s*(?:KE)?[-\s]*(\d+)\b/i);
+
+      const {
+        namaAnggota,
+        statusPinjaman,
+        rawTglCair,
+        rawJumlahPencairan,
+        rawOutstandingPokok,
+        rawNetDisburse,
+      } = getPencairanRowFields(r, effectiveCols);
+
+      const jmlPencairan = parseNumericValue(rawJumlahPencairan);
+      const osPokok = parseNumericValue(rawOutstandingPokok);
+      const isBatalRealisasi =
+        statusPinjaman.replace(/\s+/g, ' ').trim().toLowerCase() ===
+        'batal realisasi';
+      const netDisburse = isBatalRealisasi
+        ? 0
+        : parseNumericValue(rawNetDisburse);
+
+      const isSectionMarkerRow =
+        Boolean(weekMarkerMatch) &&
+        (namaAnggota === '' ||
+          /\bMINGGU\s*(?:KE)?[-\s]*\d+\b/i.test(namaAnggota) ||
+          (jmlPencairan === 0 && osPokok === 0 && netDisburse === 0));
+
+      if (isSectionMarkerRow || isSummaryRow(namaAnggota)) continue;
+
+      const dateIso = extractExcelDateIso(rawTglCair);
+      const parsedDate = dateIso ? parseIsoDateUtcParts(dateIso) : null;
+      if (!parsedDate || !dateIso) continue;
+
+      const monthKey = dateIso.slice(0, 7);
+      monthCounts.set(monthKey, (monthCounts.get(monthKey) || 0) + 1);
+      const prevEarliest = earliestUtcMsByMonth.get(monthKey);
+      if (prevEarliest === undefined || parsedDate.utcMs < prevEarliest) {
+        earliestUtcMsByMonth.set(monthKey, parsedDate.utcMs);
+      }
+    }
+
+    const anchorMap = new Map<string, number>();
+    for (const [monthKey, earliestUtcMs] of earliestUtcMsByMonth.entries()) {
+      anchorMap.set(monthKey, getWeekMondayUtcMs(earliestUtcMs));
+    }
+
+    // Pass 2: petakan baris sesuai filter sesi staf & hitung blok minggu Senin–Jumat
     let currentSheetWeek: string | null = null;
     const out: MappedPencairanRow[] = [];
 
-    for (const r of rawRows) {
+    for (let rawIdx = 0; rawIdx < rawRows.length; rawIdx++) {
+      const r = rawRows[rawIdx];
       const rawCols = Array.isArray(r._cols) ? r._cols : [];
       const rowJoined = rawCols
         .slice(0, 12)
@@ -152,7 +294,8 @@ export function PencairanView({
       const jmlPencairan = parseNumericValue(rawJumlahPencairan);
       const osPokok = parseNumericValue(rawOutstandingPokok);
       const isBatalRealisasi =
-        statusPinjaman.toLowerCase() === 'batal realisasi';
+        statusPinjaman.replace(/\s+/g, ' ').trim().toLowerCase() ===
+        'batal realisasi';
       const netDisburse = isBatalRealisasi
         ? 0
         : parseNumericValue(rawNetDisburse);
@@ -175,13 +318,40 @@ export function PencairanView({
         continue;
       }
 
-      let weekLabel = currentSheetWeek || '';
-      if (!weekLabel) {
-        const weekNum = getExcelDateMonthWeek(rawTglCair);
-        weekLabel = weekNum ? `Minggu Ke-${weekNum}` : 'Lainnya';
+      const dateIso = extractExcelDateIso(rawTglCair);
+      const parsedDate = dateIso ? parseIsoDateUtcParts(dateIso) : null;
+      const monthKey = dateIso ? dateIso.slice(0, 7) : '';
+
+      // Blok kalender Senin–Jumat bulan aktif:
+      // Blok 1 = tanggal pencairan paling awal di bulan tersebut s.d. Jumat terdekat (Minggu 1)
+      // Setiap Senin berikutnya membuka minggu baru (Minggu 2, 3, 4, 5, dst.)
+      let weekNumber: number | null = null;
+      if (parsedDate && monthKey) {
+        const anchorMondayUtcMs =
+          anchorMap.get(monthKey) ??
+          getCalendarFirstWeekdayAnchorMondayUtcMs(
+            parsedDate.year,
+            parsedDate.month
+          );
+        weekNumber = getBlockWeekNumber(parsedDate.utcMs, anchorMondayUtcMs);
+      }
+      if (weekNumber === null && currentSheetWeek) {
+        const parsedOrder = parseWeekOrder(currentSheetWeek);
+        if (parsedOrder >= 1 && parsedOrder <= 6) {
+          weekNumber = parsedOrder;
+        }
       }
 
+      const weekLabel =
+        weekNumber !== null
+          ? `Minggu Ke-${weekNumber}`
+          : currentSheetWeek || 'Lainnya';
+
+      const weekOrder =
+        weekNumber !== null ? weekNumber : parseWeekOrder(weekLabel);
+
       out.push({
+        rowIndex: rawIdx,
         center,
         namaAnggota,
         jenisPinjaman,
@@ -190,6 +360,9 @@ export function PencairanView({
         namaStaf,
         jangkaWaktu,
         rawTglCair,
+        dateIso,
+        monthKey,
+        weekNumber,
         tglCairSearch: formatTwoLineDateSearchText(rawTglCair),
         jmlPencairan,
         osPokok,
@@ -197,21 +370,135 @@ export function PencairanView({
         poin,
         isBatalRealisasi,
         weekLabel,
-        weekOrder: parseWeekOrder(weekLabel),
+        weekOrder,
       });
     }
 
-    return out;
+    // Urutkan tanggal pencairan secara kronologis pada bulan aktif
+    out.sort((a, b) => {
+      if (a.dateIso && b.dateIso) {
+        const cmp = a.dateIso.localeCompare(b.dateIso);
+        if (cmp !== 0) return cmp;
+        return a.rowIndex - b.rowIndex;
+      }
+      if (a.dateIso && !b.dateIso) return -1;
+      if (!a.dateIso && b.dateIso) return 1;
+      if (a.weekOrder !== b.weekOrder) return a.weekOrder - b.weekOrder;
+      return a.rowIndex - b.rowIndex;
+    });
+
+    // Tentukan jumlah blok minggu pada bulan aktif
+    let dominantMonthKey = '';
+    let dominantCount = -1;
+    for (const [key, count] of monthCounts.entries()) {
+      if (
+        count > dominantCount ||
+        (count === dominantCount && key.localeCompare(dominantMonthKey) > 0)
+      ) {
+        dominantMonthKey = key;
+        dominantCount = count;
+      }
+    }
+
+    let totalWeeks = 4;
+    if (dominantMonthKey) {
+      const m = dominantMonthKey.match(/^(\d{4})-(\d{2})$/);
+      if (m) {
+        const y = parseInt(m[1], 10);
+        const mo = parseInt(m[2], 10);
+        const anchor =
+          anchorMap.get(dominantMonthKey) ??
+          getCalendarFirstWeekdayAnchorMondayUtcMs(y, mo);
+        totalWeeks = getMonthTotalBlockWeeks(y, mo, anchor);
+      }
+    } else {
+      const now = new Date();
+      const y = now.getFullYear();
+      const mo = now.getMonth() + 1;
+      totalWeeks = getMonthTotalBlockWeeks(
+        y,
+        mo,
+        getCalendarFirstWeekdayAnchorMondayUtcMs(y, mo)
+      );
+    }
+
+    return {
+      mappedRows: out,
+      monthAnchorMap: anchorMap,
+      activeMonthTotalWeeks: totalWeeks,
+    };
   }, [sheets, sessionFilter, effectiveCols]);
 
-  const filtered = useMemo(() => {
-    const dateFiltered = selectedDateIso
-      ? mappedRows.filter((item) =>
-          isExcelDateMatchingIso(item.rawTglCair, selectedDateIso)
-        )
-      : mappedRows;
+  const maxWeekNumber = useMemo(() => {
+    let highest = Math.max(4, activeMonthTotalWeeks);
+    for (const row of mappedRows) {
+      if (row.weekNumber !== null && row.weekNumber > highest) {
+        highest = row.weekNumber;
+      }
+    }
+    return highest;
+  }, [activeMonthTotalWeeks, mappedRows]);
 
-    const categoryFiltered = dateFiltered.filter((item) => {
+  const weekOptions = useMemo(() => {
+    const opts: Array<{ value: string; label: string }> = [
+      { value: 'ALL', label: 'Semua Minggu' },
+    ];
+    for (let w = 1; w <= maxWeekNumber; w++) {
+      opts.push({ value: String(w), label: `Minggu ${w}` });
+    }
+    return opts;
+  }, [maxWeekNumber]);
+
+  const effectiveWeek = useMemo(() => {
+    if (selectedWeek === 'ALL') return 'ALL';
+    return weekOptions.some((opt) => opt.value === selectedWeek)
+      ? selectedWeek
+      : 'ALL';
+  }, [selectedWeek, weekOptions]);
+
+  const handleWeekChange = (nextWeek: string) => {
+    setSelectedWeek(nextWeek);
+    if (nextWeek !== 'ALL' && selectedDateIso) {
+      const parsed = parseIsoDateUtcParts(selectedDateIso);
+      if (!parsed) {
+        setSelectedDateIso('');
+        return;
+      }
+      const mk = selectedDateIso.slice(0, 7);
+      const anchor =
+        monthAnchorMap.get(mk) ??
+        getCalendarFirstWeekdayAnchorMondayUtcMs(parsed.year, parsed.month);
+      if (getBlockWeekNumber(parsed.utcMs, anchor) !== parseInt(nextWeek, 10)) {
+        setSelectedDateIso('');
+      }
+    }
+  };
+
+  const handleDatePickerChange = (nextDateIso: string) => {
+    setSelectedDateIso(nextDateIso);
+    if (nextDateIso) {
+      setSelectedWeek('ALL');
+    }
+  };
+
+  const filtered = useMemo(() => {
+    const periodFiltered = mappedRows.filter((item) => {
+      if (
+        effectiveWeek !== 'ALL' &&
+        item.weekNumber !== parseInt(effectiveWeek, 10)
+      ) {
+        return false;
+      }
+      if (
+        selectedDateIso &&
+        !isExcelDateMatchingIso(item.rawTglCair, selectedDateIso)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const categoryFiltered = periodFiltered.filter((item) => {
       if (filterType === 'NON_UMUM') {
         const p = item.jenisPinjaman.toUpperCase();
         return p !== '' && p !== 'P.UMUM';
@@ -239,26 +526,38 @@ export function PencairanView({
         item.poin.toLowerCase().includes(q) ||
         item.weekLabel.toLowerCase().includes(q)
     );
-  }, [mappedRows, selectedDateIso, filterType, searchQuery]);
+  }, [
+    mappedRows,
+    effectiveWeek,
+    selectedDateIso,
+    filterType,
+    searchQuery,
+  ]);
 
   const groupedByWeek = useMemo(() => {
-    const map = new Map<string, MappedPencairanRow[]>();
+    const map = new Map<
+      string,
+      { weekOrder: number; items: MappedPencairanRow[] }
+    >();
     for (const item of filtered) {
-      const list = map.get(item.weekLabel);
-      if (list) {
-        list.push(item);
+      const entry = map.get(item.weekLabel);
+      if (entry) {
+        entry.items.push(item);
       } else {
-        map.set(item.weekLabel, [item]);
+        map.set(item.weekLabel, {
+          weekOrder: item.weekOrder,
+          items: [item],
+        });
       }
     }
-    const groups = Array.from(map.entries()).map(([weekLabel, items]) => ({
+    const groups = Array.from(map.entries()).map(([weekLabel, entry]) => ({
       weekLabel,
-      weekOrder: parseWeekOrder(weekLabel),
-      items,
-      sumJml: items.reduce((s, r) => s + r.jmlPencairan, 0),
-      sumOs: items.reduce((s, r) => s + r.osPokok, 0),
-      sumNet: items.reduce((s, r) => s + r.netDisburse, 0),
-      poinTotal: formatPoinTotal(items),
+      weekOrder: entry.weekOrder,
+      items: entry.items,
+      sumJml: entry.items.reduce((s, r) => s + r.jmlPencairan, 0),
+      sumOs: entry.items.reduce((s, r) => s + r.osPokok, 0),
+      sumNet: entry.items.reduce((s, r) => s + r.netDisburse, 0),
+      poinTotal: formatPoinTotal(entry.items),
     }));
     groups.sort((a, b) => a.weekOrder - b.weekOrder);
     return groups;
@@ -287,6 +586,67 @@ export function PencairanView({
     ALL: 'Semua',
     NON_UMUM: 'Non Umum',
     KHUSUS: 'Khusus',
+  };
+
+  const activeWeekLabel =
+    effectiveWeek !== 'ALL' ? `Minggu ${effectiveWeek}` : '';
+  const hasActivePeriodFilter = Boolean(
+    effectiveWeek !== 'ALL' || selectedDateIso
+  );
+
+  const activePeriodLabel = [
+    activeWeekLabel,
+    selectedDateLabel ? `Tgl ${selectedDateLabel}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const daftarHeadingSuffix = [labelMap[filterType], activePeriodLabel]
+    .filter(Boolean)
+    .join(' · ');
+
+  const renderPeriodFilterControls = (variant: 'toolbar' | 'fullscreen') => {
+    const isToolbar = variant === 'toolbar';
+    const selectClass = (isActive: boolean) =>
+      isToolbar
+        ? `h-[28px] px-2 py-0.5 rounded-lg border text-[11px] font-bold shadow-2xs transition-colors cursor-pointer outline-none shrink-0 ${
+            isActive
+              ? 'bg-[#0f5c63] text-white border-[#0f5c63]'
+              : 'bg-white hover:bg-teal-50 text-slate-700 hover:text-[#0f5c63] border-slate-200 hover:border-teal-300'
+          }`
+        : `h-[32px] px-2 sm:px-2.5 py-1 rounded-xl border text-[11px] sm:text-xs font-bold transition-colors cursor-pointer outline-none shrink-0 ${
+            isActive
+              ? 'bg-teal-50 text-[#08383d] border-teal-200'
+              : 'bg-[#0f5c63] hover:bg-[#157078] border-cyan-600 text-white'
+          }`;
+
+    return (
+      <>
+        <select
+          aria-label="Filter minggu pencairan"
+          value={effectiveWeek}
+          onChange={(e) => handleWeekChange(e.target.value)}
+          className={selectClass(effectiveWeek !== 'ALL')}
+          title="Filter berdasarkan siklus Minggu (Senin–Jumat)"
+        >
+          {weekOptions.map((opt) => (
+            <option
+              key={opt.value}
+              value={opt.value}
+              className="bg-white text-slate-800"
+            >
+              {opt.label}
+            </option>
+          ))}
+        </select>
+
+        <DisbursementDatePicker
+          selectedDateIso={selectedDateIso}
+          onChangeDate={handleDatePickerChange}
+          variant={variant}
+        />
+      </>
+    );
   };
 
   return (
@@ -394,7 +754,7 @@ export function PencairanView({
       <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-            Daftar Pencairan — {labelMap[filterType]} ({filtered.length})
+            Daftar Pencairan — {daftarHeadingSuffix} ({filtered.length})
           </h2>
           <div className="relative w-full sm:w-64">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -411,24 +771,12 @@ export function PencairanView({
         <TableFullscreenWrapper
           title="Rincian Pencairan & TPK"
           subtitle={
-            selectedDateLabel
-              ? `${filtered.length} anggota · Tgl ${selectedDateLabel}`
+            activePeriodLabel
+              ? `${filtered.length} anggota · ${activePeriodLabel}`
               : `${filtered.length} anggota · Kolom pertama & judul terkunci`
           }
-          toolbarExtra={
-            <DisbursementDatePicker
-              selectedDateIso={selectedDateIso}
-              onChangeDate={setSelectedDateIso}
-              variant="toolbar"
-            />
-          }
-          headerExtra={
-            <DisbursementDatePicker
-              selectedDateIso={selectedDateIso}
-              onChangeDate={setSelectedDateIso}
-              variant="fullscreen"
-            />
-          }
+          toolbarExtra={renderPeriodFilterControls('toolbar')}
+          headerExtra={renderPeriodFilterControls('fullscreen')}
           maxHeightClass="max-h-[520px]"
           tableId="pencairan_daftar"
           defaultSheet="DETAIL PENCAIRAN DAN TPK"
@@ -516,21 +864,24 @@ export function PencairanView({
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-10 text-center text-slate-400">
-                    {selectedDateIso ? (
+                    {hasActivePeriodFilter ? (
                       <div className="flex flex-col items-center justify-center gap-2.5 px-4">
                         <p className="text-xs sm:text-sm text-slate-500 font-medium">
-                          Data pencairan untuk tanggal{' '}
+                          Data pencairan untuk periode{' '}
                           <strong className="text-slate-700">
-                            {selectedDateLabel || selectedDateIso}
+                            {activePeriodLabel || selectedDateIso}
                           </strong>{' '}
                           belum tersedia / belum ada.
                         </p>
                         <button
                           type="button"
-                          onClick={() => setSelectedDateIso('')}
+                          onClick={() => {
+                            setSelectedWeek('ALL');
+                            setSelectedDateIso('');
+                          }}
                           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-teal-50 hover:bg-teal-100 text-[#0F5E5C] border border-teal-200 text-xs font-bold transition-colors cursor-pointer"
                         >
-                          Tampilkan Semua Tanggal
+                          Tampilkan Semua Minggu
                         </button>
                       </div>
                     ) : (

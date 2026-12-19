@@ -375,6 +375,9 @@ export interface AdmChecklistItem {
   returnedByAdmin?: boolean;
   returnedAtMs?: number;
   returnedByName?: string;
+  verifiedByAdmin?: boolean;
+  verifiedAtMs?: number;
+  verifiedByName?: string;
   monitoringKey?: string;
 }
 

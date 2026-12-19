@@ -245,6 +245,8 @@ registerRoute(
   ({ sameOrigin, request, url }) =>
     sameOrigin &&
     !url.pathname.startsWith('/api/') &&
+    !url.pathname.startsWith('/node_modules/') &&
+    !url.pathname.startsWith('/@') &&
     url.pathname !== '/version.json' &&
     url.pathname !== '/sw.js' &&
     (request.destination === 'script' ||

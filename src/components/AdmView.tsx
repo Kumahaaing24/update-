@@ -15,6 +15,7 @@ import {
   Trash2,
   Upload,
   X,
+  XCircle,
 } from 'lucide-react';
 import type {
   AdmChecklistMap,
@@ -26,6 +27,7 @@ import type {
 import {
   buildMonitoringCarryoverKey,
   buildStableAdmChecklistKey,
+  buildStableAdmKekuranganKey,
   createGlobalStaffSessionFilter,
   DEFAULT_MONITORING_COLUMNS,
   getAdmChecklistEntry,
@@ -53,6 +55,7 @@ import {
   normalizeIndonesianWeekday,
   parseAndFormatDateParts,
 } from '../utils/formatters';
+import { exportDetailKekuranganAdmExcel } from '../utils/admKekuranganExcelExport';
 import { exportDetailMonitoringExcel } from '../utils/monitoringExcelExport';
 import { useTableCustomization } from '../contexts/TableCustomizationContext';
 import { DisbursementDatePicker } from './DisbursementDatePicker';
@@ -100,6 +103,28 @@ interface AdmViewProps {
     center: string,
     staffName: string
   ) => void;
+  onApproveAdmKekurangan?: (
+    rowKey: string,
+    anggota: string,
+    center: string,
+    jenisKeterangan: string,
+    manualNoteFallback?: string,
+    legacyKey?: string,
+    baseStableKey?: string
+  ) => void;
+  onRejectAdmKekurangan?: (
+    rowKey: string,
+    adminNote: string,
+    anggota: string,
+    center: string,
+    staffName: string,
+    manualNoteFallback?: string,
+    legacyKey?: string,
+    baseStableKey?: string
+  ) => void;
+  canResetAdmKekurangan?: boolean;
+  onResetAdmKekurangan?: () => Promise<boolean | void> | boolean | void;
+  isResettingAdmKekurangan?: boolean;
   canSyncOrResetMonitoring?: boolean;
   onSyncOrResetMonitoring?: (mode: MonitoringSyncResetMode) => Promise<void> | void;
   isSyncingOrResettingMonitoring?: boolean;
@@ -140,6 +165,11 @@ export function AdmView({
   onUploadDrafts,
   isUploadingDrafts = false,
   onVerifyReturnMonitoring,
+  onApproveAdmKekurangan,
+  onRejectAdmKekurangan,
+  canResetAdmKekurangan = false,
+  onResetAdmKekurangan,
+  isResettingAdmKekurangan = false,
   canSyncOrResetMonitoring = false,
   onSyncOrResetMonitoring,
   isSyncingOrResettingMonitoring = false,
@@ -155,6 +185,7 @@ export function AdmView({
   const [filterTodayOnly, setFilterTodayOnly] = useState<boolean>(false);
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [showSyncResetModal, setShowSyncResetModal] = useState<boolean>(false);
+  const [showResetAdmModal, setShowResetAdmModal] = useState<boolean>(false);
   const [pendingSyncResetMode, setPendingSyncResetMode] =
     useState<MonitoringSyncResetMode | null>(null);
   const todayWeekday = useMemo(() => getTodayIndonesianWeekday(), []);
@@ -200,6 +231,16 @@ export function AdmView({
     null
   );
   const admNoteInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [rejectingAdmKey, setRejectingAdmKey] = useState<string | null>(null);
+  const [admRejectNotes, setAdmRejectNotes] = useState<Record<string, string>>(
+    {}
+  );
+  const [admRejectWarningKey, setAdmRejectWarningKey] = useState<string | null>(
+    null
+  );
+  const admRejectInputRefs = useRef<Record<string, HTMLInputElement | null>>(
+    {}
+  );
   const sessionFilter = useMemo(
     () => createGlobalStaffSessionFilter(profile),
     [profile]
@@ -212,6 +253,8 @@ export function AdmView({
     !effectiveReadOnly;
   const effectiveCanSyncOrReset =
     canSyncOrResetMonitoring && effectiveCanVerify && Boolean(onSyncOrResetMonitoring);
+  const effectiveCanResetAdmKekurangan =
+    canResetAdmKekurangan && effectiveCanVerify && Boolean(onResetAdmKekurangan);
 
   const effectiveMonCols = useMemo(
     () => sanitizeMonitoringColumns(monitoringColumns),
@@ -233,7 +276,7 @@ export function AdmView({
     return 'W';
   }, [tableCustomizations, effectiveMonCols.catatanAdmin]);
 
-  const validAdm = useMemo(() => {
+  const allScopedAdm = useMemo(() => {
     const admRows = getSheetRowsCaseInsensitive(sheets, 'ADM');
     return admRows
       .map((r, idx) => {
@@ -262,39 +305,106 @@ export function AdmView({
             ? cols[5]
             : r['KETERANAN'] || r['KETERANGAN'] || '-'
         ).trim();
+
+        const excelManualNote = String(
+          cols[6] !== undefined && cols[6] !== ''
+            ? cols[6]
+            : r['KETERANGAN MANUAL'] || r['Keterangan Manual'] || ''
+        ).trim();
+        const excelStatusText = String(
+          cols[7] !== undefined && cols[7] !== ''
+            ? cols[7]
+            : r['STATUS'] || r['Status'] || ''
+        ).trim();
+        const excelCompletedAt =
+          cols[8] !== undefined && cols[8] !== ''
+            ? cols[8]
+            : r['TANGGAL PENYELESAIAN'] || r['Tanggal Penyelesaian'] || '';
+        const excelAdminNote = String(
+          cols[9] !== undefined && cols[9] !== ''
+            ? cols[9]
+            : r['CATATAN ADMIN'] || r['Catatan Admin'] || ''
+        ).trim();
+        const excelVerifyText = String(
+          cols[10] !== undefined && cols[10] !== ''
+            ? cols[10]
+            : r['VERIFIKASI ADMIN'] || r['Verifikasi Admin'] || ''
+        ).trim();
+
         const legacyKey = `ADM_${idx}_${namaAnggota}_${center}`.replace(
           /[^a-zA-Z0-9_]/g,
           '_'
         );
-        const stableKey = buildStableAdmChecklistKey(
+        const baseStableKey = buildStableAdmChecklistKey(
           'Kekurangan Adm',
           namaAnggota,
           center
         );
-        const checkState = getAdmChecklistEntry(
+        const stableKey = buildStableAdmKekuranganKey(
+          namaAnggota,
+          center,
+          keterangan
+        );
+        const savedCheckEntry = getAdmChecklistEntry(
           admChecklist,
           stableKey,
+          baseStableKey,
           legacyKey
-        ) || { done: false, note: '' };
-        const draftEntry = admLocalDrafts[stableKey];
+        );
+        const checkState = savedCheckEntry || { done: false, note: '' };
+        const draftEntry =
+          admLocalDrafts[stableKey] || admLocalDrafts[baseStableKey];
         const isDraft = Boolean(draftEntry);
-        const isDone = Boolean(checkState.done);
-        const completedAt = isDraft
+
+        const excelStatusNorm = excelStatusText.toLowerCase();
+        const isExcelDone =
+          excelStatusNorm === 'sudah' ||
+          excelStatusNorm === 'selesai' ||
+          excelStatusNorm === 'oke' ||
+          excelStatusNorm === 'ok';
+        const isExcelVerified =
+          excelVerifyText.toLowerCase() === 'ok' ||
+          excelVerifyText.toLowerCase().includes('terverifikasi');
+
+        const returnedByAdmin = Boolean(checkState.returnedByAdmin);
+        const verifiedByAdmin =
+          savedCheckEntry?.verifiedByAdmin !== undefined
+            ? Boolean(savedCheckEntry.verifiedByAdmin)
+            : isExcelVerified;
+        const isDone =
+          savedCheckEntry !== undefined
+            ? Boolean(savedCheckEntry.done)
+            : isExcelDone;
+
+        const completedAt: unknown = isDraft
           ? String(draftEntry?.completedAt || '')
           : isDone
-          ? String(checkState.completedAt || '')
+          ? String(checkState.completedAt || '') || excelCompletedAt
           : '';
         const completedAtSearch = formatTwoLineDateSearchText(completedAt);
         const scheduleDay =
           parseAndFormatDateParts(rawTgl)?.dayName ||
           normalizeIndonesianWeekday(rawTgl);
         const admYearMonth = extractExcelYearMonth(rawTgl);
+        const savedNote = String(
+          admChecklist[stableKey]?.note ?? checkState.note ?? ''
+        );
         const manualNote = draftEntry
           ? String(draftEntry.manualNote || '')
-          : String(admChecklist[stableKey]?.note ?? checkState.note ?? '');
+          : savedNote || excelManualNote;
+        const savedAdminNote =
+          savedCheckEntry?.adminNote !== undefined
+            ? String(savedCheckEntry.adminNote || '').trim()
+            : '';
+        const adminNote =
+          savedCheckEntry?.adminNote !== undefined
+            ? savedAdminNote
+            : excelAdminNote;
 
         return {
+          rawRow: r,
           rowKey: stableKey,
+          baseStableKey,
           legacyKey,
           namaAnggota,
           center,
@@ -312,6 +422,13 @@ export function AdmView({
           namaStaf,
           done: isDone,
           isDraft,
+          verifiedByAdmin,
+          returnedByAdmin,
+          adminNote,
+          excelManualNote,
+          excelStatusText,
+          excelCompletedAt,
+          excelAdminNote,
           completedAt,
           completedAtSearch,
           manualNote,
@@ -325,6 +442,11 @@ export function AdmView({
           sessionFilter.matches(item.namaStaf)
       );
   }, [sheets, admChecklist, admLocalDrafts, sessionFilter, normTodayWeekday]);
+
+  const validAdm = useMemo(
+    () => allScopedAdm.filter((item) => !item.verifiedByAdmin),
+    [allScopedAdm]
+  );
 
   const {
     scopedMonTotal,
@@ -520,7 +642,8 @@ export function AdmView({
         item.namaStaf.toLowerCase().includes(q) ||
         item.hariTglSearch.toLowerCase().includes(q) ||
         item.completedAtSearch.toLowerCase().includes(q) ||
-        item.manualNote.toLowerCase().includes(q)
+        item.manualNote.toLowerCase().includes(q) ||
+        item.adminNote.toLowerCase().includes(q)
     );
   }, [validAdm, admSearchQuery, filterTodayOnly, activeMonth]);
 
@@ -586,6 +709,16 @@ export function AdmView({
           (activeMonth === 'ALL' || item.monthKey === activeMonth)
       ),
     [allMonItems, filterTodayOnly, activeMonth]
+  );
+
+  const exportableAdmItems = useMemo(
+    () =>
+      allScopedAdm.filter(
+        (item) =>
+          (!filterTodayOnly || item.isTodaySchedule) &&
+          (activeMonth === 'ALL' || item.monthKey === activeMonth)
+      ),
+    [allScopedAdm, filterTodayOnly, activeMonth]
   );
 
   const staffProgressSummary = useMemo(() => {
@@ -774,6 +907,90 @@ export function AdmView({
     if (inputEl) {
       inputEl.focus();
     }
+  };
+
+  const handleOpenAdmReject = (item: (typeof validAdm)[number]) => {
+    if (!effectiveCanVerify || !onRejectAdmKekurangan) return;
+    setRejectingAdmKey(item.rowKey);
+    setAdmRejectWarningKey(null);
+    setAdmRejectNotes((prev) => ({
+      ...prev,
+      [item.rowKey]: prev[item.rowKey] ?? item.adminNote ?? '',
+    }));
+    window.setTimeout(() => {
+      const el = admRejectInputRefs.current[item.rowKey];
+      if (el) el.focus();
+    }, 0);
+  };
+
+  const handleSubmitAdmReject = (item: (typeof validAdm)[number]) => {
+    if (!effectiveCanVerify || !onRejectAdmKekurangan) return;
+    const noteText = (admRejectNotes[item.rowKey] || '').trim();
+    if (!noteText) {
+      setAdmRejectWarningKey(item.rowKey);
+      const el = admRejectInputRefs.current[item.rowKey];
+      if (el) el.focus();
+      return;
+    }
+    setAdmRejectWarningKey(null);
+    setRejectingAdmKey(null);
+    setAdmRejectNotes((prev) => {
+      const next = { ...prev };
+      delete next[item.rowKey];
+      return next;
+    });
+    onRejectAdmKekurangan(
+      item.rowKey,
+      noteText,
+      item.namaAnggota,
+      item.center,
+      item.namaStaf,
+      item.manualNote,
+      item.legacyKey,
+      item.baseStableKey
+    );
+  };
+
+  const handleApproveAdmItem = (item: (typeof validAdm)[number]) => {
+    if (!effectiveCanVerify || !onApproveAdmKekurangan) return;
+    if (rejectingAdmKey === item.rowKey) {
+      setRejectingAdmKey(null);
+      setAdmRejectWarningKey(null);
+    }
+    onApproveAdmKekurangan(
+      item.rowKey,
+      item.namaAnggota,
+      item.center,
+      item.keterangan,
+      item.manualNote,
+      item.legacyKey,
+      item.baseStableKey
+    );
+  };
+
+  const handleDownloadAdmExcel = () => {
+    if (exportableAdmItems.length === 0) return;
+    exportDetailKekuranganAdmExcel(
+      exportableAdmItems.map((item) => ({
+        rawRow: item.rawRow,
+        namaStaf: item.namaStaf,
+        namaAnggota: item.namaAnggota,
+        center: item.center,
+        rawTgl: item.rawTgl,
+        keterangan: item.keterangan,
+        manualNote: item.manualNote,
+        excelManualNote: item.excelManualNote,
+        done: item.done,
+        isDraft: item.isDraft,
+        verifiedByAdmin: item.verifiedByAdmin,
+        returnedByAdmin: item.returnedByAdmin,
+        excelStatusText: item.excelStatusText,
+        completedAt: item.completedAt,
+        excelCompletedAt: item.excelCompletedAt,
+        adminNote: item.adminNote,
+        excelAdminNote: item.excelAdminNote,
+      }))
+    );
   };
 
   const handleDownloadMonitoringExcel = () => {
@@ -1181,6 +1398,40 @@ export function AdmView({
               />
             </div>
             {renderUploadDraftButton()}
+            {!sessionFilter.isReadOnlyGuest && (
+              <button
+                type="button"
+                onClick={handleDownloadAdmExcel}
+                disabled={exportableAdmItems.length === 0}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-bold shadow-sm transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[38px]"
+                title={
+                  exportableAdmItems.length === 0
+                    ? 'Belum ada data kekurangan ADM yang sesuai filter untuk diunduh'
+                    : `Unduh ${exportableAdmItems.length} baris Detail Kekurangan ADM${
+                        activeMonthLabel ? ` (${activeMonthLabel})` : ''
+                      } ke format Excel (.xlsx)`
+                }
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>Download Excel</span>
+              </button>
+            )}
+            {effectiveCanResetAdmKekurangan && (
+              <button
+                type="button"
+                onClick={() => setShowResetAdmModal(true)}
+                disabled={isResettingAdmKekurangan}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[38px]"
+                title="Reset data tersimpan Detail Kekurangan ADM ke kondisi awal"
+              >
+                <RotateCcw
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isResettingAdmKekurangan ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>Reset</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1204,6 +1455,7 @@ export function AdmView({
             { key: 'keteranganManual', defaultLabel: 'Keterangan Manual', lockMapping: true },
             { key: 'status', defaultLabel: 'Status', lockMapping: true },
             { key: 'tanggalPenyelesaian', defaultLabel: 'Tanggal Penyelesaian', lockMapping: true },
+            { key: 'verifikasiAdmin', defaultLabel: 'Verifikasi Admin', lockMapping: true },
           ]}
         >
           <table className="w-full text-left border-collapse text-xs sm:text-[13px]">
@@ -1230,12 +1482,15 @@ export function AdmView({
                 <th className="py-3 px-3 font-bold text-center whitespace-nowrap">
                   {getCustomHeader('adm_kekurangan', 'tanggalPenyelesaian', 'Tanggal Penyelesaian')}
                 </th>
+                <th className="py-3 px-3 font-bold text-center whitespace-nowrap min-w-[180px]">
+                  {getCustomHeader('adm_kekurangan', 'verifikasiAdmin', 'Verifikasi Admin')}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-slate-800">
               {filteredAdm.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-400">
+                  <td colSpan={8} className="py-8 text-center text-slate-400">
                     {filterTodayOnly && todayAllAdmCount === 0
                       ? 'Tidak ada jadwal untuk hari ini'
                       : activeMonth !== 'ALL' && activeMonthLabel && monthFilteredAdm.length === 0
@@ -1249,6 +1504,13 @@ export function AdmView({
                 filteredAdm.map((item) => {
                   const hasNoteWarning = admNoteWarningKey === item.rowKey;
                   const isCheckedVisual = item.isDraft || item.done;
+                  const isRejectedVisual =
+                    !item.done &&
+                    !item.isDraft &&
+                    (item.returnedByAdmin || Boolean(item.adminNote.trim()));
+                  const isRejectOpen = rejectingAdmKey === item.rowKey;
+                  const rejectDraftVal = admRejectNotes[item.rowKey] ?? '';
+                  const hasRejectWarning = admRejectWarningKey === item.rowKey;
                   return (
                     <tr
                       key={item.legacyKey}
@@ -1257,6 +1519,8 @@ export function AdmView({
                           ? 'group bg-orange-50/70 hover:bg-orange-50 transition-colors'
                           : item.done
                           ? 'group bg-teal-50/60 transition-colors'
+                          : isRejectedVisual
+                          ? 'group bg-rose-50/40 hover:bg-rose-50/70 transition-colors'
                           : 'group hover:bg-amber-50/40 transition-colors'
                       }
                     >
@@ -1266,6 +1530,8 @@ export function AdmView({
                             ? 'bg-orange-50'
                             : item.done
                             ? 'bg-teal-50'
+                            : isRejectedVisual
+                            ? 'bg-rose-50'
                             : 'bg-white group-hover:bg-amber-50'
                         }`}
                       >
@@ -1423,6 +1689,115 @@ export function AdmView({
                             item.isDraft ? 'text-orange-700' : 'text-teal-700'
                           }
                         />
+                      </td>
+                      <td className="py-2 px-2.5 text-center whitespace-normal break-words min-w-[185px] max-w-[260px] align-top">
+                        {effectiveCanVerify ? (
+                          <div className="space-y-1.5">
+                            {isRejectOpen ? (
+                              <div className="space-y-1.5 text-left">
+                                <input
+                                  ref={(el) => {
+                                    admRejectInputRefs.current[item.rowKey] = el;
+                                  }}
+                                  type="text"
+                                  value={rejectDraftVal}
+                                  onChange={(e) => {
+                                    const nextVal = e.target.value;
+                                    setAdmRejectNotes((prev) => ({
+                                      ...prev,
+                                      [item.rowKey]: nextVal,
+                                    }));
+                                    if (hasRejectWarning && nextVal.trim()) {
+                                      setAdmRejectWarningKey(null);
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleSubmitAdmReject(item);
+                                    } else if (e.key === 'Escape') {
+                                      setRejectingAdmKey(null);
+                                      setAdmRejectWarningKey(null);
+                                    }
+                                  }}
+                                  placeholder="Catatan Admin (mis. Slip tidak ada)"
+                                  aria-label={`Catatan Admin untuk ${item.namaAnggota}`}
+                                  className={`w-full text-xs px-2 py-1.5 rounded-lg border bg-white outline-none transition-colors ${
+                                    hasRejectWarning
+                                      ? 'border-rose-500 ring-1 ring-rose-300'
+                                      : 'border-rose-300 focus:border-rose-600'
+                                  }`}
+                                />
+                                {hasRejectWarning && (
+                                  <p className="text-[10px] font-semibold text-rose-600">
+                                    Isi Catatan Admin terlebih dahulu.
+                                  </p>
+                                )}
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSubmitAdmReject(item)}
+                                    className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                                  >
+                                    Simpan Tolak
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRejectingAdmKey(null);
+                                      setAdmRejectWarningKey(null);
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                                  >
+                                    Batal
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleApproveAdmItem(item)}
+                                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                                  title="Setujui (OK) — verifikasi final & keluarkan dari daftar kekurangan aktif"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Setujui (OK)</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenAdmReject(item)}
+                                  className="inline-flex items-center justify-center gap-1 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                                  title="Tolak / Belum Ada Fisik — isi Catatan Admin & kembalikan status ke Belum"
+                                >
+                                  <XCircle className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Tolak</span>
+                                </button>
+                              </div>
+                            )}
+                            {item.adminNote.trim() && !isRejectOpen && (
+                              <div className="rounded-lg bg-rose-50 border border-rose-200 px-2 py-1 text-[11px] font-semibold text-rose-900 whitespace-normal break-words text-left">
+                                <span className="text-[10px] font-extrabold uppercase tracking-wide text-rose-700 block">
+                                  Catatan Admin:
+                                </span>
+                                {item.adminNote.trim()}
+                              </div>
+                            )}
+                          </div>
+                        ) : item.adminNote.trim() ? (
+                          <div className="rounded-lg bg-rose-50 border border-rose-200 px-2 py-1 text-[11px] font-semibold text-rose-900 whitespace-normal break-words text-left">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wide text-rose-700 block">
+                              Catatan Admin:
+                            </span>
+                            {item.adminNote.trim()}
+                          </div>
+                        ) : item.done ? (
+                          <span className="inline-block px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-700 whitespace-nowrap">
+                            Menunggu Verifikasi
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400">-</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -2442,6 +2817,92 @@ export function AdmView({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Reset Khusus Detail Kekurangan ADM */}
+      {showResetAdmModal && effectiveCanResetAdmKekurangan && onResetAdmKekurangan && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reset-adm-kekurangan-title"
+          onClick={() => {
+            if (!isResettingAdmKekurangan) {
+              setShowResetAdmModal(false);
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-100">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+                <h3
+                  id="reset-adm-kekurangan-title"
+                  className="text-sm sm:text-base font-extrabold text-slate-900 leading-snug"
+                >
+                  Reset Detail Kekurangan ADM?
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isResettingAdmKekurangan}
+                onClick={() => setShowResetAdmModal(false)}
+                aria-label="Tutup dialog"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed">
+                Reset seluruh Keterangan Manual, Status, Tanggal Penyelesaian,
+                Catatan Admin, dan Verifikasi Admin pada Detail Kekurangan ADM
+                ke kondisi awal. Rincian Monitoring tidak terpengaruh.
+              </p>
+
+              <div className="flex items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={isResettingAdmKekurangan}
+                  onClick={async () => {
+                    const ok = await onResetAdmKekurangan();
+                    if (ok !== false) {
+                      setRejectingAdmKey(null);
+                      setAdmRejectNotes({});
+                      setAdmRejectWarningKey(null);
+                      setAdmNoteWarningKey(null);
+                      setShowResetAdmModal(false);
+                    }
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-70 disabled:cursor-wait whitespace-nowrap"
+                >
+                  <RotateCcw
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      isResettingAdmKekurangan ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span>
+                    {isResettingAdmKekurangan ? 'Mereset...' : 'Reset'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isResettingAdmKekurangan}
+                  onClick={() => setShowResetAdmModal(false)}
+                  className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  Batal
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

@@ -16,7 +16,6 @@ import {
   formatCompactHariTanggal,
   formatFindingLoanIdentity,
   formatRupiah,
-  formatShortKelompok,
 } from '../utils/formatters';
 
 interface FindingsViewProps {
@@ -44,6 +43,27 @@ function getKonteksBadgeClass(konteks?: string): string {
     return 'bg-amber-50 text-amber-800 border-amber-200';
   }
   return 'bg-teal-50 text-teal-800 border-teal-200';
+}
+
+function formatParKelompok(rawKelompok: string): string {
+  const trimmed = (rawKelompok || '').trim();
+  if (!trimmed || trimmed === '-') return '';
+  const stripped = trimmed
+    .replace(/^(?:KELOMPOK|KLPK|KLP|K)\.?\s*[-:]?\s*/i, '')
+    .trim();
+  return stripped ? `K ${stripped}` : '';
+}
+
+function formatParCenter(rawCenter: string): string {
+  const trimmed = (rawCenter || '').trim();
+  if (!trimmed || trimmed === '-') return '';
+  const stripped = trimmed.replace(/^(?:CENTER|CTR)\.?\s*[-:]?\s*/i, '').trim();
+  return stripped ? `CTR ${stripped}` : '';
+}
+
+function formatKelompokCenterLine(rawKelompok: string, rawCenter: string): string {
+  const parts = [formatParKelompok(rawKelompok), formatParCenter(rawCenter)].filter(Boolean);
+  return parts.join(' - ');
 }
 
 export const FindingsView: React.FC<FindingsViewProps> = ({
@@ -129,24 +149,14 @@ export const FindingsView: React.FC<FindingsViewProps> = ({
           <table className="w-full text-left border-separate border-spacing-0">
             <thead>
               <tr className="bg-[#0F5C5C] text-xs font-semibold text-white">
-                <th className="sticky top-0 left-0 z-30 w-[184px] min-w-[184px] max-w-[184px] bg-[#0F5C5C] border-b border-r border-white/10 py-3 pl-3.5 pr-2.5 text-left whitespace-nowrap">
+                <th className="sticky top-0 left-0 z-30 w-[196px] min-w-[196px] max-w-[196px] bg-[#0F5C5C] border-b border-r border-white/15 shadow-[4px_0_8px_-4px_rgba(15,23,42,0.28)] py-3 pl-3.5 pr-2.5 text-left whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => onSortChange('namaNasabah')}
                     className="inline-flex items-center gap-1 text-white hover:text-teal-100 transition-colors"
                   >
-                    Nama Nasabah
+                    Nama Anggota
                     {renderSortIcon('namaNasabah')}
-                  </button>
-                </th>
-                <th className="sticky top-0 left-[184px] z-30 w-[92px] min-w-[92px] bg-[#0F5C5C] border-b border-r border-white/15 shadow-[4px_0_8px_-4px_rgba(15,23,42,0.28)] py-3 px-2.5 text-center whitespace-nowrap">
-                  <button
-                    type="button"
-                    onClick={() => onSortChange('noCenter')}
-                    className="inline-flex items-center justify-center gap-1 text-white hover:text-teal-100 transition-colors mx-auto"
-                  >
-                    No Center
-                    {renderSortIcon('noCenter')}
                   </button>
                 </th>
                 <th className="sticky top-0 z-20 bg-[#0F5C5C] border-b border-r border-white/10 py-3 px-2.5 text-left whitespace-nowrap">
@@ -210,7 +220,7 @@ export const FindingsView: React.FC<FindingsViewProps> = ({
                 const isTransferChecked = Boolean(checkedTransfers[item.id]);
                 const isDobelChecked = Boolean(checkedDobelAngsuran[item.id]);
                 const { hari, tanggal } = formatCompactHariTanggal(item.hariTanggal);
-                const shortKelompok = formatShortKelompok(item.kelompok);
+                const kelompokCenterLine = formatKelompokCenterLine(item.kelompok, item.noCenter);
                 const isMultiLoan = Boolean(item.totalMemberLoans && item.totalMemberLoans > 1);
                 const loanIdentity = formatFindingLoanIdentity(item);
                 const idJenisParts = [
@@ -234,39 +244,30 @@ export const FindingsView: React.FC<FindingsViewProps> = ({
                     }`}
                   >
                     <td
-                      className={`sticky left-0 z-10 w-[184px] min-w-[184px] max-w-[184px] border-b border-slate-100 py-2.5 pl-3.5 pr-2.5 align-middle transition-colors ${stickyBgClass}`}
+                      className={`sticky left-0 z-10 w-[196px] min-w-[196px] max-w-[196px] border-b border-slate-100 border-r border-r-slate-200 shadow-[4px_0_6px_-4px_rgba(15,23,42,0.10)] py-2.5 pl-3.5 pr-2.5 align-middle transition-colors ${stickyBgClass}`}
                     >
                       <div className="font-bold uppercase text-slate-900 break-words leading-snug text-[13px]">
                         {item.namaNasabah}
                       </div>
-                      {idJenisParts.length > 0 ? (
-                        <div className="text-[11px] font-medium text-slate-500 tabular-nums mt-0.5 break-words leading-snug">
-                          {idJenisParts.join(' · ')}
+                      {idJenisParts.length > 0 || (isMultiLoan && loanIdentity) ? (
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] font-medium text-slate-500 tabular-nums leading-snug">
+                          {idJenisParts.length > 0 && <span>{idJenisParts.join(' · ')}</span>}
+                          {isMultiLoan && loanIdentity && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-slate-100 text-slate-700 border border-slate-200 leading-none">
+                              {loanIdentity}
+                            </span>
+                          )}
                         </div>
                       ) : item.isManualResolution ? (
                         <div className="text-[11px] text-teal-700 font-semibold mt-0.5 leading-snug">
                           Input Manual
                         </div>
                       ) : null}
-                      {isMultiLoan && loanIdentity && (
-                        <div className="mt-1">
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-slate-100 text-slate-700 border border-slate-200 leading-tight">
-                            {loanIdentity}
-                          </span>
-                        </div>
-                      )}
-                      {shortKelompok && (
+                      {kelompokCenterLine && (
                         <div className="text-[11px] font-medium text-slate-500 tabular-nums mt-0.5 break-words leading-snug">
-                          {shortKelompok}
+                          {kelompokCenterLine}
                         </div>
                       )}
-                    </td>
-                    <td
-                      className={`sticky left-[184px] z-10 w-[92px] min-w-[92px] border-b border-slate-100 border-r border-r-slate-200 shadow-[4px_0_6px_-4px_rgba(15,23,42,0.10)] py-2.5 px-2.5 text-center align-middle whitespace-nowrap transition-colors ${stickyBgClass}`}
-                    >
-                      <span className="tabular-nums font-semibold text-slate-800 text-[13px]">
-                        {item.noCenter}
-                      </span>
                     </td>
                     <td className="border-b border-slate-100 py-2.5 px-2.5 align-middle whitespace-nowrap">
                       {tanggal ? (
@@ -426,7 +427,7 @@ export const FindingsView: React.FC<FindingsViewProps> = ({
           const isTransferChecked = Boolean(checkedTransfers[item.id]);
           const isDobelChecked = Boolean(checkedDobelAngsuran[item.id]);
           const { hari, tanggal } = formatCompactHariTanggal(item.hariTanggal);
-          const shortKelompok = formatShortKelompok(item.kelompok);
+          const kelompokCenterLine = formatKelompokCenterLine(item.kelompok, item.noCenter);
           const isMultiLoan = Boolean(item.totalMemberLoans && item.totalMemberLoans > 1);
           const loanIdentity = formatFindingLoanIdentity(item);
           const idJenisText = [item.noId ? `ID ${item.noId}` : '', !isMultiLoan ? item.jenis : '']
@@ -448,28 +449,27 @@ export const FindingsView: React.FC<FindingsViewProps> = ({
                   <h3 className="text-[13px] font-bold uppercase text-slate-900 break-words leading-snug">
                     {item.namaNasabah}
                   </h3>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-medium text-slate-500 leading-snug">
-                    {idJenisText && (
-                      <span className="tabular-nums whitespace-nowrap">
-                        {idJenisText}
-                      </span>
-                    )}
-                    {isMultiLoan && loanIdentity && (
-                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-slate-100 text-slate-700 border border-slate-200 whitespace-nowrap">
-                        {loanIdentity}
-                      </span>
-                    )}
-                    {item.noCenter && item.noCenter !== '-' && (
-                      <span className="tabular-nums font-semibold text-slate-800 whitespace-nowrap">
-                        Ctr {item.noCenter}
-                      </span>
-                    )}
-                    {shortKelompok && (
-                      <span className="tabular-nums whitespace-nowrap">
-                        {shortKelompok}
-                      </span>
-                    )}
-                    <span className="font-medium text-slate-700 whitespace-nowrap">{item.namaStaf}</span>
+                  {idJenisText || (isMultiLoan && loanIdentity) ? (
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] font-medium text-slate-500 tabular-nums leading-snug">
+                      {idJenisText && <span className="whitespace-nowrap">{idJenisText}</span>}
+                      {isMultiLoan && loanIdentity && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums bg-slate-100 text-slate-700 border border-slate-200 leading-none whitespace-nowrap">
+                          {loanIdentity}
+                        </span>
+                      )}
+                    </div>
+                  ) : item.isManualResolution ? (
+                    <div className="text-[11px] text-teal-700 font-semibold mt-0.5 leading-snug">
+                      Input Manual
+                    </div>
+                  ) : null}
+                  {kelompokCenterLine && (
+                    <div className="text-[11px] font-medium text-slate-500 tabular-nums mt-0.5 leading-snug">
+                      {kelompokCenterLine}
+                    </div>
+                  )}
+                  <div className="mt-0.5 text-[11px] font-medium text-slate-700 leading-snug">
+                    {item.namaStaf}
                   </div>
                 </div>
 

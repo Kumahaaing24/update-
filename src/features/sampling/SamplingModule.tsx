@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Building2,
   Check,
@@ -60,6 +61,8 @@ import {
 } from './utils/samplingPersistence';
 import {
   buildNaikParPayloadHash,
+  clearPendingSharedNaikParPublish,
+  clearSharedNaikParFromBranch,
   publishSharedNaikParToBranch,
   type SharedNaikParBundle,
   type StaffDirectoryLookupItem,
@@ -219,6 +222,8 @@ export default function SamplingModule({
   );
   const [isPublishingNaikPar, setIsPublishingNaikPar] = useState(false);
   const [publishFeedback, setPublishFeedback] = useState<string>('');
+  const [isResettingAll, setIsResettingAll] = useState(false);
+  const [resetCloudError, setResetCloudError] = useState<string>('');
   const [isHydratingVault, setIsHydratingVault] = useState<boolean>(
     () => initialCached === null
   );
@@ -405,14 +410,20 @@ export default function SamplingModule({
     };
   }, [resolvedBranchKey]);
 
-  const handleResetData = useCallback(() => {
+  const handleResetData = useCallback(async () => {
+    if (isResettingAll) return;
+
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+
+    // 1. Reset state & antrean lokal Sampling seperti biasa
     skipNextSaveRef.current = true;
     latestPersistPayloadRef.current = null;
     void clearPersistedSamplingState(resolvedBranchKey);
+    clearPendingSharedNaikParPublish();
+
     setUploadedFiles([]);
     setPendapatanMembers([]);
     setPendapatanSavings([]);
@@ -435,13 +446,83 @@ export default function SamplingModule({
     });
     setActiveUploadKind(null);
     setHasAnalyzed(false);
-    setLastPublishMeta(null);
     setPublishFeedback('');
     setProgress(INITIAL_PROGRESS);
     setFilters(INITIAL_FILTERS);
     setCopied(false);
     setListCollapseVersion((v) => v + 1);
-  }, [resolvedBranchKey]);
+
+    // 2. Cabut/kosongkan data shared Kenaikan PAR di Firestore sesuai cabang aktif
+    setIsResettingAll(true);
+    setResetCloudError('');
+    try {
+      const clearRes = await clearSharedNaikParFromBranch({
+        branchKey: resolvedBranchKey,
+        clearedByName: publisherName,
+        clearedByRole: publisherRole,
+        previousRevision: sharedNaikParBundle?.meta?.revision || 0,
+      });
+
+      if (clearRes.ok && clearRes.syncedToCloud) {
+        setLastPublishMeta(null);
+        setResetCloudError('');
+        onSharedNaikParPublished?.(clearRes.bundle ?? { meta: null, items: [] });
+        onNotify?.('Reset Semua Berhasil', clearRes.message, 'success');
+      } else {
+        // Pertahankan status sinkronisasi cloud (lastPublishMeta / sharedNaikParBundle)
+        // agar tidak menyesatkan pengguna bahwa cloud sudah tercabut.
+        setResetCloudError(clearRes.message);
+        onNotify?.('Pembagian Cloud Belum Tercabut', clearRes.message, 'warning');
+      }
+    } finally {
+      setIsResettingAll(false);
+    }
+  }, [
+    isResettingAll,
+    resolvedBranchKey,
+    publisherName,
+    publisherRole,
+    sharedNaikParBundle?.meta?.revision,
+    onSharedNaikParPublished,
+    onNotify,
+  ]);
+
+  const handleRetryClearCloudNaikPar = useCallback(async () => {
+    if (isResettingAll) return;
+    setIsResettingAll(true);
+    try {
+      const clearRes = await clearSharedNaikParFromBranch({
+        branchKey: resolvedBranchKey,
+        clearedByName: publisherName,
+        clearedByRole: publisherRole,
+        previousRevision: sharedNaikParBundle?.meta?.revision || 0,
+      });
+
+      if (clearRes.ok && clearRes.syncedToCloud) {
+        setLastPublishMeta(null);
+        setResetCloudError('');
+        onSharedNaikParPublished?.(clearRes.bundle ?? { meta: null, items: [] });
+        onNotify?.(
+          'Pembagian Kenaikan PAR Dicabut',
+          'Data shared Kenaikan PAR di cloud berhasil dikosongkan.',
+          'success'
+        );
+      } else {
+        setResetCloudError(clearRes.message);
+        onNotify?.('Gagal Mencabut dari Cloud', clearRes.message, 'warning');
+      }
+    } finally {
+      setIsResettingAll(false);
+    }
+  }, [
+    isResettingAll,
+    resolvedBranchKey,
+    publisherName,
+    publisherRole,
+    sharedNaikParBundle?.meta?.revision,
+    onSharedNaikParPublished,
+    onNotify,
+  ]);
 
   const handleDeleteFile = useCallback((fileId: string) => {
     setUploadedFiles((prev) => {
@@ -746,11 +827,14 @@ export default function SamplingModule({
     });
   }, []);
 
-  const handleConfirmAction = useCallback(() => {
+  const handleConfirmAction = useCallback(async () => {
     if (!pendingConfirm) return;
     if (pendingConfirm.type === 'reset_all') {
-      handleResetData();
-    } else if (pendingConfirm.type === 'delete_file') {
+      await handleResetData();
+      setPendingConfirm(null);
+      return;
+    }
+    if (pendingConfirm.type === 'delete_file') {
       handleDeleteFile(pendingConfirm.fileId);
     } else if (pendingConfirm.type === 'delete_manual_resolution') {
       handleDeleteManualResolution(pendingConfirm.id);
@@ -767,8 +851,9 @@ export default function SamplingModule({
   ]);
 
   const handleCancelConfirm = useCallback(() => {
+    if (isResettingAll) return;
     setPendingConfirm(null);
-  }, []);
+  }, [isResettingAll]);
 
   const handleUpdateKeterangan = useCallback((id: string, value: string) => {
     setManualNotes((prev) => ({
@@ -961,6 +1046,18 @@ export default function SamplingModule({
       if (f.kind === 'pendapatan') pendapatan += 1;
       else if (f.kind === 'detil_transaksi') detil += 1;
       else transfer += 1;
+    }
+    return { pendapatan, detil, transfer };
+  }, [uploadedFiles]);
+
+  const fileNamesByKind = useMemo(() => {
+    const pendapatan: string[] = [];
+    const detil: string[] = [];
+    const transfer: string[] = [];
+    for (const f of uploadedFiles) {
+      if (f.kind === 'pendapatan') pendapatan.push(f.fileName);
+      else if (f.kind === 'detil_transaksi') detil.push(f.fileName);
+      else transfer.push(f.fileName);
     }
     return { pendapatan, detil, transfer };
   }, [uploadedFiles]);
@@ -1166,21 +1263,34 @@ export default function SamplingModule({
 
   const effectivePublishMeta = useMemo<SamplingPublishMeta | null>(() => {
     const cloudMeta = sharedNaikParBundle?.meta;
+    const cloudItemCount = sharedNaikParBundle?.items.length || 0;
+    const cloudWasCleared = Boolean(
+      cloudMeta && cloudMeta.totalItems === 0 && cloudItemCount === 0
+    );
+
     if (
       cloudMeta &&
       (!lastPublishMeta || cloudMeta.publishedAtMs >= lastPublishMeta.publishedAtMs)
     ) {
-      return {
-        publishedAtMs: cloudMeta.publishedAtMs,
-        publishedAtLabel: cloudMeta.publishedAtLabel,
-        publishedByName: cloudMeta.publishedByName,
-        payloadHash: cloudMeta.payloadHash,
-        totalItems: cloudMeta.totalItems,
-        staffCount: cloudMeta.staffCount,
-        syncSource: cloudMeta.syncSource,
-      };
+      if (cloudWasCleared) {
+        return null;
+      }
+      if (cloudMeta.totalItems > 0 || cloudItemCount > 0) {
+        return {
+          publishedAtMs: cloudMeta.publishedAtMs,
+          publishedAtLabel: cloudMeta.publishedAtLabel,
+          publishedByName: cloudMeta.publishedByName,
+          payloadHash: cloudMeta.payloadHash,
+          totalItems: cloudItemCount > 0 ? cloudItemCount : cloudMeta.totalItems,
+          staffCount: cloudMeta.staffCount,
+          syncSource: cloudMeta.syncSource,
+        };
+      }
     }
-    return lastPublishMeta;
+    if (lastPublishMeta && lastPublishMeta.totalItems > 0) {
+      return lastPublishMeta;
+    }
+    return null;
   }, [lastPublishMeta, sharedNaikParBundle]);
 
   const isCurrentNaikParPendingCloud = Boolean(
@@ -1208,6 +1318,7 @@ export default function SamplingModule({
 
     setIsPublishingNaikPar(true);
     setPublishFeedback('');
+    setResetCloudError('');
     try {
       const res = await publishSharedNaikParToBranch({
         branchKey: resolvedBranchKey,
@@ -1265,7 +1376,9 @@ export default function SamplingModule({
     uploadedFiles.length > 0 ||
     manualResolutions.length > 0 ||
     combinedErrors.length > 0 ||
-    combinedIgnoredIrrelevant.length > 0;
+    combinedIgnoredIrrelevant.length > 0 ||
+    Boolean(effectivePublishMeta && effectivePublishMeta.totalItems > 0) ||
+    Boolean(resetCloudError);
 
   return (
     <div className="bg-slate-50 text-slate-900 flex flex-col rounded-2xl border border-slate-200 shadow-xs overflow-x-clip">
@@ -1323,33 +1436,50 @@ export default function SamplingModule({
             {(hasAnySessionState || progress.isProcessing) && (
               <button
                 type="button"
+                disabled={isResettingAll}
                 onClick={requestResetAll}
-                className="min-h-[30px] sm:min-h-[34px] px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600"
+                className="min-h-[30px] sm:min-h-[34px] px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 rounded-lg transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 cursor-pointer"
               >
-                <RotateCcw className="w-3 h-3 sm:w-3.5 sm:h-3.5" strokeWidth={2} />
-                Reset Semua
+                <RotateCcw
+                  className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${isResettingAll ? 'animate-spin' : ''}`}
+                  strokeWidth={2}
+                />
+                {isResettingAll ? 'Mereset...' : 'Reset Semua'}
               </button>
             )}
           </div>
         </div>
 
         {/* Sent status & timestamp bar for Naik PAR publication */}
-        {effectivePublishMeta && activeNaikParFindings.length > 0 && (
+        {effectivePublishMeta && (activeNaikParFindings.length > 0 || effectivePublishMeta.totalItems > 0) && (
           <div className="max-w-7xl mx-auto px-3 sm:px-5 pb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] border-t border-slate-100 pt-1">
             <div className="flex flex-wrap items-center gap-1.5 text-slate-600">
               <span
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold ${
-                  isCurrentNaikParAlreadySent
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                  resetCloudError
+                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                    : isCurrentNaikParAlreadySent ||
+                        (activeNaikParFindings.length === 0 &&
+                          effectivePublishMeta.syncSource === 'cloud')
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border border-amber-200'
                 }`}
               >
-                <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={2} />
-                {isCurrentNaikParAlreadySent
-                  ? 'Naik PAR Terkirim ke Cloud'
-                  : isCurrentNaikParPendingCloud
-                    ? 'Tersimpan Lokal · Belum Sinkron Cloud'
-                    : 'Ada Perubahan Belum Dibagikan'}
+                {resetCloudError ? (
+                  <AlertTriangle className="w-3 h-3 shrink-0" strokeWidth={2} />
+                ) : (
+                  <CheckCircle2 className="w-3 h-3 shrink-0" strokeWidth={2} />
+                )}
+                {resetCloudError
+                  ? 'Pembagian Cloud Masih Aktif (Belum Tercabut)'
+                  : isCurrentNaikParAlreadySent
+                    ? 'Naik PAR Terkirim ke Cloud'
+                    : activeNaikParFindings.length === 0 &&
+                        effectivePublishMeta.syncSource === 'cloud'
+                      ? 'Pembagian Naik PAR Aktif di Staf'
+                      : isCurrentNaikParPendingCloud
+                        ? 'Tersimpan Lokal · Belum Sinkron Cloud'
+                        : 'Ada Perubahan Belum Dibagikan'}
               </span>
               <span className="tabular-nums font-medium text-slate-700">
                 Terakhir kirim: <strong>{effectivePublishMeta.publishedAtLabel}</strong>
@@ -1362,6 +1492,32 @@ export default function SamplingModule({
             {publishFeedback && (
               <span className="text-teal-700 font-medium">{publishFeedback}</span>
             )}
+          </div>
+        )}
+
+        {/* Clear cloud revocation error banner (keeps sync status honest on offline/permission errors) */}
+        {resetCloudError && (
+          <div
+            role="alert"
+            className="max-w-7xl mx-auto px-3 sm:px-5 pb-2 pt-1.5 border-t border-rose-100 bg-rose-50/70"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-800">
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle
+                  className="w-4 h-4 text-rose-600 shrink-0 mt-0.5"
+                  strokeWidth={2}
+                />
+                <span className="leading-relaxed font-medium">{resetCloudError}</span>
+              </div>
+              <button
+                type="button"
+                disabled={isResettingAll}
+                onClick={() => void handleRetryClearCloudNaikPar()}
+                className="self-start sm:self-center shrink-0 min-h-[30px] px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-[11px] font-bold transition-colors cursor-pointer"
+              >
+                {isResettingAll ? 'Mencabut...' : 'Coba Cabut Lagi'}
+              </button>
+            </div>
           </div>
         )}
       </header>
@@ -1379,6 +1535,10 @@ export default function SamplingModule({
           pendapatanFileCount={fileCounts.pendapatan}
           detailFileCount={fileCounts.detil}
           transferFileCount={fileCounts.transfer}
+          pendapatanFileNames={fileNamesByKind.pendapatan}
+          detailFileNames={fileNamesByKind.detil}
+          transferFileNames={fileNamesByKind.transfer}
+          storageScopeKey={resolvedBranchKey}
           activeUploadKind={activeUploadKind}
           progress={progress}
           errors={combinedErrors}
@@ -1672,11 +1832,14 @@ export default function SamplingModule({
                     {savingsSubTab === 'sukarela' ? (
                       <SukarelaFindingsView
                         allItems={sukarelaFindings}
+                        savingsRows={pendapatanSavings}
+                        detilRows={detilRows}
                         onUpdateKeterangan={handleUpdateSukarelaKeterangan}
                       />
                     ) : (
                       <HariRayaFindingsView
                         allItems={hariRayaFindings}
+                        savingsRows={pendapatanSavings}
                         onUpdateKeterangan={handleUpdateHariRayaKeterangan}
                       />
                     )}
@@ -1755,13 +1918,15 @@ export default function SamplingModule({
                   : pendingConfirm.kind === 'detil_transaksi'
                     ? 'Seluruh file pada 2. Folder Detail akan dihapus, dan status verifikasi detail serta deteksi Turun PAR (Top Up Khusus) akan diperbarui ulang. Data Pendapatan dan Data Transfer tetap dipertahankan.'
                     : 'Seluruh file pada 3. Data Transfer akan dihapus, dan penyaringan otomatis anggota transfer akan dibersihkan. Data Pendapatan dan Folder Detail tetap dipertahankan.'
-                : 'Seluruh file Pendapatan, Folder Detail, Data Transfer, hasil temuan, penyelesaian manual, status verifikasi (Transfer & Dobel Angsuran), Keterangan Manual, dan RTL akan dihapus sekaligus.'
+                : 'Reset keseluruhan data dan pembagian ke staf.'
         }
         confirmLabel={
-          pendingConfirm?.type === 'reset_all' ? 'Ya, Reset Semua' : 'Ya, Hapus'
+          pendingConfirm?.type === 'reset_all' ? 'Reset Semua' : 'Ya, Hapus'
         }
         cancelLabel="Batal"
-        onConfirm={handleConfirmAction}
+        isBusy={pendingConfirm?.type === 'reset_all' && isResettingAll}
+        busyLabel="Mereset & Mencabut..."
+        onConfirm={() => void handleConfirmAction()}
         onCancel={handleCancelConfirm}
       />
     </div>

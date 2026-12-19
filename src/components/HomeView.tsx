@@ -658,20 +658,6 @@ export function HomeView({
           <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
             Menu Utama
           </h2>
-
-          {!canAccessSampling && !isTamuGuest && staffNaikParItems.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setNaikParModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold transition-colors cursor-pointer"
-            >
-              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" strokeWidth={2.2} />
-              <span>Kenaikan PAR</span>
-              <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[11px] font-bold tabular-nums leading-none">
-                {staffNaikParItems.length}
-              </span>
-            </button>
-          )}
         </div>
 
         {/* Kartu Ikon Merah Kenaikan PAR (Khusus Staf Lapangan saat ada kiriman Naik PAR) */}
@@ -695,16 +681,7 @@ export function HomeView({
                   </span>
                 </div>
                 <div className="text-xs text-rose-700/90 group-hover:text-rose-100 leading-snug mt-0.5 transition-colors">
-                  Total OS{' '}
-                  <strong className="tabular-nums">
-                    {formatRupiah(
-                      staffNaikParItems.reduce(
-                        (sum, it) => sum + (Number(it.jumlahOs) || 0),
-                        0
-                      )
-                    )}
-                  </strong>{' '}
-                  · Klik untuk lihat rincian &amp; isi Keterangan Manual / RTL
+                  Kenaikan PAR {staffNaikParItems.length} anggota
                 </div>
               </div>
             </div>

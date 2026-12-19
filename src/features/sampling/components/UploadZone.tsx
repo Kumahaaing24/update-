@@ -10,7 +10,6 @@ import {
   FolderOpen,
   FolderUp,
   Info,
-  Plus,
   Trash2,
   Upload,
   X,
@@ -27,6 +26,10 @@ interface UploadZoneProps {
   pendapatanFileCount: number;
   detailFileCount: number;
   transferFileCount: number;
+  pendapatanFileNames?: string[];
+  detailFileNames?: string[];
+  transferFileNames?: string[];
+  storageScopeKey?: string;
   activeUploadKind: ReportKind | null;
   progress: BatchProgress;
   errors: FileParseError[];
@@ -34,6 +37,107 @@ interface UploadZoneProps {
   ignoredNonPdfCount: number;
   compact?: boolean;
   isConfirmOpen?: boolean;
+}
+
+type SourceContainerLabels = Partial<Record<ReportKind, string>>;
+
+function getSourceLabelsStorageKey(scopeKey: string): string {
+  return `mybranch_sampling_upload_source_labels:${scopeKey || 'default'}`;
+}
+
+function readStoredSourceLabels(scopeKey: string): SourceContainerLabels {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(getSourceLabelsStorageKey(scopeKey));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const result: SourceContainerLabels = {};
+    if (typeof parsed.pendapatan === 'string' && parsed.pendapatan.trim()) {
+      result.pendapatan = parsed.pendapatan.trim();
+    }
+    if (typeof parsed.detil_transaksi === 'string' && parsed.detil_transaksi.trim()) {
+      result.detil_transaksi = parsed.detil_transaksi.trim();
+    }
+    if (typeof parsed.data_transfer === 'string' && parsed.data_transfer.trim()) {
+      result.data_transfer = parsed.data_transfer.trim();
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredSourceLabels(scopeKey: string, labels: SourceContainerLabels): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (Object.keys(labels).length === 0) {
+      window.localStorage.removeItem(getSourceLabelsStorageKey(scopeKey));
+    } else {
+      window.localStorage.setItem(getSourceLabelsStorageKey(scopeKey), JSON.stringify(labels));
+    }
+  } catch {
+    // Ignore storage quota / private mode errors
+  }
+}
+
+function formatNamePreview(names: string[], maxShown = 2): string {
+  if (names.length <= maxShown) {
+    return names.join(', ');
+  }
+  return `${names.slice(0, maxShown).join(', ')} (+${names.length - maxShown} lainnya)`;
+}
+
+function extractContainerSourceLabel(
+  files: File[],
+  droppedDirNames?: string[]
+): string | null {
+  const uniqueDirs = Array.from(
+    new Set((droppedDirNames || []).map((name) => name.trim()).filter(Boolean))
+  );
+  if (uniqueDirs.length > 0) {
+    return `Folder: ${formatNamePreview(uniqueDirs)}`;
+  }
+
+  const relativeFolders = new Set<string>();
+  const zipNames = new Set<string>();
+
+  for (const file of files) {
+    const relPath = (file.webkitRelativePath || '').trim();
+    if (relPath.includes('/')) {
+      const topFolder = relPath.split('/')[0]?.trim();
+      if (topFolder && topFolder !== '__MACOSX') {
+        relativeFolders.add(topFolder);
+      }
+    }
+    if (file.name.toLowerCase().endsWith('.zip')) {
+      zipNames.add(file.name);
+    }
+  }
+
+  if (relativeFolders.size > 0) {
+    return `Folder: ${formatNamePreview(Array.from(relativeFolders))}`;
+  }
+
+  if (zipNames.size > 0) {
+    return `ZIP: ${formatNamePreview(Array.from(zipNames))}`;
+  }
+
+  return null;
+}
+
+function formatActiveSourceText(
+  fileCount: number,
+  containerLabel: string | undefined,
+  fileNames: string[]
+): string | null {
+  if (fileCount <= 0) return null;
+  if (containerLabel && containerLabel.trim()) {
+    return containerLabel.trim();
+  }
+  const cleanNames = fileNames.map((name) => name.trim()).filter(Boolean);
+  if (cleanNames.length === 0) return null;
+  return `File: ${formatNamePreview(cleanNames)}`;
 }
 
 async function readEntryFiles(entry: FileSystemEntry): Promise<File[]> {
@@ -100,6 +204,10 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
   pendapatanFileCount,
   detailFileCount,
   transferFileCount,
+  pendapatanFileNames = [],
+  detailFileNames = [],
+  transferFileNames = [],
+  storageScopeKey = 'default',
   activeUploadKind,
   progress,
   errors,
@@ -118,7 +226,81 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [draggingKind, setDraggingKind] = useState<ReportKind | null>(null);
   const [showErrors, setShowErrors] = useState(false);
-  const [showIgnored, setShowIgnored] = useState(false);
+  const [sourceContainerLabels, setSourceContainerLabels] = useState<SourceContainerLabels>(
+    () => readStoredSourceLabels(storageScopeKey)
+  );
+  const prevScopeKeyRef = useRef(storageScopeKey);
+  const prevCountsRef = useRef({
+    pendapatan: pendapatanFileCount,
+    detil_transaksi: detailFileCount,
+    data_transfer: transferFileCount,
+  });
+
+  useEffect(() => {
+    if (prevScopeKeyRef.current !== storageScopeKey) {
+      prevScopeKeyRef.current = storageScopeKey;
+      prevCountsRef.current = {
+        pendapatan: pendapatanFileCount,
+        detil_transaksi: detailFileCount,
+        data_transfer: transferFileCount,
+      };
+      setSourceContainerLabels(readStoredSourceLabels(storageScopeKey));
+      return;
+    }
+
+    const prev = prevCountsRef.current;
+    const clearedKinds: ReportKind[] = [];
+    if (prev.pendapatan > 0 && pendapatanFileCount === 0) {
+      clearedKinds.push('pendapatan');
+    }
+    if (prev.detil_transaksi > 0 && detailFileCount === 0) {
+      clearedKinds.push('detil_transaksi');
+    }
+    if (prev.data_transfer > 0 && transferFileCount === 0) {
+      clearedKinds.push('data_transfer');
+    }
+    prevCountsRef.current = {
+      pendapatan: pendapatanFileCount,
+      detil_transaksi: detailFileCount,
+      data_transfer: transferFileCount,
+    };
+
+    if (clearedKinds.length > 0) {
+      setSourceContainerLabels((current) => {
+        const next = { ...current };
+        let changed = false;
+        for (const kind of clearedKinds) {
+          if (kind in next) {
+            delete next[kind];
+            changed = true;
+          }
+        }
+        if (changed) {
+          writeStoredSourceLabels(storageScopeKey, next);
+          return next;
+        }
+        return current;
+      });
+    }
+  }, [pendapatanFileCount, detailFileCount, transferFileCount, storageScopeKey]);
+
+  const updateContainerSourceLabel = (
+    kind: ReportKind,
+    files: File[],
+    droppedDirNames?: string[]
+  ) => {
+    const label = extractContainerSourceLabel(files, droppedDirNames);
+    setSourceContainerLabels((current) => {
+      const next = { ...current };
+      if (label) {
+        next[kind] = label;
+      } else {
+        delete next[kind];
+      }
+      writeStoredSourceLabels(storageScopeKey, next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     for (const ref of [pendapatanFolderRef, detailFolderRef, transferFolderRef]) {
@@ -160,6 +342,7 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
   const handleFileList = (fileList: FileList | null, kind: ReportKind) => {
     if (!fileList || fileList.length === 0 || progress.isProcessing) return;
     const filesArray = Array.from(fileList);
+    updateContainerSourceLabel(kind, filesArray);
     setIsModalOpen(false);
     setDraggingKind(null);
 
@@ -195,9 +378,21 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
     setDraggingKind(null);
     if (progress.isProcessing) return;
 
+    const droppedDirNames: string[] = [];
+    const items = e.dataTransfer.items;
+    if (items && items.length > 0 && typeof items[0].webkitGetAsEntry === 'function') {
+      for (let i = 0; i < items.length; i++) {
+        const entry = items[i].webkitGetAsEntry();
+        if (entry?.isDirectory && entry.name) {
+          droppedDirNames.push(entry.name);
+        }
+      }
+    }
+
     const files = await extractDroppedFiles(e.dataTransfer);
     if (files.length === 0) return;
 
+    updateContainerSourceLabel(kind, files, droppedDirNames);
     setIsModalOpen(false);
     if (kind === 'pendapatan') {
       onPendapatanFilesSelected(files);
@@ -209,6 +404,21 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
   };
 
   const totalFiles = pendapatanFileCount + detailFileCount + transferFileCount;
+  const pendapatanSourceText = formatActiveSourceText(
+    pendapatanFileCount,
+    sourceContainerLabels.pendapatan,
+    pendapatanFileNames
+  );
+  const detailSourceText = formatActiveSourceText(
+    detailFileCount,
+    sourceContainerLabels.detil_transaksi,
+    detailFileNames
+  );
+  const transferSourceText = formatActiveSourceText(
+    transferFileCount,
+    sourceContainerLabels.data_transfer,
+    transferFileNames
+  );
   const percentage =
     progress.total > 0 ? Math.round((progress.processed / progress.total) * 100) : 0;
 
@@ -375,8 +585,8 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
             onClick={() => setIsModalOpen(true)}
             className="min-h-[30px] sm:min-h-[34px] px-2.5 sm:px-3 py-1 bg-teal-600 hover:bg-teal-700 active:scale-[0.99] text-white text-[11px] sm:text-xs font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-1"
           >
-            <Plus className="w-3.5 h-3.5 shrink-0" strokeWidth={2.4} />
-            <span>Upload / Kelola</span>
+            <Upload className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+            <span>Upload</span>
           </button>
         </div>
       )}
@@ -466,35 +676,46 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2">
                   <button
                     type="button"
                     onClick={() => pendapatanFolderRef.current?.click()}
-                    className="flex-1 min-h-[38px] sm:min-h-[42px] px-3 py-1.5 sm:py-2 bg-teal-600 hover:bg-teal-700 active:scale-[0.99] text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
+                    className="flex-1 min-w-0 min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 sm:py-2 bg-teal-600 hover:bg-teal-700 active:scale-[0.99] text-white text-[11px] sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
                   >
-                    <FolderOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={2} />
-                    {pendapatanFileCount > 0 ? 'Ganti Folder' : 'Pilih Folder'}
+                    <FolderOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" strokeWidth={2} />
+                    <span className="truncate">
+                      {pendapatanFileCount > 0 ? 'Ganti Folder' : 'Pilih Folder'}
+                    </span>
                   </button>
                   <button
                     type="button"
                     onClick={() => pendapatanFileRef.current?.click()}
-                    className="min-h-[38px] sm:min-h-[42px] px-3 py-1.5 sm:py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
+                    className="shrink-0 min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 sm:py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-[11px] sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
                   >
-                    <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-teal-700" strokeWidth={1.85} />
-                    PDF / ZIP
+                    <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-teal-700 shrink-0" strokeWidth={1.85} />
+                    <span>PDF / ZIP</span>
                   </button>
                   {pendapatanFileCount > 0 && (
                     <button
                       type="button"
                       onClick={onClearPendapatan}
                       aria-label="Hapus semua file Folder Pendapatan"
-                      className="min-h-[38px] sm:min-h-[42px] px-3 py-1.5 sm:py-2 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2"
+                      className="shrink-0 min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 sm:py-2 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-[11px] sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2"
                     >
                       <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" strokeWidth={1.85} />
-                      Hapus
+                      <span>Hapus</span>
                     </button>
                   )}
                 </div>
+
+                {pendapatanSourceText && (
+                  <p
+                    title={pendapatanSourceText}
+                    className="text-[11px] sm:text-xs text-slate-500 leading-snug line-clamp-2 break-words"
+                  >
+                    {pendapatanSourceText}
+                  </p>
+                )}
               </div>
 
               {/* Source 2: Folder Detail */}
@@ -532,35 +753,46 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2">
                   <button
                     type="button"
                     onClick={() => detailFolderRef.current?.click()}
-                    className="flex-1 min-h-[38px] sm:min-h-[42px] px-3 py-1.5 sm:py-2 bg-slate-800 hover:bg-slate-900 active:scale-[0.99] text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
+                    className="flex-1 min-w-0 min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 sm:py-2 bg-slate-800 hover:bg-slate-900 active:scale-[0.99] text-white text-[11px] sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
                   >
-                    <FolderOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={2} />
-                    {detailFileCount > 0 ? 'Ganti Folder' : 'Pilih Folder'}
+                    <FolderOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" strokeWidth={2} />
+                    <span className="truncate">
+                      {detailFileCount > 0 ? 'Ganti Folder' : 'Pilih Folder'}
+                    </span>
                   </button>
                   <button
                     type="button"
                     onClick={() => detailFileRef.current?.click()}
-                    className="min-h-[38px] sm:min-h-[42px] px-3 py-1.5 sm:py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
+                    className="shrink-0 min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 sm:py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-[11px] sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
                   >
-                    <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-600" strokeWidth={1.85} />
-                    PDF / ZIP
+                    <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-600 shrink-0" strokeWidth={1.85} />
+                    <span>PDF / ZIP</span>
                   </button>
                   {detailFileCount > 0 && (
                     <button
                       type="button"
                       onClick={onClearDetail}
                       aria-label="Hapus semua file Folder Detail"
-                      className="min-h-[38px] sm:min-h-[42px] px-3 py-1.5 sm:py-2 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2"
+                      className="shrink-0 min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 sm:py-2 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-[11px] sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2"
                     >
                       <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" strokeWidth={1.85} />
-                      Hapus
+                      <span>Hapus</span>
                     </button>
                   )}
                 </div>
+
+                {detailSourceText && (
+                  <p
+                    title={detailSourceText}
+                    className="text-[11px] sm:text-xs text-slate-500 leading-snug line-clamp-2 break-words"
+                  >
+                    {detailSourceText}
+                  </p>
+                )}
               </div>
 
               {/* Source 3: Data Transfer */}
@@ -598,36 +830,56 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <div className="flex flex-nowrap items-center gap-1.5 sm:gap-2">
                   <button
                     type="button"
                     onClick={() => transferFileRef.current?.click()}
-                    className="flex-1 min-h-[38px] sm:min-h-[42px] px-3 py-1.5 sm:py-2 bg-teal-700 hover:bg-teal-800 active:scale-[0.99] text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
+                    className="flex-1 min-w-0 min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 sm:py-2 bg-teal-700 hover:bg-teal-800 active:scale-[0.99] text-white text-[11px] sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
                   >
-                    <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4" strokeWidth={2} />
-                    {transferFileCount > 0 ? 'Ganti File' : 'Pilih Excel / CSV'}
+                    <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" strokeWidth={2} />
+                    <span className="truncate">
+                      {transferFileCount > 0 ? 'Ganti File' : 'Pilih Excel / CSV'}
+                    </span>
                   </button>
                   <button
                     type="button"
                     onClick={() => transferFolderRef.current?.click()}
-                    className="min-h-[38px] sm:min-h-[42px] px-3 py-1.5 sm:py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
+                    className="shrink-0 min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 sm:py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-[11px] sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 focus-visible:ring-offset-2"
                   >
-                    <FolderOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-teal-700" strokeWidth={1.85} />
-                    Folder
+                    <FolderOpen className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-teal-700 shrink-0" strokeWidth={1.85} />
+                    <span>Folder</span>
                   </button>
                   {transferFileCount > 0 && (
                     <button
                       type="button"
                       onClick={onClearTransfer}
                       aria-label="Hapus semua file Data Transfer"
-                      className="min-h-[38px] sm:min-h-[42px] px-3 py-1.5 sm:py-2 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2"
+                      className="shrink-0 min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 py-1.5 sm:py-2 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-[11px] sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap inline-flex items-center justify-center gap-1 sm:gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:ring-offset-2"
                     >
                       <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" strokeWidth={1.85} />
-                      Hapus
+                      <span>Hapus</span>
                     </button>
                   )}
                 </div>
+
+                {transferSourceText && (
+                  <p
+                    title={transferSourceText}
+                    className="text-[11px] sm:text-xs text-slate-500 leading-snug line-clamp-2 break-words"
+                  >
+                    {transferSourceText}
+                  </p>
+                )}
               </div>
+
+              {ignoredIrrelevantFiles.length > 0 && (
+                <p className="flex items-center gap-1.5 px-1 text-[11px] sm:text-xs text-slate-500">
+                  <Info className="w-3.5 h-3.5 text-slate-400 shrink-0" strokeWidth={1.9} />
+                  <span className="tabular-nums">
+                    {ignoredIrrelevantFiles.length} file tidak sesuai format
+                  </span>
+                </p>
+              )}
             </div>
 
             {/* Modal Footer */}
@@ -641,42 +893,6 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
               </button>
             </div>
           </div>
-        </div>
-      )}
-
-      {ignoredIrrelevantFiles.length > 0 && (
-        <div className="bg-slate-100 border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-700 space-y-2">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" strokeWidth={1.8} />
-              <p className="font-medium">
-                {ignoredIrrelevantFiles.length} file diabaikan karena tidak sesuai jenis slot unggahan (seperti file penarikan, transaksi lain, atau laporan berbeda).
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowIgnored((prev) => !prev)}
-              className="min-h-[36px] px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-200/70 rounded-md inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-            >
-              {showIgnored ? 'Tutup' : 'Lihat File'}
-              {showIgnored ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
-            </button>
-          </div>
-
-          {showIgnored && (
-            <ul className="border-t border-slate-200 pt-2 space-y-1 max-h-36 overflow-y-auto text-slate-600">
-              {ignoredIrrelevantFiles.map((name, idx) => (
-                <li key={`${name}-${idx}`} className="truncate">
-                  {name}
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
       )}
 

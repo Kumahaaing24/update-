@@ -517,6 +517,10 @@ function writePendingPublishBundle(bundle: SharedNaikParBundle | null): void {
   }
 }
 
+export function clearPendingSharedNaikParPublish(): void {
+  writePendingPublishBundle(null);
+}
+
 export function mergeSharedNaikParBundles(
   current: SharedNaikParBundle,
   incoming: SharedNaikParBundle
@@ -853,6 +857,230 @@ export async function flushPendingSharedNaikPar(
   return cloudBundle;
 }
 
+export interface ClearSharedNaikParResult {
+  ok: boolean;
+  syncedToCloud: boolean;
+  bundle: SharedNaikParBundle | null;
+  errorCode?: 'offline' | 'auth' | 'permission-denied' | 'unknown';
+  message: string;
+}
+
+function classifyCloudClearError(err: unknown): {
+  errorCode: 'offline' | 'auth' | 'permission-denied' | 'unknown';
+  message: string;
+} {
+  const code = String((err as { code?: unknown } | null)?.code || '').toLowerCase();
+  const rawMsg = String(
+    err instanceof Error ? err.message : err || ''
+  ).trim();
+  const lowerMsg = rawMsg.toLowerCase();
+
+  if (
+    code.includes('permission-denied') ||
+    lowerMsg.includes('permission-denied') ||
+    lowerMsg.includes('insufficient permissions')
+  ) {
+    return {
+      errorCode: 'permission-denied',
+      message:
+        'Akses Firestore ditolak (permission-denied). Data lokal Sampling sudah direset, tetapi pembagian Kenaikan PAR di cloud belum dapat dicabut. Pastikan akun memiliki izin aktif lalu coba lagi.',
+    };
+  }
+  if (
+    code.includes('unauthenticated') ||
+    lowerMsg.includes('firebase auth belum aktif') ||
+    lowerMsg.includes('unauthenticated')
+  ) {
+    return {
+      errorCode: 'auth',
+      message:
+        'Sesi autentikasi cloud belum aktif. Data lokal Sampling sudah direset, tetapi pembagian Kenaikan PAR di cloud belum dapat dicabut. Silakan muat ulang atau sinkronkan sesi lalu coba lagi.',
+    };
+  }
+  if (
+    code.includes('unavailable') ||
+    lowerMsg.includes('offline') ||
+    lowerMsg.includes('network') ||
+    lowerMsg.includes('failed to fetch')
+  ) {
+    return {
+      errorCode: 'offline',
+      message:
+        'Koneksi ke Firestore sedang terputus/offline. Data lokal Sampling sudah direset, tetapi pembagian Kenaikan PAR di cloud belum dapat dicabut. Hubungkan internet lalu coba lagi.',
+    };
+  }
+  return {
+    errorCode: 'unknown',
+    message: rawMsg
+      ? `Gagal mencabut pembagian Kenaikan PAR di cloud (${rawMsg}). Data lokal Sampling sudah direset, namun data cloud untuk staf masih dipertahankan.`
+      : 'Gagal mencabut pembagian Kenaikan PAR di cloud. Data lokal Sampling sudah direset, namun data cloud untuk staf masih dipertahankan.',
+  };
+}
+
+export async function clearSharedNaikParFromBranch(params: {
+  branchKey: string;
+  clearedByName?: string;
+  clearedByRole?: string;
+  previousRevision?: number;
+}): Promise<ClearSharedNaikParResult> {
+  const normBranch = normalizeSamplingBranchKey(params.branchKey);
+
+  // Selalu bersihkan antrean publish lokal agar data lama tidak terkirim ulang secara otomatis
+  writePendingPublishBundle(null);
+
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+  if (!isOnline) {
+    return {
+      ok: false,
+      syncedToCloud: false,
+      bundle: null,
+      errorCode: 'offline',
+      message:
+        'Perangkat sedang offline. Data lokal Sampling sudah direset, tetapi pembagian Kenaikan PAR di cloud belum dapat dicabut. Hubungkan internet lalu coba cabut lagi.',
+    };
+  }
+
+  const docRef = doc(db, FIRESTORE_COLLECTION, FIRESTORE_DOC_ID);
+  const nowMs = Date.now();
+  const nowLabel = formatSamplingTimestamp(nowMs);
+
+  const attemptClear = async (
+    forceRefresh: boolean
+  ): Promise<SharedNaikParBundle> => {
+    const user = await ensureActiveCloudUser(forceRefresh);
+    if (!user?.uid) {
+      throw new Error('Firebase Auth belum aktif');
+    }
+
+    // Periksa dokumen eksisting agar hanya mencabut scope cabang aktif (jika multi-cabang)
+    let remainingOtherBranchItems: SharedNaikParItem[] = [];
+    let existingRevision = 0;
+    try {
+      const existingSnap = await getDoc(docRef);
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data() as { items?: unknown } | undefined;
+        const parsedExisting = parseBundleFromFirestoreItemsMap(
+          existingData?.items,
+          normBranch
+        );
+        existingRevision = parsedExisting.meta?.revision || 0;
+        if (normBranch !== 'default_branch') {
+          remainingOtherBranchItems = parsedExisting.items.filter((item) => {
+            const itemBranch = normalizeSamplingBranchKey(
+              item.branchKey || parsedExisting.meta?.branchKey || normBranch
+            );
+            return (
+              itemBranch !== normBranch && itemBranch !== 'default_branch'
+            );
+          });
+        }
+      }
+    } catch {
+      // Jika getDoc gagal sementara, tetap lanjutkan setDoc untuk membersihkan cabang aktif
+    }
+
+    const nextRevision =
+      Math.max(params.previousRevision || 0, existingRevision) + 1;
+    const groupedRemaining = groupNaikParItemsByStaff(remainingOtherBranchItems);
+    const cloudBundleToWrite: SharedNaikParBundle = {
+      meta: {
+        branchKey: normBranch,
+        publishedAtMs: nowMs,
+        publishedAtLabel: nowLabel,
+        publishedByName: String(params.clearedByName || 'Admin Cabang')
+          .trim()
+          .slice(0, 120),
+        publishedByRole: String(params.clearedByRole || '')
+          .trim()
+          .slice(0, 64),
+        transactionDateLabel: '',
+        payloadHash: buildNaikParPayloadHash(remainingOtherBranchItems),
+        totalItems: remainingOtherBranchItems.length,
+        staffCount: Object.keys(groupedRemaining).length,
+        revision: nextRevision,
+        syncSource: 'cloud',
+      },
+      items: remainingOtherBranchItems,
+    };
+
+    const sanitizedItemsMap = sanitizeFirestoreDataDeep(
+      serializeBundleToFirestoreItemsMap(cloudBundleToWrite)
+    );
+
+    await setDoc(docRef, {
+      items: sanitizedItemsMap,
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+
+    const clearedActiveBranchBundle: SharedNaikParBundle = {
+      meta: {
+        branchKey: normBranch,
+        publishedAtMs: nowMs,
+        publishedAtLabel: nowLabel,
+        publishedByName: String(params.clearedByName || 'Admin Cabang')
+          .trim()
+          .slice(0, 120),
+        publishedByRole: String(params.clearedByRole || '')
+          .trim()
+          .slice(0, 64),
+        transactionDateLabel: '',
+        payloadHash: buildNaikParPayloadHash([]),
+        totalItems: 0,
+        staffCount: 0,
+        revision: nextRevision,
+        syncSource: 'cloud',
+      },
+      items: [],
+    };
+
+    return clearedActiveBranchBundle;
+  };
+
+  try {
+    const clearedBundle = await attemptClear(false);
+    writePendingPublishBundle(null);
+    writeSharedNaikParLocal(normBranch, clearedBundle);
+    return {
+      ok: true,
+      syncedToCloud: true,
+      bundle: clearedBundle,
+      message:
+        'Seluruh data Sampling lokal dan pembagian Kenaikan PAR yang terkirim ke staf telah dihapus/dicabut.',
+    };
+  } catch (firstErr) {
+    console.warn(
+      '[Sampling] Percobaan pertama cabut Naik PAR di Firestore gagal, mencoba refresh sesi:',
+      firstErr
+    );
+    try {
+      const clearedBundle = await attemptClear(true);
+      writePendingPublishBundle(null);
+      writeSharedNaikParLocal(normBranch, clearedBundle);
+      return {
+        ok: true,
+        syncedToCloud: true,
+        bundle: clearedBundle,
+        message:
+          'Seluruh data Sampling lokal dan pembagian Kenaikan PAR yang terkirim ke staf telah dihapus/dicabut.',
+      };
+    } catch (secondErr) {
+      console.warn(
+        '[Sampling] Gagal mencabut Naik PAR di Firestore setelah retry:',
+        secondErr
+      );
+      const classified = classifyCloudClearError(secondErr);
+      return {
+        ok: false,
+        syncedToCloud: false,
+        bundle: null,
+        errorCode: classified.errorCode,
+        message: classified.message,
+      };
+    }
+  }
+}
+
 export async function fetchSharedNaikParFromCloud(
   branchKey: string
 ): Promise<SharedNaikParBundle | null> {
@@ -874,7 +1102,24 @@ export async function fetchSharedNaikParFromCloud(
       writeSharedNaikParLocal(normBranch, parsed);
       return parsed;
     }
-    return null;
+    const emptyCloudBundle: SharedNaikParBundle = {
+      meta: {
+        branchKey: normBranch,
+        publishedAtMs: Date.now(),
+        publishedAtLabel: '',
+        publishedByName: '',
+        publishedByRole: '',
+        transactionDateLabel: '',
+        payloadHash: buildNaikParPayloadHash([]),
+        totalItems: 0,
+        staffCount: 0,
+        revision: 0,
+        syncSource: 'cloud',
+      },
+      items: [],
+    };
+    writeSharedNaikParLocal(normBranch, emptyCloudBundle);
+    return emptyCloudBundle;
   } catch (err) {
     console.warn('[Sampling] Gagal mengambil data Naik PAR dari cloud:', err);
     return null;
@@ -1036,8 +1281,8 @@ export function subscribeSharedNaikParCloud(
       }
       const data = snap.data() as { items?: unknown } | undefined;
       const parsed = parseBundleFromFirestoreItemsMap(data?.items, normBranch);
+      const pending = readPendingPublishBundle();
       if (parsed.meta || parsed.items.length > 0) {
-        const pending = readPendingPublishBundle();
         if (
           pending?.meta &&
           parsed.meta &&
@@ -1048,6 +1293,13 @@ export function subscribeSharedNaikParCloud(
         }
         writeSharedNaikParLocal(normBranch, parsed);
         onUpdate(parsed);
+        return;
+      }
+
+      if (!pending) {
+        const clearedBundle: SharedNaikParBundle = { meta: null, items: [] };
+        writeSharedNaikParLocal(normBranch, clearedBundle);
+        onUpdate(clearedBundle);
       }
     },
     (err) => {

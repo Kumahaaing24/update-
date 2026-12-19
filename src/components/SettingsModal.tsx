@@ -877,6 +877,27 @@ export function SettingsModal({
                 </button>
               )}
 
+              {/* 7. Logout / Ganti Akun (Khusus Manajer Cabang / Akses Full) */}
+              {hasFullAccessOrManager && (
+                <button
+                  type="button"
+                  onClick={() => onChangeSection('account')}
+                  className="w-full text-left p-3.5 rounded-xl bg-[#fdf0f0] hover:bg-[#fbe2e2] border border-rose-200/70 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-11 h-11 rounded-lg bg-[#fbd9d9] text-[#c53030] flex items-center justify-center shrink-0">
+                      <LogOut className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0 text-left">
+                      <div className="text-base sm:text-lg font-bold text-[#c53030] leading-tight">
+                        Logout / Ganti Akun
+                      </div>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-5 h-5 text-[#c53030] shrink-0" />
+                </button>
+              )}
+
               {/* Pengaturan Khusus Akun Staf Lapangan */}
               {!hasFullAccessOrManager && (
                 <div className="space-y-3">
@@ -973,7 +994,7 @@ export function SettingsModal({
                 </div>
               )}
 
-              {/* Tombol Singkronisasi Ringkas — Dapat diakses oleh semua peran tanpa logout/reset */}
+              {/* 8. Tombol Singkronisasi Ringkas — Dapat diakses oleh semua peran tanpa logout/reset */}
               {onSyncNow && (
                 <div className="pt-0.5">
                   <button
@@ -1008,7 +1029,7 @@ export function SettingsModal({
                 </div>
               )}
 
-              {/* Bagikan & Instal PWA di HP Staf */}
+              {/* 9. Bagikan & Instal PWA di HP Staf */}
               {showShareAndInstallBox && (
                 <div className="pt-1">
                   <div className="p-3.5 rounded-xl bg-[#eaf6f7] border border-teal-200/80 space-y-2.5">
@@ -1045,27 +1066,6 @@ export function SettingsModal({
                     <OfflineReadinessBadge />
                   </div>
                 </div>
-              )}
-
-              {/* Logout / Ganti Akun (Khusus Manajer Cabang / Akses Full) */}
-              {hasFullAccessOrManager && (
-                <button
-                  type="button"
-                  onClick={() => onChangeSection('account')}
-                  className="w-full text-left p-3.5 rounded-xl bg-[#fdf0f0] hover:bg-[#fbe2e2] border border-rose-200/70 transition-colors flex items-center justify-between gap-3 cursor-pointer"
-                >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="w-11 h-11 rounded-lg bg-[#fbd9d9] text-[#c53030] flex items-center justify-center shrink-0">
-                      <LogOut className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0 text-left">
-                      <div className="text-base sm:text-lg font-bold text-[#c53030] leading-tight">
-                        Logout / Ganti Akun
-                      </div>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-5 h-5 text-[#c53030] shrink-0" />
-                </button>
               )}
 
               {/* 2. Logout Akun (Khusus Staf Lapangan, di bagian bawah menu) */}

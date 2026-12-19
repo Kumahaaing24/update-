@@ -91,6 +91,7 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   approveMemberRequestInCloud,
+  clearAdmKekuranganSyncQueue,
   clearDelegateSessionInCloud,
   clearExcelUploadMetadataInCloud,
   clearOperationalReportDataInCloud,
@@ -124,6 +125,7 @@ import {
   rejectAccessRequestInCloud,
   removeMonitoringCompletedKeyFromCloud,
   replaceMonitoringCompletedRegistryInCloud,
+  resetAdmKekuranganChecklistInCloud,
   resetStaffEmailBindingInCloud,
   ANNUAL_PROGRESS_DOC_ID,
   deleteAnnualProgressInCloud,
@@ -232,6 +234,7 @@ import {
   getMonitoringRowFields,
   getSheetRowsCaseInsensitive,
   getStaffAccessFilter,
+  isAdmKekuranganChecklistKey,
   isAsmenPosition,
   isAsmenProfile,
   isManagerOrAdminProfile,
@@ -1090,6 +1093,8 @@ export default function App() {
   );
   monitoringCompletedMapRef.current = monitoringCompletedMap;
   const [isForceSyncingMonExcel, setIsForceSyncingMonExcel] =
+    useState<boolean>(false);
+  const [isResettingAdmKekurangan, setIsResettingAdmKekurangan] =
     useState<boolean>(false);
   const [isUploadingAdmDrafts, setIsUploadingAdmDrafts] =
     useState<boolean>(false);
@@ -6393,8 +6398,11 @@ export default function App() {
     }
 
     // Jika baris sudah pernah terupload (contoh: ADM terupload yang dibatalkan statusnya)
-    const activeTargetKey =
-      admChecklist[rowKey]?.done || !legacyKey ? rowKey : legacyKey;
+    const activeTargetKey = rowKey.startsWith('adm_k_')
+      ? rowKey
+      : admChecklist[rowKey]?.done || !legacyKey
+      ? rowKey
+      : legacyKey;
     const current = admChecklist[activeTargetKey] || { done: false, note: '' };
     const updatedEntry: AdmChecklistMap[string] = {
       ...current,
@@ -6402,6 +6410,7 @@ export default function App() {
       done: false,
       completedAt: '',
       returnedByAdmin: Boolean(current.returnedByAdmin),
+      ...(rowKey.startsWith('adm_k_') ? { verifiedByAdmin: false } : {}),
     };
     setAdmChecklist((prev) => ({
       ...prev,
@@ -6422,6 +6431,12 @@ export default function App() {
       window.clearTimeout(admNoteDebounceTimersRef.current[rowKey]);
       delete admNoteDebounceTimersRef.current[rowKey];
     }
+
+    const prevEntry = admChecklistRef.current[rowKey] || { done: false, note: '' };
+    const nextEntry: AdmChecklistMap[string] = {
+      ...prevEntry,
+      note: safeNote,
+    };
 
     // Simpan perubahan catatan secara lokal & perbarui draf jika baris berada di draf
     setAdmChecklist((prev) => ({
@@ -6444,6 +6459,29 @@ export default function App() {
           },
         };
       });
+      return;
+    }
+
+    // Persistensi Keterangan Manual Detail Kekurangan ADM ke Firestore (debounce >= 1.5s, lewati no-op)
+    if (
+      rowKey.startsWith('adm_k_') &&
+      !profile.isLocalPreview &&
+      safeNote.trim() !== String(prevEntry.note || '').trim()
+    ) {
+      admNoteDebounceTimersRef.current[rowKey] = window.setTimeout(() => {
+        delete admNoteDebounceTimersRef.current[rowKey];
+        if (admLocalDraftsRef.current[rowKey]) return;
+        const latest = admChecklistRef.current[rowKey] || nextEntry;
+        void syncAdmCompletionAndNotifWithRetry({
+          rowKey,
+          entry: {
+            ...latest,
+            note: String(latest.note ?? safeNote),
+          },
+        }).then((res) => {
+          setPendingAdmSyncCount(res.queuedCount);
+        });
+      }, 1500);
     }
   };
 
@@ -6768,6 +6806,402 @@ export default function App() {
       }
     });
   };
+
+  const handleApproveAdmKekurangan = (
+    rowKey: string,
+    anggota: string,
+    center: string,
+    jenisKeterangan: string,
+    manualNoteFallback?: string,
+    legacyKey?: string,
+    baseStableKey?: string
+  ) => {
+    if (isTamuProfile(profile)) return;
+    if (!isManagerOrAdminProfile(profile, cloudAccessStatus)) return;
+    if (!rowKey) return;
+
+    if (admNoteDebounceTimersRef.current[rowKey]) {
+      window.clearTimeout(admNoteDebounceTimersRef.current[rowKey]);
+      delete admNoteDebounceTimersRef.current[rowKey];
+    }
+
+    const draftEntry =
+      admLocalDraftsRef.current[rowKey] ||
+      (baseStableKey ? admLocalDraftsRef.current[baseStableKey] : undefined);
+    if (draftEntry) {
+      setAdmLocalDrafts((prev) => {
+        const next = { ...prev };
+        delete next[rowKey];
+        if (baseStableKey) delete next[baseStableKey];
+        return next;
+      });
+    }
+
+    const current =
+      admChecklistRef.current[rowKey] ||
+      (baseStableKey ? admChecklistRef.current[baseStableKey] : undefined) ||
+      (legacyKey ? admChecklistRef.current[legacyKey] : undefined) || {
+        done: false,
+        note: '',
+      };
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const resolvedNote = String(
+      draftEntry?.manualNote ??
+        (manualNoteFallback !== undefined ? manualNoteFallback : current.note) ??
+        ''
+    ).trim();
+    const resolvedCompletedAt =
+      String(draftEntry?.completedAt || current.completedAt || '').trim() ||
+      nowIso;
+
+    const updatedEntry: AdmChecklistMap[string] = {
+      ...current,
+      done: true,
+      note: resolvedNote,
+      completedAt: resolvedCompletedAt,
+      adminNote: '',
+      returnedByAdmin: false,
+      verifiedByAdmin: true,
+      verifiedAtMs: nowMs,
+      verifiedByName: (profile.name || 'ADMIN').trim(),
+    };
+
+    setAdmChecklist((prev) => ({
+      ...prev,
+      [rowKey]: updatedEntry,
+    }));
+
+    showToast(
+      'Berkas ADM Disetujui (OK)',
+      `${anggota} (Ctr ${center || '-'})${
+        jenisKeterangan && jenisKeterangan !== '-'
+          ? ` — ${jenisKeterangan}`
+          : ''
+      } telah terverifikasi final dan dikeluarkan dari daftar kekurangan aktif.`,
+      'success'
+    );
+
+    void syncAdmCompletionAndNotifWithRetry({
+      rowKey,
+      entry: updatedEntry,
+    }).then((res) => {
+      setPendingAdmSyncCount(res.queuedCount);
+      if (!res.ok) {
+        console.error('[Verifikasi ADM OK Sync Failed]', {
+          rowKey,
+          errorSummary: res.errorSummary,
+          queuedCount: res.queuedCount,
+        });
+        showToast(
+          'Sinkronisasi Verifikasi Tertunda',
+          `Persetujuan tersimpan lokal & masuk antrean kirim otomatis. ${
+            res.errorSummary || ''
+          }`.trim(),
+          'warning'
+        );
+      }
+    });
+  };
+
+  const handleRejectAdmKekurangan = (
+    rowKey: string,
+    adminNote: string,
+    anggota: string,
+    center: string,
+    staffName: string,
+    manualNoteFallback?: string,
+    legacyKey?: string,
+    baseStableKey?: string
+  ) => {
+    if (isTamuProfile(profile)) return;
+    if (!isManagerOrAdminProfile(profile, cloudAccessStatus)) return;
+    const cleanNote = String(adminNote || '').trim();
+    if (!rowKey || !cleanNote) return;
+
+    if (admNoteDebounceTimersRef.current[rowKey]) {
+      window.clearTimeout(admNoteDebounceTimersRef.current[rowKey]);
+      delete admNoteDebounceTimersRef.current[rowKey];
+    }
+
+    const draftEntry =
+      admLocalDraftsRef.current[rowKey] ||
+      (baseStableKey ? admLocalDraftsRef.current[baseStableKey] : undefined);
+    if (draftEntry) {
+      setAdmLocalDrafts((prev) => {
+        const next = { ...prev };
+        delete next[rowKey];
+        if (baseStableKey) delete next[baseStableKey];
+        return next;
+      });
+    }
+
+    const current =
+      admChecklistRef.current[rowKey] ||
+      (baseStableKey ? admChecklistRef.current[baseStableKey] : undefined) ||
+      (legacyKey ? admChecklistRef.current[legacyKey] : undefined) || {
+        done: false,
+        note: '',
+      };
+
+    const resolvedNote = String(
+      draftEntry?.manualNote ??
+        (manualNoteFallback !== undefined ? manualNoteFallback : current.note) ??
+        ''
+    );
+
+    const updatedEntry: AdmChecklistMap[string] = {
+      ...current,
+      note: resolvedNote,
+      done: false,
+      completedAt: '',
+      adminNote: cleanNote.slice(0, 500),
+      returnedByAdmin: true,
+      returnedAtMs: Date.now(),
+      returnedByName: (profile.name || 'ADMIN').trim(),
+      verifiedByAdmin: false,
+    };
+
+    setAdmChecklist((prev) => ({
+      ...prev,
+      [rowKey]: updatedEntry,
+    }));
+
+    showToast(
+      'Berkas ADM Dikembalikan',
+      `${anggota} (Ctr ${center || '-'}) dikembalikan ke ${staffName} dengan catatan: "${cleanNote}"`,
+      'info'
+    );
+
+    void syncAdmCompletionAndNotifWithRetry({
+      rowKey,
+      entry: updatedEntry,
+    }).then((res) => {
+      setPendingAdmSyncCount(res.queuedCount);
+      if (!res.ok) {
+        console.error('[Verifikasi ADM Tolak Sync Failed]', {
+          rowKey,
+          errorSummary: res.errorSummary,
+          queuedCount: res.queuedCount,
+        });
+        showToast(
+          'Sinkronisasi Verifikasi Tertunda',
+          `Catatan revisi tersimpan lokal & masuk antrean kirim otomatis. ${
+            res.errorSummary || ''
+          }`.trim(),
+          'warning'
+        );
+      }
+    });
+  };
+
+  const handleResetAdmKekurangan = useCallback(async (): Promise<boolean> => {
+    if (isTamuProfile(profile) || isResettingAdmKekurangan) return false;
+    if (!isManagerOrAdminProfile(profile, cloudAccessStatus)) return false;
+
+    const isCloudActive = !profile.isLocalPreview;
+    if (
+      isCloudActive &&
+      typeof navigator !== 'undefined' &&
+      !navigator.onLine
+    ) {
+      showToast(
+        'Perangkat Sedang Offline',
+        'Hubungkan internet untuk mereset data tersimpan Detail Kekurangan ADM di cloud dan lokal.',
+        'error'
+      );
+      return false;
+    }
+
+    setIsResettingAdmKekurangan(true);
+    try {
+      let cloudRemainingItems: AdmChecklistMap | null = null;
+      if (isCloudActive) {
+        const writeUid = activeSyncAuthUid || cloudUser?.uid;
+        const cloudRes = await resetAdmKekuranganChecklistInCloud({
+          uid: writeUid,
+        });
+        cloudRemainingItems = cloudRes.remainingItems;
+      }
+
+      // Batalkan timer debounce Keterangan Manual khusus Detail Kekurangan ADM
+      for (const timerKey of Object.keys(admNoteDebounceTimersRef.current)) {
+        if (isAdmKekuranganChecklistKey(timerKey)) {
+          window.clearTimeout(admNoteDebounceTimersRef.current[timerKey]);
+          delete admNoteDebounceTimersRef.current[timerKey];
+        }
+      }
+
+      // Hapus antrean offline sync khusus Detail Kekurangan ADM (pertahankan antrean Monitoring)
+      const remainingQueueCount = clearAdmKekuranganSyncQueue();
+      setPendingAdmSyncCount(remainingQueueCount);
+
+      // Bersihkan draf lokal khusus Detail Kekurangan ADM (pertahankan 100% draf Monitoring)
+      const nextDrafts: AdmLocalDraftMap = {};
+      for (const [k, v] of Object.entries(admLocalDraftsRef.current)) {
+        const isAdmDraft =
+          isAdmKekuranganChecklistKey(k) ||
+          String(v.category || '').toLowerCase() !== 'monitoring';
+        if (!isAdmDraft) {
+          nextDrafts[k] = v;
+        }
+      }
+      admLocalDraftsRef.current = nextDrafts;
+      setAdmLocalDrafts(nextDrafts);
+      try {
+        if (Object.keys(nextDrafts).length === 0) {
+          localStorage.removeItem('mybranch_adm_local_drafts_v1');
+        } else {
+          localStorage.setItem(
+            'mybranch_adm_local_drafts_v1',
+            JSON.stringify(nextDrafts)
+          );
+        }
+      } catch {
+        // ignore localStorage quota errors
+      }
+
+      // Hapus seluruh entri Detail Kekurangan ADM dari admChecklist, pertahankan 100% entri Monitoring
+      const nextChecklist: AdmChecklistMap = {};
+      if (cloudRemainingItems) {
+        for (const [k, v] of Object.entries(cloudRemainingItems)) {
+          if (!isAdmKekuranganChecklistKey(k)) {
+            nextChecklist[k] = v;
+          }
+        }
+      }
+      for (const [k, v] of Object.entries(admChecklistRef.current)) {
+        if (!isAdmKekuranganChecklistKey(k) && !nextChecklist[k]) {
+          nextChecklist[k] = v;
+        }
+      }
+      admChecklistRef.current = nextChecklist;
+      setAdmChecklist(nextChecklist);
+
+      const resetNowMs = Date.now();
+      if (offlineVaultHydratedRef.current) {
+        void Promise.all([
+          saveSingleVaultKey('admChecklist', {
+            data: nextChecklist,
+            savedAtMs: resetNowMs,
+          }),
+          saveSingleVaultKey('admLocalDrafts', {
+            data: nextDrafts,
+            savedAtMs: resetNowMs,
+          }),
+        ]);
+      }
+
+      // Jika file ADM yang sedang termuat berasal dari hasil export Excel (punya kolom G-K),
+      // bersihkan kolom opsional G-K agar tidak ter-auto-fill ulang tanpa mengubah kolom A-F.
+      const currentAdmRows = getSheetRowsCaseInsensitive(
+        excelDataRef.current.sheets,
+        'ADM'
+      );
+      if (currentAdmRows.length > 0) {
+        const exportPropKeys = [
+          'KETERANGAN MANUAL',
+          'Keterangan Manual',
+          'STATUS',
+          'Status',
+          'TANGGAL PENYELESAIAN',
+          'Tanggal Penyelesaian',
+          'CATATAN ADMIN',
+          'Catatan Admin',
+          'VERIFIKASI ADMIN',
+          'Verifikasi Admin',
+        ];
+        const exportHeaderSet = new Set(
+          exportPropKeys.map((h) => h.toUpperCase())
+        );
+        let hadExportedCols = false;
+        const cleanedAdmRows: GenericSheetRow[] = currentAdmRows.map((row) => {
+          let rowChanged = false;
+          const nextRow: GenericSheetRow = { ...row };
+          for (const prop of exportPropKeys) {
+            if (
+              nextRow[prop] !== undefined &&
+              String(nextRow[prop] ?? '').trim() !== ''
+            ) {
+              nextRow[prop] = '';
+              rowChanged = true;
+            }
+          }
+          if (Array.isArray(row._cols) && row._cols.length > 6) {
+            const headers = Array.isArray(row._colHeaders)
+              ? row._colHeaders
+              : [];
+            const nextCols = [...row._cols];
+            for (let c = 6; c <= 10 && c < nextCols.length; c++) {
+              const hdr = String(headers[c] ?? '').trim().toUpperCase();
+              const shouldClearCol =
+                !hdr ||
+                exportHeaderSet.has(hdr) ||
+                /^(?:COL|KOLOM)[_\s]*\d+$/i.test(hdr);
+              if (
+                shouldClearCol &&
+                nextCols[c] !== undefined &&
+                String(nextCols[c] ?? '').trim() !== ''
+              ) {
+                nextCols[c] = '';
+                rowChanged = true;
+              }
+            }
+            if (rowChanged) {
+              nextRow._cols = nextCols;
+            }
+          }
+          if (rowChanged) {
+            hadExportedCols = true;
+            return nextRow;
+          }
+          return row;
+        });
+
+        if (hadExportedCols) {
+          setExcelData((prev) => ({
+            ...prev,
+            sheets: {
+              ...prev.sheets,
+              ADM: cleanedAdmRows,
+            },
+          }));
+        }
+      }
+
+      if (isCloudActive) {
+        recordLastSyncTime();
+      }
+
+      showToast(
+        'Detail Kekurangan ADM Direset',
+        'Keterangan Manual, Status, Tanggal Penyelesaian, Catatan Admin, dan Verifikasi Admin dikembalikan ke kondisi awal.',
+        'success'
+      );
+      return true;
+    } catch (err) {
+      const details = extractFirebaseErrorDetails(err);
+      console.error('[Reset Detail Kekurangan ADM Failed]', details, err);
+      showToast(
+        'Gagal Mereset Detail Kekurangan ADM',
+        details.summary ||
+          'Terjadi kendala saat menghapus data tersimpan Detail Kekurangan ADM di cloud.',
+        'error'
+      );
+      return false;
+    } finally {
+      setIsResettingAdmKekurangan(false);
+    }
+  }, [
+    profile,
+    isResettingAdmKekurangan,
+    cloudAccessStatus,
+    activeSyncAuthUid,
+    cloudUser?.uid,
+    recordLastSyncTime,
+    showToast,
+  ]);
 
   const handleSyncOrResetMonitoring = useCallback(
     async (mode: MonitoringSyncResetMode) => {
@@ -8756,6 +9190,11 @@ export default function App() {
             onUploadDrafts={handleUploadAdmDrafts}
             isUploadingDrafts={isUploadingAdmDrafts}
             onVerifyReturnMonitoring={handleVerifyReturnMonitoring}
+            onApproveAdmKekurangan={handleApproveAdmKekurangan}
+            onRejectAdmKekurangan={handleRejectAdmKekurangan}
+            canResetAdmKekurangan={isManagerOrAdmin && !isTamuGuest}
+            onResetAdmKekurangan={handleResetAdmKekurangan}
+            isResettingAdmKekurangan={isResettingAdmKekurangan}
             canSyncOrResetMonitoring={
               isManagerOrAdmin && !isTamuGuest && !profile.isLocalPreview
             }

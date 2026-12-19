@@ -7,6 +7,7 @@ import type {
 } from '../types/branch';
 import {
   buildStableAdmChecklistKey,
+  buildStableAdmKekuranganKey,
   createGlobalStaffSessionFilter,
   getAdmChecklistEntry,
   getMonitoringRowFields,
@@ -264,17 +265,23 @@ export function getStaffReminderSummary(
       /[^a-zA-Z0-9_]/g,
       '_'
     );
-    const stableKey = buildStableAdmChecklistKey(
+    const baseStableKey = buildStableAdmChecklistKey(
       'Kekurangan Adm',
       namaAnggota,
       center
     );
+    const stableKey = buildStableAdmKekuranganKey(
+      namaAnggota,
+      center,
+      keterangan
+    );
     const checkState = getAdmChecklistEntry(
       admChecklist,
       stableKey,
+      baseStableKey,
       legacyKey
     ) || { done: false, note: '' };
-    if (checkState.done) return;
+    if (checkState.done || checkState.verifiedByAdmin) return;
 
     pendingAdmTotal += 1;
     if (matchesTodayDateOrWeekday(rawTgl, now, true)) {

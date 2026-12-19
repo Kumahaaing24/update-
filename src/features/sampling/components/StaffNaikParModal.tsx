@@ -227,20 +227,15 @@ export const StaffNaikParModal: React.FC<StaffNaikParModalProps> = ({
                       <h3 className="text-base sm:text-lg font-extrabold uppercase text-slate-900 break-words leading-snug">
                         {item.namaNasabah}
                       </h3>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-600 leading-relaxed">
-                        <span className="font-bold text-slate-800 tabular-nums">
-                          No Center: {item.noCenter}
-                        </span>
+                      <div className="flex flex-col gap-0.5 text-sm leading-snug">
                         {item.noId && (
-                          <span className="tabular-nums text-slate-500">
-                            · ID {item.noId}
+                          <span className="tabular-nums text-slate-600 font-medium">
+                            ID {item.noId}
                           </span>
                         )}
-                        {item.hariTanggal && item.hariTanggal !== '-' && (
-                          <span className="text-teal-700 font-medium">
-                            · {item.hariTanggal}
-                          </span>
-                        )}
+                        <span className="font-bold text-slate-800 tabular-nums">
+                          CTR {item.noCenter}
+                        </span>
                       </div>
                     </div>
 
@@ -255,14 +250,14 @@ export const StaffNaikParModal: React.FC<StaffNaikParModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Editable Keterangan Manual & RTL */}
+                  {/* Editable Keterangan PAR & RTL */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-3 border-t border-slate-100">
                     <div className="min-w-0">
                       <label
                         htmlFor={`staff-par-ket-${item.id}`}
                         className="block text-sm sm:text-[15px] font-semibold text-slate-800 mb-1.5"
                       >
-                        Keterangan Manual
+                        Keterangan PAR
                       </label>
                       <input
                         id={`staff-par-ket-${item.id}`}
@@ -313,9 +308,7 @@ export const StaffNaikParModal: React.FC<StaffNaikParModalProps> = ({
                           Diperbarui {item.updatedAtLabel}
                           {item.updatedByName ? ` oleh ${item.updatedByName}` : ''}
                         </span>
-                      ) : (
-                        <span>Edit Keterangan Manual / RTL lalu tekan Simpan</span>
-                      )}
+                      ) : null}
                     </div>
 
                     <button
