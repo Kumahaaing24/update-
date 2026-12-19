@@ -8,7 +8,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 export default defineConfig(() => {
   const buildId = String(Date.now());
   const versionPayload = JSON.stringify(
-    { version: '1.0.1', buildId },
+    { version: '1.0.2', buildId },
     null,
     2
   );
