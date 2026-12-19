@@ -2983,6 +2983,41 @@ export default function App() {
     [ownerConfig.branchName, ownerConfig.nik]
   );
 
+  const ensureSamplingDelegateSession = useCallback(async () => {
+    if (isLoggedOut || isPrimaryBootstrapAdmin || !isActiveRoleShareCapable) {
+      return;
+    }
+    const cleanNik = String(profile.nik || '').trim();
+    const cleanName = String(profile.name || '').trim();
+    const fallbackNames = Array.from(
+      new Set(
+        [matchedActiveStaffEntry?.name, profile.assignedStaff]
+          .map((n) => String(n || '').trim())
+          .filter((n) => Boolean(n) && n.toUpperCase() !== 'ALL')
+      )
+    );
+    if (
+      !cleanNik ||
+      cleanNik === '-' ||
+      (!cleanName && fallbackNames.length === 0)
+    ) {
+      return;
+    }
+    await ensureDelegateSessionInCloud({
+      nik: cleanNik,
+      name: cleanName,
+      fallbackNames,
+    });
+  }, [
+    isLoggedOut,
+    isPrimaryBootstrapAdmin,
+    isActiveRoleShareCapable,
+    profile.nik,
+    profile.name,
+    profile.assignedStaff,
+    matchedActiveStaffEntry,
+  ]);
+
   const [sharedNaikParBundle, setSharedNaikParBundle] =
     useState<SharedNaikParBundle>(() =>
       readSharedNaikParLocal(
@@ -9684,8 +9719,15 @@ export default function App() {
             >
               <SamplingModule
                 branchKey={samplingBranchKey}
-                publisherName={profile.name || 'Manajer Cabang'}
+                publisherName={
+                  profile.name?.trim() ||
+                  matchedActiveStaffEntry?.name?.trim() ||
+                  ownerConfig.name?.trim() ||
+                  'Manajer Cabang'
+                }
                 publisherRole={profile.position || profile.role || ''}
+                activeSyncAuthUid={activeSyncAuthUid || ''}
+                onEnsureDelegateSession={ensureSamplingDelegateSession}
                 staffDirectory={staffList}
                 sharedNaikParBundle={sharedNaikParBundle}
                 onSharedNaikParPublished={setSharedNaikParBundle}

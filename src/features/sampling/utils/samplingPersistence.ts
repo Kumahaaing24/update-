@@ -46,6 +46,11 @@ export interface PersistedSamplingState {
   hasAnalyzed: boolean;
   folderMeta: Record<ReportKind, SamplingFolderParseMeta>;
   lastPublishMeta: SamplingPublishMeta | null;
+  uploadedByName?: string;
+  uploadedAt?: string;
+  uploadedAtMs?: number;
+  cloudRevision?: number;
+  cloudDataRevision?: number;
 }
 
 const SAMPLING_DB_NAME = 'mybranch_sampling_vault_v1';

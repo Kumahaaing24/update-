@@ -117,8 +117,11 @@ service cloud.firestore {
         isValidId(loginHash) &&
         exists(/databases/$(database)/documents/staffLoginIndex/$(loginHash)) &&
         get(/databases/$(database)/documents/staffLoginIndex/$(loginHash)).data.active == true &&
-        isPrivilegedSharePositionText(
-          get(/databases/$(database)/documents/staffLoginIndex/$(loginHash)).data.position
+        (
+          get(/databases/$(database)/documents/staffLoginIndex/$(loginHash)).data.isOwner == true ||
+          isPrivilegedSharePositionText(
+            get(/databases/$(database)/documents/staffLoginIndex/$(loginHash)).data.position
+          )
         );
     }
 
@@ -1353,6 +1356,158 @@ service cloud.firestore {
         && isValidDelegateSession(incoming())
         && isVerifiedDelegateLoginHash(incoming().loginHash);
       allow delete: if isValidId(uid) && isAuthenticated() && request.auth.uid == uid;
+    }
+
+    function isValidSamplingNoteEntries(arr) {
+      return arr is list
+        && arr.size() <= 2000
+        && (
+          arr.size() == 0 || (
+            arr[0] is map &&
+            arr[0].keys().hasAll(['k', 'v']) &&
+            arr[0].keys().hasOnly(['k', 'v']) &&
+            arr[0].k is string && arr[0].k.size() >= 1 && arr[0].k.size() <= 240 &&
+            arr[0].v is string && arr[0].v.size() <= 500
+          )
+        );
+    }
+
+    function isValidSamplingIdList(arr) {
+      return arr is list
+        && arr.size() <= 2000
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 240));
+    }
+
+    function isValidSamplingSession(data) {
+      return data is map
+        && data.keys().hasAll([
+          'branchKey', 'uploadedByName', 'uploadedAt', 'uploadedAtMs',
+          'revision', 'dataRevision', 'chunkCount', 'hasAnalyzed', 'isCleared',
+          'uploadedFiles', 'manualNoteEntries', 'rtlNoteEntries',
+          'sukarelaNoteEntries', 'hariRayaNoteEntries',
+          'checkedTransferIds', 'checkedDobelAngsuranIds', 'manualResolutions',
+          'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'branchKey', 'uploadedByName', 'uploadedAt', 'uploadedAtMs',
+          'revision', 'dataRevision', 'chunkCount', 'hasAnalyzed', 'isCleared',
+          'uploadedFiles', 'manualNoteEntries', 'rtlNoteEntries',
+          'sukarelaNoteEntries', 'hariRayaNoteEntries',
+          'checkedTransferIds', 'checkedDobelAngsuranIds', 'manualResolutions',
+          'updatedByUid', 'updatedAt'
+        ])
+        && data.branchKey is string && data.branchKey.size() >= 1 && data.branchKey.size() <= 64
+        && data.uploadedByName is string && data.uploadedByName.size() <= 120
+        && data.uploadedAt is string && data.uploadedAt.size() <= 120
+        && data.uploadedAtMs is int && data.uploadedAtMs >= 0
+        && data.revision is int && data.revision >= 0
+        && data.dataRevision is int && data.dataRevision >= 0
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 40
+        && data.hasAnalyzed is bool
+        && data.isCleared is bool
+        && data.uploadedFiles is list && data.uploadedFiles.size() <= 500
+        && (data.uploadedFiles.size() == 0 || data.uploadedFiles[0] is map)
+        && isValidSamplingNoteEntries(data.manualNoteEntries)
+        && isValidSamplingNoteEntries(data.rtlNoteEntries)
+        && isValidSamplingNoteEntries(data.sukarelaNoteEntries)
+        && isValidSamplingNoteEntries(data.hariRayaNoteEntries)
+        && isValidSamplingIdList(data.checkedTransferIds)
+        && isValidSamplingIdList(data.checkedDobelAngsuranIds)
+        && data.manualResolutions is list && data.manualResolutions.size() <= 500
+        && (data.manualResolutions.size() == 0 || data.manualResolutions[0] is map)
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSamplingSessionChunk(data) {
+      return data is map
+        && data.keys().hasAll([
+          'sessionId', 'chunkIndex', 'dataRevision', 'kind', 'rows',
+          'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionId', 'chunkIndex', 'dataRevision', 'kind', 'rows',
+          'updatedByUid', 'updatedAt'
+        ])
+        && isValidId(data.sessionId)
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 40
+        && data.dataRevision is int && data.dataRevision >= 0
+        && data.kind in ['pendapatanMembers', 'pendapatanSavings', 'detilRows', 'transferRows']
+        && data.rows is list && data.rows.size() <= 1500
+        && (data.rows.size() == 0 || data.rows[0] is map)
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && data.updatedAt == request.time;
+    }
+
+    match /samplingSessions/{sessionId} {
+      allow get: if isValidId(sessionId)
+        && isAuthenticated()
+        && (isManagerOrDelegate() || isActiveDelegateSession());
+      allow list: if false;
+      allow create: if isValidId(sessionId)
+        && isAuthenticated()
+        && isValidSamplingSession(incoming())
+        && (isManagerOrDelegate() || isActiveDelegateSession());
+      allow update: if isValidId(sessionId)
+        && isAuthenticated()
+        && isValidSamplingSession(incoming())
+        && (isManagerOrDelegate() || isActiveDelegateSession())
+        && (
+          // Action 1: Full upload / file deletion / reset
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'branchKey', 'uploadedByName', 'uploadedAt', 'uploadedAtMs',
+            'revision', 'dataRevision', 'chunkCount', 'hasAnalyzed', 'isCleared',
+            'uploadedFiles', 'manualNoteEntries', 'rtlNoteEntries',
+            'sukarelaNoteEntries', 'hariRayaNoteEntries',
+            'checkedTransferIds', 'checkedDobelAngsuranIds', 'manualResolutions',
+            'updatedByUid', 'updatedAt'
+          ]) ||
+          // Action 2: Lightweight notes / checkboxes / manual resolutions sync
+          (
+            incoming().dataRevision == existing().dataRevision &&
+            incoming().chunkCount == existing().chunkCount &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'revision', 'hasAnalyzed',
+              'manualNoteEntries', 'rtlNoteEntries',
+              'sukarelaNoteEntries', 'hariRayaNoteEntries',
+              'checkedTransferIds', 'checkedDobelAngsuranIds', 'manualResolutions',
+              'updatedByUid', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(sessionId)
+          && isValidId(chunkId)
+          && isAuthenticated()
+          && exists(/databases/$(database)/documents/samplingSessions/$(sessionId))
+          && (isManagerOrDelegate() || isActiveDelegateSession());
+        allow list: if false;
+        allow create: if isValidId(sessionId)
+          && isValidId(chunkId)
+          && isAuthenticated()
+          && isValidSamplingSessionChunk(incoming())
+          && incoming().sessionId == sessionId
+          && exists(/databases/$(database)/documents/samplingSessions/$(sessionId))
+          && (isManagerOrDelegate() || isActiveDelegateSession());
+        allow update: if isValidId(sessionId)
+          && isValidId(chunkId)
+          && isAuthenticated()
+          && isValidSamplingSessionChunk(incoming())
+          && incoming().sessionId == sessionId
+          && incoming().sessionId == existing().sessionId
+          && exists(/databases/$(database)/documents/samplingSessions/$(sessionId))
+          && (isManagerOrDelegate() || isActiveDelegateSession())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'chunkIndex', 'dataRevision', 'kind', 'rows', 'updatedByUid', 'updatedAt'
+          ]);
+        allow delete: if isValidId(sessionId)
+          && isValidId(chunkId)
+          && isAuthenticated()
+          && exists(/databases/$(database)/documents/samplingSessions/$(sessionId))
+          && (isManagerOrDelegate() || isActiveDelegateSession());
+      }
     }
   }
 }

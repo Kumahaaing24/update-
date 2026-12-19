@@ -63,15 +63,27 @@ import {
   buildNaikParPayloadHash,
   clearPendingSharedNaikParPublish,
   clearSharedNaikParFromBranch,
+  formatSamplingTimestamp,
   publishSharedNaikParToBranch,
   type SharedNaikParBundle,
   type StaffDirectoryLookupItem,
 } from './utils/sharedNaikParSync';
+import {
+  clearSharedSamplingSessionInCloud,
+  fetchSharedSamplingDatasetsFromCloud,
+  saveSharedSamplingAnnotationsToCloud,
+  saveSharedSamplingFullToCloud,
+  subscribeSharedSamplingSessionCloud,
+  type SharedSamplingCloudSnapshot,
+  type SharedSamplingFullPayload,
+} from './utils/sharedSamplingCloudSync';
 
 export interface SamplingModuleProps {
   branchKey?: string;
   publisherName?: string;
   publisherRole?: string;
+  activeSyncAuthUid?: string;
+  onEnsureDelegateSession?: () => Promise<void>;
   staffDirectory?: StaffDirectoryLookupItem[];
   sharedNaikParBundle?: SharedNaikParBundle;
   onSharedNaikParPublished?: (bundle: SharedNaikParBundle) => void;
@@ -141,6 +153,8 @@ export default function SamplingModule({
   branchKey = 'default_branch',
   publisherName = 'Manajer Cabang',
   publisherRole = '',
+  activeSyncAuthUid = '',
+  onEnsureDelegateSession,
   staffDirectory,
   sharedNaikParBundle,
   onSharedNaikParPublished,
@@ -217,6 +231,15 @@ export default function SamplingModule({
   const [hasAnalyzed, setHasAnalyzed] = useState(
     () => initialCached?.hasAnalyzed ?? false
   );
+  const [uploadedByName, setUploadedByName] = useState<string>(
+    () => initialCached?.uploadedByName ?? ''
+  );
+  const [uploadedAt, setUploadedAt] = useState<string>(
+    () => initialCached?.uploadedAt ?? ''
+  );
+  const [uploadedAtMs, setUploadedAtMs] = useState<number>(
+    () => initialCached?.uploadedAtMs ?? 0
+  );
   const [lastPublishMeta, setLastPublishMeta] = useState<SamplingPublishMeta | null>(
     () => initialCached?.lastPublishMeta ?? null
   );
@@ -239,6 +262,22 @@ export default function SamplingModule({
   const abortControllerRef = useRef<AbortController | null>(null);
   const skipNextSaveRef = useRef<boolean>(false);
   const lastAppliedStaffUpdateMsRef = useRef<Record<string, number>>({});
+  const cloudRevisionRef = useRef<number>(initialCached?.cloudRevision ?? 0);
+  const cloudDataRevisionRef = useRef<number>(
+    initialCached?.cloudDataRevision ?? 0
+  );
+  const pendingLocalAnnotationsSyncRef = useRef<boolean>(false);
+  const remoteFetchSeqRef = useRef<number>(0);
+
+  const resolvedUploaderName = useMemo(
+    () => String(publisherName || '').trim(),
+    [publisherName]
+  );
+
+  const activeUploaderDisplayName = useMemo(() => {
+    if (uploadedFiles.length === 0) return '';
+    return uploadedByName.trim();
+  }, [uploadedFiles.length, uploadedByName]);
 
   // Hydrate full dataset from IndexedDB on fresh page load or branch switch
   useEffect(() => {
@@ -253,30 +292,60 @@ export default function SamplingModule({
     void loadPersistedSamplingState(resolvedBranchKey).then((persisted) => {
       if (cancelled) return;
       if (persisted) {
-        skipNextSaveRef.current = true;
-        setUploadedFiles(persisted.uploadedFiles || []);
-        setPendapatanMembers(persisted.pendapatanMembers || []);
-        setPendapatanSavings(persisted.pendapatanSavings || []);
-        setDetilRows(persisted.detilRows || []);
-        setTransferRows(persisted.transferRows || []);
-        setManualNotes(persisted.manualNotes || {});
-        setRtlNotes(persisted.rtlNotes || {});
-        setSukarelaNotes(persisted.sukarelaNotes || {});
-        setHariRayaNotes(persisted.hariRayaNotes || {});
-        setCheckedTransfers(persisted.checkedTransfers || {});
-        setCheckedDobelAngsuran(persisted.checkedDobelAngsuran || {});
-        setManualResolutions(persisted.manualResolutions || []);
-        setActiveTab(persisted.activeTab || 'par');
-        setSavingsSubTab(persisted.savingsSubTab || 'sukarela');
-        setFolderMeta(
-          persisted.folderMeta || {
-            pendapatan: EMPTY_FOLDER_META,
-            detil_transaksi: EMPTY_FOLDER_META,
-            data_transfer: EMPTY_FOLDER_META,
-          }
-        );
-        setHasAnalyzed(Boolean(persisted.hasAnalyzed));
-        setLastPublishMeta(persisted.lastPublishMeta ?? null);
+        const persistedCloudRev = Number(persisted.cloudRevision) || 0;
+        // Jangan timpa state cloud yang sudah lebih baru tiba sebelum IndexedDB selesai dibaca
+        if (
+          cloudRevisionRef.current === 0 ||
+          persistedCloudRev >= cloudRevisionRef.current
+        ) {
+          skipNextSaveRef.current = true;
+          cloudRevisionRef.current = Math.max(
+            cloudRevisionRef.current,
+            persistedCloudRev
+          );
+          cloudDataRevisionRef.current = Math.max(
+            cloudDataRevisionRef.current,
+            Number(persisted.cloudDataRevision) || 0
+          );
+          setUploadedFiles(persisted.uploadedFiles || []);
+          setPendapatanMembers(persisted.pendapatanMembers || []);
+          setPendapatanSavings(persisted.pendapatanSavings || []);
+          setDetilRows(persisted.detilRows || []);
+          setTransferRows(persisted.transferRows || []);
+          setManualNotes(persisted.manualNotes || {});
+          setRtlNotes(persisted.rtlNotes || {});
+          setSukarelaNotes(persisted.sukarelaNotes || {});
+          setHariRayaNotes(persisted.hariRayaNotes || {});
+          setCheckedTransfers(persisted.checkedTransfers || {});
+          setCheckedDobelAngsuran(persisted.checkedDobelAngsuran || {});
+          setManualResolutions(persisted.manualResolutions || []);
+          setActiveTab(persisted.activeTab || 'par');
+          setSavingsSubTab(persisted.savingsSubTab || 'sukarela');
+          setFolderMeta(
+            persisted.folderMeta || {
+              pendapatan: EMPTY_FOLDER_META,
+              detil_transaksi: EMPTY_FOLDER_META,
+              data_transfer: EMPTY_FOLDER_META,
+            }
+          );
+          setHasAnalyzed(Boolean(persisted.hasAnalyzed));
+          setUploadedByName(
+            (persisted.uploadedFiles || []).length > 0
+              ? String(persisted.uploadedByName || '').trim()
+              : ''
+          );
+          setUploadedAt(
+            (persisted.uploadedFiles || []).length > 0
+              ? String(persisted.uploadedAt || '').trim()
+              : ''
+          );
+          setUploadedAtMs(
+            (persisted.uploadedFiles || []).length > 0
+              ? Number(persisted.uploadedAtMs) || 0
+              : 0
+          );
+          setLastPublishMeta(persisted.lastPublishMeta ?? null);
+        }
       }
       setIsHydratingVault(false);
     });
@@ -286,15 +355,220 @@ export default function SamplingModule({
     };
   }, [resolvedBranchKey]);
 
-  // Merge back any Keterangan Manual / RTL edits submitted by field staff from shared Naik PAR bundle
+  // Real-time two-way Firestore listener for branch Sampling session (Manager, Asmen, FSA, MSA)
   useEffect(() => {
-    if (!sharedNaikParBundle?.items || sharedNaikParBundle.items.length === 0) return;
+    if (!activeSyncAuthUid) return;
+
+    let cancelled = false;
+    let activeUnsub: (() => void) | null = null;
+    let retryTimer: number | null = null;
+    let retryCount = 0;
+
+    const applyRemoteSnapshot = async (
+      snapshot: SharedSamplingCloudSnapshot
+    ) => {
+      if (cancelled) return;
+      const incomingRev = snapshot.meta.revision || 0;
+      const incomingDataRev = snapshot.meta.dataRevision || 0;
+
+      if (incomingRev > 0 && incomingRev <= cloudRevisionRef.current) {
+        return;
+      }
+
+      if (snapshot.meta.isCleared) {
+        remoteFetchSeqRef.current += 1;
+        cloudRevisionRef.current = incomingRev;
+        cloudDataRevisionRef.current = incomingDataRev;
+        pendingLocalAnnotationsSyncRef.current = false;
+        skipNextSaveRef.current = true;
+        latestPersistPayloadRef.current = null;
+        lastAppliedStaffUpdateMsRef.current = {};
+        void clearPersistedSamplingState(resolvedBranchKey);
+
+        setUploadedFiles([]);
+        setPendapatanMembers([]);
+        setPendapatanSavings([]);
+        setDetilRows([]);
+        setTransferRows([]);
+        setManualNotes({});
+        setRtlNotes({});
+        setSukarelaNotes({});
+        setHariRayaNotes({});
+        setCheckedTransfers({});
+        setCheckedDobelAngsuran({});
+        setManualResolutions([]);
+        setFolderMeta({
+          pendapatan: EMPTY_FOLDER_META,
+          detil_transaksi: EMPTY_FOLDER_META,
+          data_transfer: EMPTY_FOLDER_META,
+        });
+        setHasAnalyzed(false);
+        setUploadedByName('');
+        setUploadedAt('');
+        setUploadedAtMs(0);
+        setLastPublishMeta(null);
+        setPublishFeedback('');
+        setResetCloudError('');
+        setFilters(INITIAL_FILTERS);
+        setCopied(false);
+        setListCollapseVersion((v) => v + 1);
+        return;
+      }
+
+      const needsDatasetFetch =
+        incomingDataRev !== cloudDataRevisionRef.current;
+
+      if (needsDatasetFetch) {
+        const fetchSeq = ++remoteFetchSeqRef.current;
+        const datasets = await fetchSharedSamplingDatasetsFromCloud(
+          snapshot.meta.chunkCount,
+          incomingDataRev
+        );
+        if (cancelled || fetchSeq !== remoteFetchSeqRef.current || !datasets) {
+          return;
+        }
+        cloudRevisionRef.current = incomingRev;
+        cloudDataRevisionRef.current = incomingDataRev;
+        pendingLocalAnnotationsSyncRef.current = false;
+
+        const hasFiles = snapshot.uploadedFiles.length > 0;
+        setUploadedFiles(snapshot.uploadedFiles);
+        setPendapatanMembers(datasets.pendapatanMembers);
+        setPendapatanSavings(datasets.pendapatanSavings);
+        setDetilRows(datasets.detilRows);
+        setTransferRows(datasets.transferRows);
+        setManualNotes(snapshot.manualNotes);
+        setRtlNotes(snapshot.rtlNotes);
+        setSukarelaNotes(snapshot.sukarelaNotes);
+        setHariRayaNotes(snapshot.hariRayaNotes);
+        setCheckedTransfers(snapshot.checkedTransfers);
+        setCheckedDobelAngsuran(snapshot.checkedDobelAngsuran);
+        setManualResolutions(snapshot.manualResolutions);
+        setHasAnalyzed(
+          Boolean(
+            snapshot.meta.hasAnalyzed ||
+              hasFiles ||
+              snapshot.manualResolutions.length > 0
+          )
+        );
+        setUploadedByName(hasFiles ? snapshot.meta.uploadedByName : '');
+        setUploadedAt(hasFiles ? snapshot.meta.uploadedAt : '');
+        setUploadedAtMs(hasFiles ? snapshot.meta.uploadedAtMs : 0);
+        setResetCloudError('');
+        setListCollapseVersion((v) => v + 1);
+        return;
+      }
+
+      // Only annotations / metadata updated remotely
+      cloudRevisionRef.current = incomingRev;
+      pendingLocalAnnotationsSyncRef.current = false;
+      const hasFiles = snapshot.uploadedFiles.length > 0;
+      setUploadedFiles(snapshot.uploadedFiles);
+      setManualNotes(snapshot.manualNotes);
+      setRtlNotes(snapshot.rtlNotes);
+      setSukarelaNotes(snapshot.sukarelaNotes);
+      setHariRayaNotes(snapshot.hariRayaNotes);
+      setCheckedTransfers(snapshot.checkedTransfers);
+      setCheckedDobelAngsuran(snapshot.checkedDobelAngsuran);
+      setManualResolutions(snapshot.manualResolutions);
+      setHasAnalyzed(
+        Boolean(
+          snapshot.meta.hasAnalyzed ||
+            hasFiles ||
+            snapshot.manualResolutions.length > 0
+        )
+      );
+      setUploadedByName(hasFiles ? snapshot.meta.uploadedByName : '');
+      setUploadedAt(hasFiles ? snapshot.meta.uploadedAt : '');
+      setUploadedAtMs(hasFiles ? snapshot.meta.uploadedAtMs : 0);
+    };
+
+    const attachListener = async () => {
+      if (onEnsureDelegateSession) {
+        try {
+          await onEnsureDelegateSession();
+        } catch {
+          // Non-fatal for Google-authenticated accounts
+        }
+      }
+      if (cancelled) return;
+      activeUnsub = subscribeSharedSamplingSessionCloud(
+        resolvedBranchKey,
+        (snapshot) => {
+          void applyRemoteSnapshot(snapshot);
+        },
+        (err) => {
+          const code = String(
+            (err as { code?: unknown } | null)?.code || ''
+          ).toLowerCase();
+          if (
+            !cancelled &&
+            retryCount < 2 &&
+            (code.includes('permission-denied') ||
+              code.includes('unauthenticated'))
+          ) {
+            retryCount += 1;
+            activeUnsub?.();
+            activeUnsub = null;
+            retryTimer = window.setTimeout(() => {
+              if (!cancelled) {
+                void attachListener();
+              }
+            }, 900);
+          }
+        }
+      );
+    };
+
+    void attachListener();
+
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+      activeUnsub?.();
+    };
+  }, [activeSyncAuthUid, resolvedBranchKey, onEnsureDelegateSession]);
+
+  // Merge back any Keterangan Manual / RTL edits submitted by field staff from shared Naik PAR bundle
+  // and keep local publish badge aligned when cloud admState/sampling_par_naik is cleared.
+  useEffect(() => {
+    const cloudMeta = sharedNaikParBundle?.meta;
+    const items = sharedNaikParBundle?.items || [];
+    const cloudWasCleared = Boolean(
+      cloudMeta &&
+        cloudMeta.syncSource === 'cloud' &&
+        cloudMeta.totalItems === 0 &&
+        items.length === 0
+    );
+
+    if (cloudWasCleared) {
+      setLastPublishMeta((prev) => {
+        if (
+          prev &&
+          prev.syncSource === 'local' &&
+          prev.totalItems > 0 &&
+          prev.publishedAtMs > (cloudMeta?.publishedAtMs || 0)
+        ) {
+          return prev;
+        }
+        return null;
+      });
+      setPublishFeedback('');
+      lastAppliedStaffUpdateMsRef.current = {};
+      return;
+    }
+
+    if (items.length === 0) return;
+    if (uploadedFiles.length === 0 && manualResolutions.length === 0) return;
+
     const updatedManual: Record<string, string> = {};
     const updatedRtl: Record<string, string> = {};
     let hasManualChanges = false;
     let hasRtlChanges = false;
 
-    for (const item of sharedNaikParBundle.items) {
+    for (const item of items) {
       const updatedMs = Number(item.updatedAtMs) || 0;
       if (updatedMs <= 0) continue;
       const lastApplied = lastAppliedStaffUpdateMsRef.current[item.id] || 0;
@@ -312,7 +586,7 @@ export default function SamplingModule({
     if (hasRtlChanges) {
       setRtlNotes((prev) => ({ ...prev, ...updatedRtl }));
     }
-  }, [sharedNaikParBundle]);
+  }, [sharedNaikParBundle, uploadedFiles.length, manualResolutions.length]);
 
   // Keep latest state snapshot in a ref so we can flush cleanly on unmount or tab switch
   const latestPersistPayloadRef = useRef<Omit<
@@ -338,7 +612,48 @@ export default function SamplingModule({
     hasAnalyzed,
     folderMeta,
     lastPublishMeta,
+    uploadedByName: uploadedFiles.length > 0 ? uploadedByName : '',
+    uploadedAt: uploadedFiles.length > 0 ? uploadedAt : '',
+    uploadedAtMs: uploadedFiles.length > 0 ? uploadedAtMs : 0,
+    cloudRevision: cloudRevisionRef.current,
+    cloudDataRevision: cloudDataRevisionRef.current,
   };
+
+  // Helper to push full Sampling dataset & metadata two-way to Firestore
+  const syncFullSessionSnapshotToCloud = useCallback(
+    async (payload: SharedSamplingFullPayload) => {
+      if (!activeSyncAuthUid) return;
+      const res = await saveSharedSamplingFullToCloud(payload, {
+        previousRevision: cloudRevisionRef.current,
+        ensureDelegateSession: onEnsureDelegateSession,
+      });
+      if (res.ok) {
+        cloudRevisionRef.current = Math.max(
+          cloudRevisionRef.current,
+          res.revision
+        );
+        cloudDataRevisionRef.current = Math.max(
+          cloudDataRevisionRef.current,
+          res.dataRevision
+        );
+        pendingLocalAnnotationsSyncRef.current = false;
+        if (latestPersistPayloadRef.current) {
+          latestPersistPayloadRef.current = {
+            ...latestPersistPayloadRef.current,
+            cloudRevision: cloudRevisionRef.current,
+            cloudDataRevision: cloudDataRevisionRef.current,
+          };
+          void savePersistedSamplingState(
+            resolvedBranchKey,
+            latestPersistPayloadRef.current
+          );
+        }
+      } else if (res.message) {
+        onNotify?.('Sinkronisasi Sampling Tertunda', res.message, 'warning');
+      }
+    },
+    [activeSyncAuthUid, onEnsureDelegateSession, resolvedBranchKey, onNotify]
+  );
 
   // Debounced auto-save to IndexedDB + in-memory cache whenever Sampling data changes
   useEffect(() => {
@@ -392,9 +707,73 @@ export default function SamplingModule({
     hasAnalyzed,
     folderMeta,
     lastPublishMeta,
+    uploadedByName,
+    uploadedAt,
+    uploadedAtMs,
   ]);
 
-  // Flush synchronously into memory & IndexedDB when unmounting (switching away from Sampling menu)
+  // Debounced lightweight cloud sync for interactive notes, checkboxes, and manual resolutions
+  useEffect(() => {
+    if (!activeSyncAuthUid || isHydratingVault || progress.isProcessing) return;
+    if (!pendingLocalAnnotationsSyncRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      if (!pendingLocalAnnotationsSyncRef.current) return;
+      pendingLocalAnnotationsSyncRef.current = false;
+
+      void saveSharedSamplingAnnotationsToCloud(
+        {
+          manualNotes,
+          rtlNotes,
+          sukarelaNotes,
+          hariRayaNotes,
+          checkedTransfers,
+          checkedDobelAngsuran,
+          manualResolutions,
+          hasAnalyzed,
+        },
+        {
+          branchKey: resolvedBranchKey,
+          previousRevision: cloudRevisionRef.current,
+          previousDataRevision: cloudDataRevisionRef.current,
+          ensureDelegateSession: onEnsureDelegateSession,
+        }
+      ).then((res) => {
+        if (res.ok) {
+          cloudRevisionRef.current = Math.max(
+            cloudRevisionRef.current,
+            res.revision
+          );
+          if (latestPersistPayloadRef.current) {
+            latestPersistPayloadRef.current = {
+              ...latestPersistPayloadRef.current,
+              cloudRevision: cloudRevisionRef.current,
+            };
+          }
+        }
+      });
+    }, 1200);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    activeSyncAuthUid,
+    isHydratingVault,
+    progress.isProcessing,
+    resolvedBranchKey,
+    onEnsureDelegateSession,
+    manualNotes,
+    rtlNotes,
+    sukarelaNotes,
+    hariRayaNotes,
+    checkedTransfers,
+    checkedDobelAngsuran,
+    manualResolutions,
+    hasAnalyzed,
+  ]);
+
+  // Flush synchronously into memory, IndexedDB, and pending annotations cloud sync on unmount
   useEffect(() => {
     return () => {
       const payload = latestPersistPayloadRef.current;
@@ -407,8 +786,29 @@ export default function SamplingModule({
       if (hasData) {
         void savePersistedSamplingState(resolvedBranchKey, payload);
       }
+      if (pendingLocalAnnotationsSyncRef.current && activeSyncAuthUid) {
+        pendingLocalAnnotationsSyncRef.current = false;
+        void saveSharedSamplingAnnotationsToCloud(
+          {
+            manualNotes: payload.manualNotes,
+            rtlNotes: payload.rtlNotes,
+            sukarelaNotes: payload.sukarelaNotes,
+            hariRayaNotes: payload.hariRayaNotes,
+            checkedTransfers: payload.checkedTransfers,
+            checkedDobelAngsuran: payload.checkedDobelAngsuran,
+            manualResolutions: payload.manualResolutions,
+            hasAnalyzed: payload.hasAnalyzed,
+          },
+          {
+            branchKey: resolvedBranchKey,
+            previousRevision: cloudRevisionRef.current,
+            previousDataRevision: cloudDataRevisionRef.current,
+            ensureDelegateSession: onEnsureDelegateSession,
+          }
+        );
+      }
     };
-  }, [resolvedBranchKey]);
+  }, [resolvedBranchKey, activeSyncAuthUid, onEnsureDelegateSession]);
 
   const handleResetData = useCallback(async () => {
     if (isResettingAll) return;
@@ -419,6 +819,9 @@ export default function SamplingModule({
     }
 
     // 1. Reset state & antrean lokal Sampling seperti biasa
+    remoteFetchSeqRef.current += 1;
+    pendingLocalAnnotationsSyncRef.current = false;
+    lastAppliedStaffUpdateMsRef.current = {};
     skipNextSaveRef.current = true;
     latestPersistPayloadRef.current = null;
     void clearPersistedSamplingState(resolvedBranchKey);
@@ -446,33 +849,60 @@ export default function SamplingModule({
     });
     setActiveUploadKind(null);
     setHasAnalyzed(false);
+    setUploadedByName('');
+    setUploadedAt('');
+    setUploadedAtMs(0);
     setPublishFeedback('');
     setProgress(INITIAL_PROGRESS);
     setFilters(INITIAL_FILTERS);
     setCopied(false);
     setListCollapseVersion((v) => v + 1);
 
-    // 2. Cabut/kosongkan data shared Kenaikan PAR di Firestore sesuai cabang aktif
+    // 2. Kosongkan sesi Sampling bersama cabang DAN cabut data shared Kenaikan PAR di Firestore
     setIsResettingAll(true);
     setResetCloudError('');
     try {
-      const clearRes = await clearSharedNaikParFromBranch({
-        branchKey: resolvedBranchKey,
-        clearedByName: publisherName,
-        clearedByRole: publisherRole,
-        previousRevision: sharedNaikParBundle?.meta?.revision || 0,
-      });
+      const [sessionClearRes, clearRes] = await Promise.all([
+        clearSharedSamplingSessionInCloud({
+          branchKey: resolvedBranchKey,
+          previousRevision: cloudRevisionRef.current,
+          ensureDelegateSession: onEnsureDelegateSession,
+        }),
+        clearSharedNaikParFromBranch({
+          branchKey: resolvedBranchKey,
+          clearedByName: publisherName,
+          clearedByRole: publisherRole,
+          previousRevision: sharedNaikParBundle?.meta?.revision || 0,
+        }),
+      ]);
+
+      if (sessionClearRes.ok) {
+        cloudRevisionRef.current = Math.max(
+          cloudRevisionRef.current,
+          sessionClearRes.revision
+        );
+        cloudDataRevisionRef.current = Math.max(
+          cloudDataRevisionRef.current,
+          sessionClearRes.dataRevision
+        );
+      }
 
       if (clearRes.ok && clearRes.syncedToCloud) {
         setLastPublishMeta(null);
-        setResetCloudError('');
         onSharedNaikParPublished?.(clearRes.bundle ?? { meta: null, items: [] });
+      }
+
+      if (sessionClearRes.ok && clearRes.ok && clearRes.syncedToCloud) {
+        setResetCloudError('');
         onNotify?.('Reset Semua Berhasil', clearRes.message, 'success');
       } else {
-        // Pertahankan status sinkronisasi cloud (lastPublishMeta / sharedNaikParBundle)
-        // agar tidak menyesatkan pengguna bahwa cloud sudah tercabut.
-        setResetCloudError(clearRes.message);
-        onNotify?.('Pembagian Cloud Belum Tercabut', clearRes.message, 'warning');
+        const errMessage =
+          !clearRes.ok || !clearRes.syncedToCloud
+            ? clearRes.message
+            : sessionClearRes.message ||
+              'Data Sampling bersama di cloud belum dapat direset. Coba lagi saat koneksi aktif.';
+        setResetCloudError(errMessage);
+        onNotify?.('Pembagian Cloud Belum Tercabut', errMessage, 'warning');
       }
     } finally {
       setIsResettingAll(false);
@@ -483,6 +913,7 @@ export default function SamplingModule({
     publisherName,
     publisherRole,
     sharedNaikParBundle?.meta?.revision,
+    onEnsureDelegateSession,
     onSharedNaikParPublished,
     onNotify,
   ]);
@@ -491,25 +922,51 @@ export default function SamplingModule({
     if (isResettingAll) return;
     setIsResettingAll(true);
     try {
-      const clearRes = await clearSharedNaikParFromBranch({
-        branchKey: resolvedBranchKey,
-        clearedByName: publisherName,
-        clearedByRole: publisherRole,
-        previousRevision: sharedNaikParBundle?.meta?.revision || 0,
-      });
+      const [sessionClearRes, clearRes] = await Promise.all([
+        clearSharedSamplingSessionInCloud({
+          branchKey: resolvedBranchKey,
+          previousRevision: cloudRevisionRef.current,
+          ensureDelegateSession: onEnsureDelegateSession,
+        }),
+        clearSharedNaikParFromBranch({
+          branchKey: resolvedBranchKey,
+          clearedByName: publisherName,
+          clearedByRole: publisherRole,
+          previousRevision: sharedNaikParBundle?.meta?.revision || 0,
+        }),
+      ]);
+
+      if (sessionClearRes.ok) {
+        cloudRevisionRef.current = Math.max(
+          cloudRevisionRef.current,
+          sessionClearRes.revision
+        );
+        cloudDataRevisionRef.current = Math.max(
+          cloudDataRevisionRef.current,
+          sessionClearRes.dataRevision
+        );
+      }
 
       if (clearRes.ok && clearRes.syncedToCloud) {
         setLastPublishMeta(null);
-        setResetCloudError('');
         onSharedNaikParPublished?.(clearRes.bundle ?? { meta: null, items: [] });
+      }
+
+      if (sessionClearRes.ok && clearRes.ok && clearRes.syncedToCloud) {
+        setResetCloudError('');
         onNotify?.(
-          'Pembagian Kenaikan PAR Dicabut',
-          'Data shared Kenaikan PAR di cloud berhasil dikosongkan.',
+          'Pembagian Cloud Dicabut',
+          'Data Sampling dan Kenaikan PAR di cloud berhasil dikosongkan.',
           'success'
         );
       } else {
-        setResetCloudError(clearRes.message);
-        onNotify?.('Gagal Mencabut dari Cloud', clearRes.message, 'warning');
+        const errMessage =
+          !clearRes.ok || !clearRes.syncedToCloud
+            ? clearRes.message
+            : sessionClearRes.message ||
+              'Data Sampling bersama di cloud belum dapat dikosongkan.';
+        setResetCloudError(errMessage);
+        onNotify?.('Gagal Mencabut dari Cloud', errMessage, 'warning');
       }
     } finally {
       setIsResettingAll(false);
@@ -520,79 +977,122 @@ export default function SamplingModule({
     publisherName,
     publisherRole,
     sharedNaikParBundle?.meta?.revision,
+    onEnsureDelegateSession,
     onSharedNaikParPublished,
     onNotify,
   ]);
 
-  const handleDeleteFile = useCallback((fileId: string) => {
-    setUploadedFiles((prev) => {
-      const nextFiles = prev.filter((f) => f.fileId !== fileId);
-      if (nextFiles.length === 0) {
-        setHasAnalyzed(false);
+  const handleDeleteFile = useCallback(
+    (fileId: string) => {
+      const cur = latestPersistPayloadRef.current;
+      const curFiles = cur?.uploadedFiles ?? [];
+      const nextFiles = curFiles.filter((f) => f.fileId !== fileId);
+      const nextPendapatanMembers = (cur?.pendapatanMembers ?? []).filter(
+        (m) => m.fileId !== fileId
+      );
+      const nextPendapatanSavings = (cur?.pendapatanSavings ?? []).filter(
+        (s) => s.fileId !== fileId
+      );
+      const nextDetilRows = (cur?.detilRows ?? []).filter(
+        (d) => d.fileId !== fileId
+      );
+      const nextTransferRows = (cur?.transferRows ?? []).filter(
+        (t) => t.fileId !== fileId
+      );
+
+      const filterByFilePrefix = <T,>(rec: Record<string, T>) => {
+        const next: Record<string, T> = {};
+        for (const [key, val] of Object.entries(rec)) {
+          if (!key.startsWith(`${fileId}-`)) {
+            next[key] = val;
+          }
+        }
+        return next;
+      };
+
+      const nextManualNotes = filterByFilePrefix(cur?.manualNotes ?? {});
+      const nextRtlNotes = filterByFilePrefix(cur?.rtlNotes ?? {});
+      const nextSukarelaNotes = filterByFilePrefix(cur?.sukarelaNotes ?? {});
+      const nextHariRayaNotes = filterByFilePrefix(cur?.hariRayaNotes ?? {});
+      const nextCheckedTransfers = filterByFilePrefix(
+        cur?.checkedTransfers ?? {}
+      );
+      const nextCheckedDobel = filterByFilePrefix(
+        cur?.checkedDobelAngsuran ?? {}
+      );
+      const nextManualResolutions = cur?.manualResolutions ?? [];
+      const hasRemainingFiles = nextFiles.length > 0;
+      const nextHasAnalyzed =
+        hasRemainingFiles || nextManualResolutions.length > 0;
+      const nextUploader = hasRemainingFiles ? cur?.uploadedByName || '' : '';
+      const nextUploadedAt = hasRemainingFiles ? cur?.uploadedAt || '' : '';
+      const nextUploadedAtMs = hasRemainingFiles ? cur?.uploadedAtMs || 0 : 0;
+
+      setUploadedFiles(nextFiles);
+      if (!hasRemainingFiles) {
+        setHasAnalyzed(nextManualResolutions.length > 0);
         setFilters(INITIAL_FILTERS);
+        setUploadedByName('');
+        setUploadedAt('');
+        setUploadedAtMs(0);
       }
-      return nextFiles;
-    });
-    setPendapatanMembers((prev) => prev.filter((m) => m.fileId !== fileId));
-    setPendapatanSavings((prev) => prev.filter((s) => s.fileId !== fileId));
-    setDetilRows((prev) => prev.filter((d) => d.fileId !== fileId));
-    setTransferRows((prev) => prev.filter((t) => t.fileId !== fileId));
-    setManualNotes((prev) => {
-      const next: Record<string, string> = {};
-      for (const [key, val] of Object.entries(prev)) {
-        if (!key.startsWith(`${fileId}-`)) {
-          next[key] = val;
-        }
+      setPendapatanMembers(nextPendapatanMembers);
+      setPendapatanSavings(nextPendapatanSavings);
+      setDetilRows(nextDetilRows);
+      setTransferRows(nextTransferRows);
+      setManualNotes(nextManualNotes);
+      setRtlNotes(nextRtlNotes);
+      setSukarelaNotes(nextSukarelaNotes);
+      setHariRayaNotes(nextHariRayaNotes);
+      setCheckedTransfers(nextCheckedTransfers);
+      setCheckedDobelAngsuran(nextCheckedDobel);
+      setCopied(false);
+
+      if (!hasRemainingFiles && nextManualResolutions.length === 0) {
+        void clearSharedSamplingSessionInCloud({
+          branchKey: resolvedBranchKey,
+          previousRevision: cloudRevisionRef.current,
+          ensureDelegateSession: onEnsureDelegateSession,
+        }).then((res) => {
+          if (res.ok) {
+            cloudRevisionRef.current = Math.max(
+              cloudRevisionRef.current,
+              res.revision
+            );
+            cloudDataRevisionRef.current = Math.max(
+              cloudDataRevisionRef.current,
+              res.dataRevision
+            );
+          }
+        });
+      } else {
+        void syncFullSessionSnapshotToCloud({
+          branchKey: resolvedBranchKey,
+          uploadedByName: nextUploader,
+          uploadedAt: nextUploadedAt,
+          uploadedAtMs: nextUploadedAtMs,
+          uploadedFiles: nextFiles,
+          pendapatanMembers: nextPendapatanMembers,
+          pendapatanSavings: nextPendapatanSavings,
+          detilRows: nextDetilRows,
+          transferRows: nextTransferRows,
+          manualNotes: nextManualNotes,
+          rtlNotes: nextRtlNotes,
+          sukarelaNotes: nextSukarelaNotes,
+          hariRayaNotes: nextHariRayaNotes,
+          checkedTransfers: nextCheckedTransfers,
+          checkedDobelAngsuran: nextCheckedDobel,
+          manualResolutions: nextManualResolutions,
+          hasAnalyzed: nextHasAnalyzed,
+        });
       }
-      return next;
-    });
-    setRtlNotes((prev) => {
-      const next: Record<string, string> = {};
-      for (const [key, val] of Object.entries(prev)) {
-        if (!key.startsWith(`${fileId}-`)) {
-          next[key] = val;
-        }
-      }
-      return next;
-    });
-    setSukarelaNotes((prev) => {
-      const next: Record<string, string> = {};
-      for (const [key, val] of Object.entries(prev)) {
-        if (!key.startsWith(`${fileId}-`)) {
-          next[key] = val;
-        }
-      }
-      return next;
-    });
-    setHariRayaNotes((prev) => {
-      const next: Record<string, string> = {};
-      for (const [key, val] of Object.entries(prev)) {
-        if (!key.startsWith(`${fileId}-`)) {
-          next[key] = val;
-        }
-      }
-      return next;
-    });
-    setCheckedTransfers((prev) => {
-      const next: Record<string, boolean> = {};
-      for (const [key, val] of Object.entries(prev)) {
-        if (!key.startsWith(`${fileId}-`)) {
-          next[key] = val;
-        }
-      }
-      return next;
-    });
-    setCheckedDobelAngsuran((prev) => {
-      const next: Record<string, boolean> = {};
-      for (const [key, val] of Object.entries(prev)) {
-        if (!key.startsWith(`${fileId}-`)) {
-          next[key] = val;
-        }
-      }
-      return next;
-    });
-    setCopied(false);
-  }, []);
+    },
+    [
+      resolvedBranchKey,
+      onEnsureDelegateSession,
+      syncFullSessionSnapshotToCloud,
+    ]
+  );
 
   const handleFilesSelectedForKind = useCallback(
     async (files: File[], kind: ReportKind) => {
@@ -618,37 +1118,80 @@ export default function SamplingModule({
 
       if (controller.signal.aborted) return;
 
-      setUploadedFiles((prev) => [
-        ...prev.filter((f) => f.kind !== kind),
+      const cur = latestPersistPayloadRef.current;
+      const nextUploadedFiles = [
+        ...(cur?.uploadedFiles ?? []).filter((f) => f.kind !== kind),
         ...result.uploadedFiles,
-      ]);
+      ];
+
+      let nextPendapatanMembers = cur?.pendapatanMembers ?? [];
+      let nextPendapatanSavings = cur?.pendapatanSavings ?? [];
+      let nextDetilRows = cur?.detilRows ?? [];
+      let nextTransferRows = cur?.transferRows ?? [];
+      let nextManualNotes = cur?.manualNotes ?? {};
+      let nextRtlNotes = cur?.rtlNotes ?? {};
+      let nextSukarelaNotes = cur?.sukarelaNotes ?? {};
+      let nextHariRayaNotes = cur?.hariRayaNotes ?? {};
+      let nextCheckedTransfers = cur?.checkedTransfers ?? {};
+      let nextCheckedDobel = cur?.checkedDobelAngsuran ?? {};
+      const nextManualResolutions = cur?.manualResolutions ?? [];
 
       if (kind === 'pendapatan') {
-        setPendapatanMembers(result.pendapatanMembers);
-        setPendapatanSavings(result.pendapatanSavings);
-        setManualNotes((prev) => {
-          const next: Record<string, string> = {};
-          for (const [k, v] of Object.entries(prev)) {
-            if (k.startsWith('manual-par-')) next[k] = v;
-          }
-          return next;
-        });
-        setRtlNotes((prev) => {
-          const next: Record<string, string> = {};
-          for (const [k, v] of Object.entries(prev)) {
-            if (k.startsWith('manual-par-')) next[k] = v;
-          }
-          return next;
-        });
-        setSukarelaNotes({});
-        setHariRayaNotes({});
-        setCheckedTransfers({});
-        setCheckedDobelAngsuran({});
-        setFilters(INITIAL_FILTERS);
+        nextPendapatanMembers = result.pendapatanMembers;
+        nextPendapatanSavings = result.pendapatanSavings;
+        const keptManual: Record<string, string> = {};
+        for (const [k, v] of Object.entries(nextManualNotes)) {
+          if (k.startsWith('manual-par-')) keptManual[k] = v;
+        }
+        const keptRtl: Record<string, string> = {};
+        for (const [k, v] of Object.entries(nextRtlNotes)) {
+          if (k.startsWith('manual-par-')) keptRtl[k] = v;
+        }
+        nextManualNotes = keptManual;
+        nextRtlNotes = keptRtl;
+        nextSukarelaNotes = {};
+        nextHariRayaNotes = {};
+        nextCheckedTransfers = {};
+        nextCheckedDobel = {};
       } else if (kind === 'detil_transaksi') {
-        setDetilRows(result.detilRows);
+        nextDetilRows = result.detilRows;
       } else {
-        setTransferRows(result.transferRows);
+        nextTransferRows = result.transferRows;
+      }
+
+      const nowMs = Date.now();
+      const nowLabel = formatSamplingTimestamp(nowMs);
+      const hasResultFiles = result.uploadedFiles.length > 0;
+      const hasAnyActiveFiles = nextUploadedFiles.length > 0;
+      const nextUploader = hasAnyActiveFiles
+        ? hasResultFiles
+          ? resolvedUploaderName || cur?.uploadedByName || ''
+          : cur?.uploadedByName || ''
+        : '';
+      const nextUploadedAt = hasAnyActiveFiles
+        ? hasResultFiles
+          ? nowLabel
+          : cur?.uploadedAt || nowLabel
+        : '';
+      const nextUploadedAtMs = hasAnyActiveFiles
+        ? hasResultFiles
+          ? nowMs
+          : cur?.uploadedAtMs || nowMs
+        : 0;
+
+      setUploadedFiles(nextUploadedFiles);
+      setPendapatanMembers(nextPendapatanMembers);
+      setPendapatanSavings(nextPendapatanSavings);
+      setDetilRows(nextDetilRows);
+      setTransferRows(nextTransferRows);
+      setManualNotes(nextManualNotes);
+      setRtlNotes(nextRtlNotes);
+      setSukarelaNotes(nextSukarelaNotes);
+      setHariRayaNotes(nextHariRayaNotes);
+      setCheckedTransfers(nextCheckedTransfers);
+      setCheckedDobelAngsuran(nextCheckedDobel);
+      if (kind === 'pendapatan') {
+        setFilters(INITIAL_FILTERS);
       }
 
       setFolderMeta((prev) => ({
@@ -660,11 +1203,37 @@ export default function SamplingModule({
         },
       }));
 
+      setUploadedByName(nextUploader);
+      setUploadedAt(nextUploadedAt);
+      setUploadedAtMs(nextUploadedAtMs);
       setActiveUploadKind(null);
       setHasAnalyzed(true);
       setListCollapseVersion((v) => v + 1);
+
+      // Sinkronkan dua arah ke Firestore agar Manager, Asmen, FSA, dan MSA langsung melihat hasil upload
+      if (hasAnyActiveFiles || nextManualResolutions.length > 0) {
+        void syncFullSessionSnapshotToCloud({
+          branchKey: resolvedBranchKey,
+          uploadedByName: nextUploader,
+          uploadedAt: nextUploadedAt,
+          uploadedAtMs: nextUploadedAtMs,
+          uploadedFiles: nextUploadedFiles,
+          pendapatanMembers: nextPendapatanMembers,
+          pendapatanSavings: nextPendapatanSavings,
+          detilRows: nextDetilRows,
+          transferRows: nextTransferRows,
+          manualNotes: nextManualNotes,
+          rtlNotes: nextRtlNotes,
+          sukarelaNotes: nextSukarelaNotes,
+          hariRayaNotes: nextHariRayaNotes,
+          checkedTransfers: nextCheckedTransfers,
+          checkedDobelAngsuran: nextCheckedDobel,
+          manualResolutions: nextManualResolutions,
+          hasAnalyzed: true,
+        });
+      }
     },
-    []
+    [resolvedBranchKey, resolvedUploaderName, syncFullSessionSnapshotToCloud]
   );
 
   const handlePendapatanFilesSelected = useCallback(
@@ -682,50 +1251,127 @@ export default function SamplingModule({
     [handleFilesSelectedForKind]
   );
 
-  const handleClearKind = useCallback((kind: ReportKind) => {
-    setUploadedFiles((prev) => {
-      const nextFiles = prev.filter((f) => f.kind !== kind);
-      if (nextFiles.length === 0) {
-        setHasAnalyzed(false);
+  const handleClearKind = useCallback(
+    (kind: ReportKind) => {
+      const cur = latestPersistPayloadRef.current;
+      const nextFiles = (cur?.uploadedFiles ?? []).filter(
+        (f) => f.kind !== kind
+      );
+
+      let nextPendapatanMembers = cur?.pendapatanMembers ?? [];
+      let nextPendapatanSavings = cur?.pendapatanSavings ?? [];
+      let nextDetilRows = cur?.detilRows ?? [];
+      let nextTransferRows = cur?.transferRows ?? [];
+      let nextManualNotes = cur?.manualNotes ?? {};
+      let nextRtlNotes = cur?.rtlNotes ?? {};
+      let nextSukarelaNotes = cur?.sukarelaNotes ?? {};
+      let nextHariRayaNotes = cur?.hariRayaNotes ?? {};
+      let nextCheckedTransfers = cur?.checkedTransfers ?? {};
+      let nextCheckedDobel = cur?.checkedDobelAngsuran ?? {};
+      const nextManualResolutions = cur?.manualResolutions ?? [];
+
+      if (kind === 'pendapatan') {
+        nextPendapatanMembers = [];
+        nextPendapatanSavings = [];
+        const keptManual: Record<string, string> = {};
+        for (const [k, v] of Object.entries(nextManualNotes)) {
+          if (k.startsWith('manual-par-')) keptManual[k] = v;
+        }
+        const keptRtl: Record<string, string> = {};
+        for (const [k, v] of Object.entries(nextRtlNotes)) {
+          if (k.startsWith('manual-par-')) keptRtl[k] = v;
+        }
+        nextManualNotes = keptManual;
+        nextRtlNotes = keptRtl;
+        nextSukarelaNotes = {};
+        nextHariRayaNotes = {};
+        nextCheckedTransfers = {};
+        nextCheckedDobel = {};
+      } else if (kind === 'detil_transaksi') {
+        nextDetilRows = [];
+      } else {
+        nextTransferRows = [];
+      }
+
+      const hasRemainingFiles = nextFiles.length > 0;
+      const nextHasAnalyzed =
+        hasRemainingFiles || nextManualResolutions.length > 0;
+      const nextUploader = hasRemainingFiles ? cur?.uploadedByName || '' : '';
+      const nextUploadedAt = hasRemainingFiles ? cur?.uploadedAt || '' : '';
+      const nextUploadedAtMs = hasRemainingFiles ? cur?.uploadedAtMs || 0 : 0;
+
+      setUploadedFiles(nextFiles);
+      if (!hasRemainingFiles) {
+        setHasAnalyzed(nextManualResolutions.length > 0);
+        setFilters(INITIAL_FILTERS);
+        setUploadedByName('');
+        setUploadedAt('');
+        setUploadedAtMs(0);
+      } else if (kind === 'pendapatan') {
         setFilters(INITIAL_FILTERS);
       }
-      return nextFiles;
-    });
+      setPendapatanMembers(nextPendapatanMembers);
+      setPendapatanSavings(nextPendapatanSavings);
+      setDetilRows(nextDetilRows);
+      setTransferRows(nextTransferRows);
+      setManualNotes(nextManualNotes);
+      setRtlNotes(nextRtlNotes);
+      setSukarelaNotes(nextSukarelaNotes);
+      setHariRayaNotes(nextHariRayaNotes);
+      setCheckedTransfers(nextCheckedTransfers);
+      setCheckedDobelAngsuran(nextCheckedDobel);
 
-    if (kind === 'pendapatan') {
-      setPendapatanMembers([]);
-      setPendapatanSavings([]);
-      setManualNotes((prev) => {
-        const next: Record<string, string> = {};
-        for (const [k, v] of Object.entries(prev)) {
-          if (k.startsWith('manual-par-')) next[k] = v;
-        }
-        return next;
-      });
-      setRtlNotes((prev) => {
-        const next: Record<string, string> = {};
-        for (const [k, v] of Object.entries(prev)) {
-          if (k.startsWith('manual-par-')) next[k] = v;
-        }
-        return next;
-      });
-      setSukarelaNotes({});
-      setHariRayaNotes({});
-      setCheckedTransfers({});
-      setCheckedDobelAngsuran({});
-      setFilters(INITIAL_FILTERS);
-    } else if (kind === 'detil_transaksi') {
-      setDetilRows([]);
-    } else {
-      setTransferRows([]);
-    }
+      setFolderMeta((prev) => ({
+        ...prev,
+        [kind]: EMPTY_FOLDER_META,
+      }));
+      setCopied(false);
 
-    setFolderMeta((prev) => ({
-      ...prev,
-      [kind]: EMPTY_FOLDER_META,
-    }));
-    setCopied(false);
-  }, []);
+      if (!hasRemainingFiles && nextManualResolutions.length === 0) {
+        void clearSharedSamplingSessionInCloud({
+          branchKey: resolvedBranchKey,
+          previousRevision: cloudRevisionRef.current,
+          ensureDelegateSession: onEnsureDelegateSession,
+        }).then((res) => {
+          if (res.ok) {
+            cloudRevisionRef.current = Math.max(
+              cloudRevisionRef.current,
+              res.revision
+            );
+            cloudDataRevisionRef.current = Math.max(
+              cloudDataRevisionRef.current,
+              res.dataRevision
+            );
+          }
+        });
+      } else {
+        void syncFullSessionSnapshotToCloud({
+          branchKey: resolvedBranchKey,
+          uploadedByName: nextUploader,
+          uploadedAt: nextUploadedAt,
+          uploadedAtMs: nextUploadedAtMs,
+          uploadedFiles: nextFiles,
+          pendapatanMembers: nextPendapatanMembers,
+          pendapatanSavings: nextPendapatanSavings,
+          detilRows: nextDetilRows,
+          transferRows: nextTransferRows,
+          manualNotes: nextManualNotes,
+          rtlNotes: nextRtlNotes,
+          sukarelaNotes: nextSukarelaNotes,
+          hariRayaNotes: nextHariRayaNotes,
+          checkedTransfers: nextCheckedTransfers,
+          checkedDobelAngsuran: nextCheckedDobel,
+          manualResolutions: nextManualResolutions,
+          hasAnalyzed: nextHasAnalyzed,
+        });
+      }
+    },
+    [
+      resolvedBranchKey,
+      onEnsureDelegateSession,
+      syncFullSessionSnapshotToCloud,
+    ]
+  );
 
   const requestResetAll = useCallback(() => {
     setPendingConfirm({ type: 'reset_all' });
@@ -770,6 +1416,7 @@ export default function SamplingModule({
         formatTodayIndonesia();
 
       const newId = `manual-par-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      pendingLocalAnnotationsSyncRef.current = true;
       setManualResolutions((prev) => [
         {
           id: newId,
@@ -790,6 +1437,7 @@ export default function SamplingModule({
   );
 
   const handleDeleteManualResolution = useCallback((id: string) => {
+    pendingLocalAnnotationsSyncRef.current = true;
     setManualResolutions((prev) => prev.filter((item) => item.id !== id));
     setManualNotes((prev) => {
       if (!(id in prev)) return prev;
@@ -856,6 +1504,7 @@ export default function SamplingModule({
   }, [isResettingAll]);
 
   const handleUpdateKeterangan = useCallback((id: string, value: string) => {
+    pendingLocalAnnotationsSyncRef.current = true;
     setManualNotes((prev) => ({
       ...prev,
       [id]: value,
@@ -868,6 +1517,7 @@ export default function SamplingModule({
   }, []);
 
   const handleUpdateRtl = useCallback((id: string, value: string) => {
+    pendingLocalAnnotationsSyncRef.current = true;
     setRtlNotes((prev) => ({
       ...prev,
       [id]: value,
@@ -875,6 +1525,7 @@ export default function SamplingModule({
   }, []);
 
   const handleUpdateSukarelaKeterangan = useCallback((id: string, value: string) => {
+    pendingLocalAnnotationsSyncRef.current = true;
     setSukarelaNotes((prev) => ({
       ...prev,
       [id]: value,
@@ -882,6 +1533,7 @@ export default function SamplingModule({
   }, []);
 
   const handleUpdateHariRayaKeterangan = useCallback((id: string, value: string) => {
+    pendingLocalAnnotationsSyncRef.current = true;
     setHariRayaNotes((prev) => ({
       ...prev,
       [id]: value,
@@ -889,6 +1541,7 @@ export default function SamplingModule({
   }, []);
 
   const handleToggleTransfer = useCallback((id: string) => {
+    pendingLocalAnnotationsSyncRef.current = true;
     setCheckedTransfers((prev) => ({
       ...prev,
       [id]: !prev[id],
@@ -896,6 +1549,7 @@ export default function SamplingModule({
   }, []);
 
   const handleToggleDobelAngsuran = useCallback((id: string) => {
+    pendingLocalAnnotationsSyncRef.current = true;
     setCheckedDobelAngsuran((prev) => ({
       ...prev,
       [id]: !prev[id],
@@ -1265,16 +1919,28 @@ export default function SamplingModule({
     const cloudMeta = sharedNaikParBundle?.meta;
     const cloudItemCount = sharedNaikParBundle?.items.length || 0;
     const cloudWasCleared = Boolean(
-      cloudMeta && cloudMeta.totalItems === 0 && cloudItemCount === 0
+      cloudMeta &&
+        cloudMeta.syncSource === 'cloud' &&
+        cloudMeta.totalItems === 0 &&
+        cloudItemCount === 0
     );
+
+    if (cloudWasCleared) {
+      if (
+        lastPublishMeta &&
+        lastPublishMeta.syncSource === 'local' &&
+        lastPublishMeta.totalItems > 0 &&
+        lastPublishMeta.publishedAtMs > (cloudMeta?.publishedAtMs || 0)
+      ) {
+        return lastPublishMeta;
+      }
+      return null;
+    }
 
     if (
       cloudMeta &&
       (!lastPublishMeta || cloudMeta.publishedAtMs >= lastPublishMeta.publishedAtMs)
     ) {
-      if (cloudWasCleared) {
-        return null;
-      }
       if (cloudMeta.totalItems > 0 || cloudItemCount > 0) {
         return {
           publishedAtMs: cloudMeta.publishedAtMs,
@@ -1389,9 +2055,16 @@ export default function SamplingModule({
             <div className="w-7 h-7 rounded-lg bg-teal-600 text-white flex items-center justify-center shrink-0">
               <FileText className="w-3.5 h-3.5" strokeWidth={2} />
             </div>
-            <h1 className="text-[13px] sm:text-[15px] font-bold tracking-tight text-slate-900 leading-tight truncate">
-              Sampling PAR dan Tabungan
-            </h1>
+            <div className="min-w-0">
+              <h1 className="text-[13px] sm:text-[15px] font-bold tracking-tight text-slate-900 leading-tight truncate">
+                Sampling PAR dan Tabungan
+              </h1>
+              {activeUploaderDisplayName && (
+                <p className="text-[11px] font-normal text-slate-500 leading-tight truncate mt-0.5">
+                  Diinput oleh {activeUploaderDisplayName}
+                </p>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0 ml-auto">

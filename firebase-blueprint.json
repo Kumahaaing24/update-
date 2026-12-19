@@ -498,6 +498,76 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "loginHash", "updatedAt"]
+    },
+    "SamplingSession": {
+      "title": "SamplingSession",
+      "description": "Two-way shared Sampling PAR & Tabungan session metadata, file list, annotations, and manual resolutions scoped to the active branch for Manager, Asmen, FSA, and MSA.",
+      "type": "object",
+      "properties": {
+        "branchKey": { "type": "string", "maxLength": 64 },
+        "uploadedByName": { "type": "string", "maxLength": 120 },
+        "uploadedAt": { "type": "string", "maxLength": 120 },
+        "uploadedAtMs": { "type": "integer" },
+        "revision": { "type": "integer" },
+        "dataRevision": { "type": "integer" },
+        "chunkCount": { "type": "integer" },
+        "hasAnalyzed": { "type": "boolean" },
+        "isCleared": { "type": "boolean" },
+        "uploadedFiles": { "type": "array", "description": "Bounded list of up to 500 uploaded Sampling file metadata records." },
+        "manualNoteEntries": { "type": "array", "description": "Bounded list of up to 2000 manual PAR note entries ({ k, v })." },
+        "rtlNoteEntries": { "type": "array", "description": "Bounded list of up to 2000 RTL note entries ({ k, v })." },
+        "sukarelaNoteEntries": { "type": "array", "description": "Bounded list of up to 2000 Sukarela note entries ({ k, v })." },
+        "hariRayaNoteEntries": { "type": "array", "description": "Bounded list of up to 2000 Hari Raya note entries ({ k, v })." },
+        "checkedTransferIds": { "type": "array", "description": "Bounded list of up to 2000 checked Transfer finding IDs." },
+        "checkedDobelAngsuranIds": { "type": "array", "description": "Bounded list of up to 2000 checked Dobel Angsuran finding IDs." },
+        "manualResolutions": { "type": "array", "description": "Bounded list of up to 500 manual PAR resolution records." },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "branchKey",
+        "uploadedByName",
+        "uploadedAt",
+        "uploadedAtMs",
+        "revision",
+        "dataRevision",
+        "chunkCount",
+        "hasAnalyzed",
+        "isCleared",
+        "uploadedFiles",
+        "manualNoteEntries",
+        "rtlNoteEntries",
+        "sukarelaNoteEntries",
+        "hariRayaNoteEntries",
+        "checkedTransferIds",
+        "checkedDobelAngsuranIds",
+        "manualResolutions",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "SamplingSessionChunk": {
+      "title": "SamplingSessionChunk",
+      "description": "Bounded parsed row chunk (pendapatanMembers, pendapatanSavings, detilRows, or transferRows) belonging to a shared SamplingSession document.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chunkIndex": { "type": "integer" },
+        "dataRevision": { "type": "integer" },
+        "kind": { "type": "string", "enum": ["pendapatanMembers", "pendapatanSavings", "detilRows", "transferRows"] },
+        "rows": { "type": "array", "description": "Bounded array of up to 1500 sanitized Sampling row maps." },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionId",
+        "chunkIndex",
+        "dataRevision",
+        "kind",
+        "rows",
+        "updatedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -572,6 +642,14 @@
     "/delegateSessions/{uid}": {
       "schema": { "$ref": "#/entities/DelegateSession" },
       "description": "Private per-UID delegate session verified against staffLoginIndex for MSA/FSA, Asmen, and Manager branch data sharing."
+    },
+    "/samplingSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/SamplingSession" },
+      "description": "Shared branch-scoped Sampling PAR & Tabungan session metadata, file list, and annotations synchronized two-way among Manager, Asmen, FSA, and MSA."
+    },
+    "/samplingSessions/{sessionId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/SamplingSessionChunk" },
+      "description": "Bounded parsed Sampling row chunks belonging to the parent SamplingSession document."
     }
   }
 }
