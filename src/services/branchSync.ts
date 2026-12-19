@@ -664,6 +664,97 @@ export async function clearExcelUploadMetadataInCloud(
   }
 }
 
+export async function saveAnnualShareMetadataToCloud(params: {
+  uid: string;
+  annualFileName: string;
+  annualUploadedAt: string;
+  annualShareRevision: number;
+  annualSharedAtLabel: string;
+  annualSharedByName: string;
+}): Promise<boolean> {
+  if (!isFirebaseConfigured) return false;
+  const path = 'branchConfig/main';
+  const resolvedUid = await resolveActiveAuthUidForWrite(params.uid, {
+    allowAnonymous: true,
+  });
+  if (!auth.currentUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi autentikasi Firebase belum aktif untuk memperbarui metadata Progres Tahunan.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, path);
+  }
+  const cleanPayload = sanitizeFirestorePayload({
+    annualFileName: String(params.annualFileName ?? '').slice(0, 200),
+    annualUploadedAt: String(params.annualUploadedAt ?? '').slice(0, 120),
+    annualShareRevision:
+      typeof params.annualShareRevision === 'number' &&
+      Number.isFinite(params.annualShareRevision)
+        ? Math.max(0, Math.floor(params.annualShareRevision))
+        : 0,
+    annualSharedAtLabel: String(params.annualSharedAtLabel ?? '')
+      .trim()
+      .slice(0, 120),
+    annualSharedByName: String(params.annualSharedByName ?? '')
+      .trim()
+      .slice(0, 120),
+    updatedByUid: resolvedUid,
+  });
+  try {
+    await updateDoc(doc(db, 'branchConfig', 'main'), {
+      ...cleanPayload,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code || '';
+    if (code === 'not-found') {
+      return false;
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+    return false;
+  }
+}
+
+export async function clearAnnualUploadMetadataInCloud(
+  uid: string
+): Promise<boolean> {
+  if (!isFirebaseConfigured) return false;
+  const path = 'branchConfig/main';
+  const resolvedUid = await resolveActiveAuthUidForWrite(uid, {
+    allowAnonymous: true,
+  });
+  if (!auth.currentUser || !resolvedUid) {
+    const authErr = Object.assign(
+      new Error('Sesi autentikasi Firebase belum aktif untuk menghapus metadata Progres Tahunan.'),
+      { code: 'auth/unauthenticated' }
+    );
+    handleFirestoreError(authErr, OperationType.WRITE, path);
+  }
+  const cleanPayload = sanitizeFirestorePayload({
+    annualFileName: '',
+    annualUploadedAt: '',
+    annualShareRevision: 0,
+    annualSharedAtLabel: '',
+    annualSharedByName: '',
+    updatedByUid: resolvedUid,
+  });
+  try {
+    await updateDoc(doc(db, 'branchConfig', 'main'), {
+      ...cleanPayload,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code || '';
+    if (code === 'not-found') {
+      return false;
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+    return false;
+  }
+}
+
 const MAX_SHEET_PAYLOAD_BYTES = 850_000;
 
 export async function saveBranchSheetsToCloud(params: {

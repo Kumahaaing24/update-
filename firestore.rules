@@ -221,7 +221,7 @@ service cloud.firestore {
 
     function isValidBranchConfig(data) {
       return data is map
-        && data.size() <= 50
+        && data.size() <= 60
         && data.keys().hasAll(['updatedByUid', 'updatedAt'])
         && (!('name' in data) || (data.name is string && data.name.size() <= 120))
         && (!('idTitle' in data) || (data.idTitle is string && data.idTitle.size() <= 160))
@@ -240,6 +240,11 @@ service cloud.firestore {
         && (!('shareRevision' in data) || (data.shareRevision is number && data.shareRevision >= 0))
         && (!('sharedAtLabel' in data) || (data.sharedAtLabel is string && data.sharedAtLabel.size() <= 120))
         && (!('sharedByName' in data) || (data.sharedByName is string && data.sharedByName.size() <= 120))
+        && (!('annualFileName' in data) || (data.annualFileName is string && data.annualFileName.size() <= 200))
+        && (!('annualUploadedAt' in data) || (data.annualUploadedAt is string && data.annualUploadedAt.size() <= 120))
+        && (!('annualShareRevision' in data) || (data.annualShareRevision is number && data.annualShareRevision >= 0))
+        && (!('annualSharedAtLabel' in data) || (data.annualSharedAtLabel is string && data.annualSharedAtLabel.size() <= 120))
+        && (!('annualSharedByName' in data) || (data.annualSharedByName is string && data.annualSharedByName.size() <= 120))
         && (!('lainLainRange' in data) || (data.lainLainRange is map && data.lainLainRange.size() <= 20))
         && (!('monitoringColumns' in data) || (data.monitoringColumns is map && data.monitoringColumns.size() <= 30))
         && (!('parColumns' in data) || (data.parColumns is map && data.parColumns.size() <= 30))
@@ -264,6 +269,18 @@ service cloud.firestore {
         && (!('shareRevision' in data) || (data.shareRevision is number && data.shareRevision >= 0))
         && (!('sharedAtLabel' in data) || (data.sharedAtLabel is string && data.sharedAtLabel.size() <= 120))
         && (!('sharedByName' in data) || (data.sharedByName is string && data.sharedByName.size() <= 120))
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAnnualShareMetadata(data) {
+      return data is map
+        && data.keys().hasAll(['updatedByUid', 'updatedAt'])
+        && (!('annualFileName' in data) || (data.annualFileName is string && data.annualFileName.size() <= 200))
+        && (!('annualUploadedAt' in data) || (data.annualUploadedAt is string && data.annualUploadedAt.size() <= 120))
+        && (!('annualShareRevision' in data) || (data.annualShareRevision is number && data.annualShareRevision >= 0))
+        && (!('annualSharedAtLabel' in data) || (data.annualSharedAtLabel is string && data.annualSharedAtLabel.size() <= 120))
+        && (!('annualSharedByName' in data) || (data.annualSharedByName is string && data.annualSharedByName.size() <= 120))
         && data.updatedByUid is string && data.updatedByUid == request.auth.uid
         && data.updatedAt == request.time;
     }
@@ -656,6 +673,16 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'fileName', 'uploadedAt', 'lastUpdate',
               'shareRevision', 'sharedAtLabel', 'sharedByName',
+              'updatedByUid', 'updatedAt'
+            ])
+          ) ||
+          (
+            docId == 'main'
+            && (isManagerOrDelegate() || isActiveDelegateSession())
+            && isValidAnnualShareMetadata(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'annualFileName', 'annualUploadedAt',
+              'annualShareRevision', 'annualSharedAtLabel', 'annualSharedByName',
               'updatedByUid', 'updatedAt'
             ])
           )

@@ -92,6 +92,7 @@ import firebaseConfig from '../firebase-applet-config.json';
 import {
   approveMemberRequestInCloud,
   clearAdmKekuranganSyncQueue,
+  clearAnnualUploadMetadataInCloud,
   clearDelegateSessionInCloud,
   clearExcelUploadMetadataInCloud,
   clearOperationalReportDataInCloud,
@@ -132,6 +133,7 @@ import {
   saveAccessCodeToCloud,
   saveAdmChecklistToCloud,
   saveAnnualProgressToCloud,
+  saveAnnualShareMetadataToCloud,
   type RebuildLoginIndexesResult,
   saveBranchConfigToCloud,
   saveBranchShareMetadataToCloud,
@@ -300,6 +302,8 @@ const MANAGER_ASSIGNED_TARGETS_STORAGE_KEY =
   'mybranch_manager_assigned_targets_v1';
 const LAST_SHARE_REV_STORAGE_KEY = 'my_branch_last_share_rev_v1';
 const UNSHARED_EXCEL_DRAFT_STORAGE_KEY = 'my_branch_unshared_excel_draft_v1';
+const LAST_ANNUAL_SHARE_REV_STORAGE_KEY = 'my_branch_last_annual_share_rev_v1';
+const UNSHARED_ANNUAL_DRAFT_STORAGE_KEY = 'my_branch_unshared_annual_draft_v1';
 const SEEN_MON_RETURNS_STORAGE_KEY = 'my_branch_seen_mon_returns_v1';
 const PREVIEW_RETURN_PROFILE_STORAGE_KEY =
   'my_branch_preview_return_profile_v1';
@@ -320,6 +324,22 @@ const EMPTY_PUBLISHED_EXCEL_META: PublishedExcelMetaSnapshot = {
   sharedAtLabel: '',
   sharedByName: '',
   lastUpdate: '',
+};
+
+interface PublishedAnnualMetaSnapshot {
+  fileName: string;
+  uploadedAt: string;
+  shareRevision: number;
+  sharedAtLabel: string;
+  sharedByName: string;
+}
+
+const EMPTY_PUBLISHED_ANNUAL_META: PublishedAnnualMetaSnapshot = {
+  fileName: '',
+  uploadedAt: '',
+  shareRevision: 0,
+  sharedAtLabel: '',
+  sharedByName: '',
 };
 
 function readInitialUnsharedExcelDraft(): {
@@ -365,6 +385,45 @@ function readInitialUnsharedExcelDraft(): {
       pending: false,
       createdAtMs: 0,
       publishedMeta: { ...EMPTY_PUBLISHED_EXCEL_META },
+    };
+  }
+}
+
+function readInitialUnsharedAnnualDraft(): {
+  pending: boolean;
+  createdAtMs: number;
+  publishedMeta: PublishedAnnualMetaSnapshot;
+} {
+  try {
+    const raw = localStorage.getItem(UNSHARED_ANNUAL_DRAFT_STORAGE_KEY);
+    if (!raw) {
+      return {
+        pending: false,
+        createdAtMs: 0,
+        publishedMeta: { ...EMPTY_PUBLISHED_ANNUAL_META },
+      };
+    }
+    const parsed = JSON.parse(raw) as {
+      pending?: boolean;
+      createdAtMs?: number;
+      publishedMeta?: Partial<PublishedAnnualMetaSnapshot>;
+    } | null;
+    return {
+      pending: Boolean(parsed?.pending),
+      createdAtMs: Number(parsed?.createdAtMs || 0) || 0,
+      publishedMeta: {
+        fileName: String(parsed?.publishedMeta?.fileName || ''),
+        uploadedAt: String(parsed?.publishedMeta?.uploadedAt || ''),
+        shareRevision: Number(parsed?.publishedMeta?.shareRevision || 0) || 0,
+        sharedAtLabel: String(parsed?.publishedMeta?.sharedAtLabel || ''),
+        sharedByName: String(parsed?.publishedMeta?.sharedByName || ''),
+      },
+    };
+  } catch {
+    return {
+      pending: false,
+      createdAtMs: 0,
+      publishedMeta: { ...EMPTY_PUBLISHED_ANNUAL_META },
     };
   }
 }
@@ -1115,9 +1174,6 @@ export default function App() {
   const offlineVaultHydratedRef = useRef<boolean>(false);
   const userModifiedExcelInSessionRef = useRef<boolean>(false);
   const userModifiedAnnualInSessionRef = useRef<boolean>(false);
-  const hasUnsharedAnnualDraftRef = useRef<boolean>(false);
-  const localAnnualDraftCreatedAtMsRef = useRef<number>(0);
-  const lastSeenAnnualShareRevisionRef = useRef<number>(0);
   const [offlineStorageMeta, setOfflineStorageMeta] =
     useState<OfflineStorageMeta | null>(() => readOfflineMetaFromLocalStorage());
   const [isHydratingOfflineVault, setIsHydratingOfflineVault] =
@@ -1300,9 +1356,13 @@ export default function App() {
   const [cloudLogsMeta, setCloudLogsMeta] = useState<
     CloudCompletionLogEntry[]
   >([]);
-  const [isBroadcastingResults, setIsBroadcastingResults] =
-    useState<boolean>(false);
-  const [broadcastError, setBroadcastError] = useState<string | null>(null);
+  const [broadcastingMode, setBroadcastingMode] = useState<
+    'berjalan' | 'tahunan' | null
+  >(null);
+  const [broadcastErrorByMode, setBroadcastErrorByMode] = useState<{
+    berjalan: string | null;
+    tahunan: string | null;
+  }>({ berjalan: null, tahunan: null });
   const {
     isOnline: isAppOnline,
     hasPendingUpdate,
@@ -1340,6 +1400,16 @@ export default function App() {
   const lastPublishedExcelMetaRef = useRef<PublishedExcelMetaSnapshot>(
     initialDraftState.publishedMeta
   );
+  const initialAnnualDraftState = readInitialUnsharedAnnualDraft();
+  const hasUnsharedAnnualDraftRef = useRef<boolean>(
+    initialAnnualDraftState.pending
+  );
+  const localAnnualDraftCreatedAtMsRef = useRef<number>(
+    initialAnnualDraftState.createdAtMs
+  );
+  const lastPublishedAnnualMetaRef = useRef<PublishedAnnualMetaSnapshot>(
+    initialAnnualDraftState.publishedMeta
+  );
   const canKeepLocalDraftRef = useRef<boolean>(false);
   canKeepLocalDraftRef.current = Boolean(
     isCloudAdmin ||
@@ -1354,6 +1424,16 @@ export default function App() {
   const lastSeenShareRevisionRef = useRef<number>((() => {
     try {
       return Number(localStorage.getItem(LAST_SHARE_REV_STORAGE_KEY) || '0') || 0;
+    } catch {
+      return 0;
+    }
+  })());
+  const lastSeenAnnualShareRevisionRef = useRef<number>((() => {
+    try {
+      return (
+        Number(localStorage.getItem(LAST_ANNUAL_SHARE_REV_STORAGE_KEY) || '0') ||
+        0
+      );
     } catch {
       return 0;
     }
@@ -3235,6 +3315,16 @@ export default function App() {
               snapUpdatedAtMs === 0 ||
               snapUpdatedAtMs > localAnnualDraftCreatedAtMsRef.current);
 
+          if (!canKeepLocalDraftRef.current && hasUnsharedAnnualDraftRef.current) {
+            hasUnsharedAnnualDraftRef.current = false;
+            localAnnualDraftCreatedAtMsRef.current = 0;
+            try {
+              localStorage.removeItem(UNSHARED_ANNUAL_DRAFT_STORAGE_KEY);
+            } catch {
+              // ignore storage errors
+            }
+          }
+
           if (
             hasUnsharedAnnualDraftRef.current &&
             canKeepLocalDraftRef.current
@@ -3242,6 +3332,11 @@ export default function App() {
             if (isNewerRemoteAnnualPublish) {
               hasUnsharedAnnualDraftRef.current = false;
               localAnnualDraftCreatedAtMsRef.current = 0;
+              try {
+                localStorage.removeItem(UNSHARED_ANNUAL_DRAFT_STORAGE_KEY);
+              } catch {
+                // ignore storage errors
+              }
             } else {
               return;
             }
@@ -3254,12 +3349,21 @@ export default function App() {
               return;
             }
             const emptyAnnual = createEmptyAnnualProgressData();
+            lastSeenAnnualShareRevisionRef.current = 0;
+            lastPublishedAnnualMetaRef.current = { ...EMPTY_PUBLISHED_ANNUAL_META };
             setAnnualProgressData(emptyAnnual);
             try {
               localStorage.removeItem('mybranch_annual_progress_v1');
+              localStorage.removeItem(LAST_ANNUAL_SHARE_REV_STORAGE_KEY);
             } catch {
               // ignore storage errors
             }
+            const nowMs = Date.now();
+            void saveSingleVaultKey('annualProgressData', {
+              data: emptyAnnual,
+              savedAtMs: nowMs,
+              savedAtLabel: formatOfflineTimestamp(nowMs),
+            });
             return;
           }
           const parsed = deserializeAnnualProgressFromCloudDoc(
@@ -3270,27 +3374,61 @@ export default function App() {
             }
           );
           if (parsed) {
-            setAnnualProgressData(parsed);
+            const pubAnnualMeta = lastPublishedAnnualMetaRef.current;
+            const sameFileAsMeta =
+              Boolean(pubAnnualMeta.fileName) &&
+              pubAnnualMeta.fileName === parsed.fileName;
+            const resolvedAnnualRev =
+              Number(parsed.shareRevision || 0) ||
+              (sameFileAsMeta ? pubAnnualMeta.shareRevision : 0);
+            const resolvedAnnualSharedAt =
+              parsed.sharedAtLabel ||
+              (sameFileAsMeta ? pubAnnualMeta.sharedAtLabel : '');
+            const resolvedAnnualSharedBy =
+              parsed.sharedByName ||
+              (sameFileAsMeta ? pubAnnualMeta.sharedByName : '');
+            const hydratedAnnual: AnnualProgressData = {
+              ...parsed,
+              shareRevision: resolvedAnnualRev,
+              sharedAtLabel: resolvedAnnualSharedAt,
+              sharedByName: resolvedAnnualSharedBy,
+            };
+            lastPublishedAnnualMetaRef.current = {
+              fileName: hydratedAnnual.fileName,
+              uploadedAt: hydratedAnnual.uploadedAt,
+              shareRevision: resolvedAnnualRev,
+              sharedAtLabel: resolvedAnnualSharedAt,
+              sharedByName: resolvedAnnualSharedBy,
+            };
+            setAnnualProgressData(hydratedAnnual);
             try {
               localStorage.setItem(
                 'mybranch_annual_progress_v1',
-                JSON.stringify(parsed)
+                JSON.stringify(hydratedAnnual)
               );
             } catch {
               // ignore storage quota errors
             }
             const nowMs = Date.now();
             void saveSingleVaultKey('annualProgressData', {
-              data: parsed,
+              data: hydratedAnnual,
               savedAtMs: nowMs,
               savedAtLabel: formatOfflineTimestamp(nowMs),
             });
-            const incomingAnnualRev = Number(parsed.shareRevision || 0);
+            const incomingAnnualRev = Number(hydratedAnnual.shareRevision || 0);
             if (
               incomingAnnualRev > 0 &&
               incomingAnnualRev > lastSeenAnnualShareRevisionRef.current
             ) {
               lastSeenAnnualShareRevisionRef.current = incomingAnnualRev;
+              try {
+                localStorage.setItem(
+                  LAST_ANNUAL_SHARE_REV_STORAGE_KEY,
+                  String(incomingAnnualRev)
+                );
+              } catch {
+                // ignore storage errors
+              }
               if (
                 !snap.metadata.fromCache &&
                 snapUpdatedByUid &&
@@ -3299,11 +3437,13 @@ export default function App() {
                 emitRichNotificationRef.current({
                   kind: 'info',
                   badge: 'PROGRES TAHUNAN',
-                  title: parsed.sharedByName
-                    ? `Progres Tahunan dari ${parsed.sharedByName}`
+                  title: hydratedAnnual.sharedByName
+                    ? `Progres Tahunan dari ${hydratedAnnual.sharedByName}`
                     : 'Pembaruan Progres Tahunan',
-                  message: `${parsed.fileName} dikirim ${
-                    parsed.sharedAtLabel || parsed.uploadedAt || 'baru saja'
+                  message: `${hydratedAnnual.fileName} dibagikan ${
+                    hydratedAnnual.sharedAtLabel ||
+                    hydratedAnnual.uploadedAt ||
+                    'baru saja'
                   }.`,
                   tag: `mybranch-annual-share-${incomingAnnualRev}`,
                   actionLabel: 'Lihat Progres',
@@ -3899,6 +4039,136 @@ export default function App() {
           }
         }
       }
+      // Metadata share Progres Tahunan (100% terpisah dari Progres Berjalan / draft bulanan)
+      const incomingAnnualShareRev =
+        typeof data.annualShareRevision === 'number'
+          ? data.annualShareRevision
+          : undefined;
+      const incomingAnnualSharedAt =
+        typeof data.annualSharedAtLabel === 'string'
+          ? data.annualSharedAtLabel
+          : undefined;
+      const incomingAnnualSharedBy =
+        typeof data.annualSharedByName === 'string'
+          ? data.annualSharedByName
+          : undefined;
+      const incomingAnnualFileName =
+        typeof data.annualFileName === 'string'
+          ? data.annualFileName
+          : undefined;
+      const incomingAnnualUploadedAt =
+        typeof data.annualUploadedAt === 'string'
+          ? data.annualUploadedAt
+          : undefined;
+      const isAnnualFileCleared = incomingAnnualFileName === '';
+
+      if (
+        incomingAnnualFileName !== undefined ||
+        incomingAnnualUploadedAt !== undefined ||
+        incomingAnnualShareRev !== undefined ||
+        incomingAnnualSharedAt !== undefined ||
+        incomingAnnualSharedBy !== undefined
+      ) {
+        lastPublishedAnnualMetaRef.current = {
+          fileName: isAnnualFileCleared
+            ? ''
+            : incomingAnnualFileName ??
+              lastPublishedAnnualMetaRef.current.fileName,
+          uploadedAt: isAnnualFileCleared
+            ? ''
+            : incomingAnnualUploadedAt ??
+              lastPublishedAnnualMetaRef.current.uploadedAt,
+          shareRevision: isAnnualFileCleared
+            ? 0
+            : incomingAnnualShareRev ??
+              lastPublishedAnnualMetaRef.current.shareRevision,
+          sharedAtLabel: isAnnualFileCleared
+            ? ''
+            : incomingAnnualSharedAt ??
+              lastPublishedAnnualMetaRef.current.sharedAtLabel,
+          sharedByName: isAnnualFileCleared
+            ? ''
+            : incomingAnnualSharedBy ??
+              lastPublishedAnnualMetaRef.current.sharedByName,
+        };
+
+        const isNewerRemoteAnnualSharePublish =
+          typeof incomingAnnualShareRev === 'number' &&
+          incomingAnnualShareRev > 0 &&
+          Boolean(currentUid) &&
+          data.updatedByUid !== currentUid &&
+          incomingAnnualShareRev >
+            Math.max(
+              lastSeenAnnualShareRevisionRef.current,
+              localAnnualDraftCreatedAtMsRef.current
+            );
+
+        if (
+          isNewerRemoteAnnualSharePublish &&
+          hasUnsharedAnnualDraftRef.current
+        ) {
+          hasUnsharedAnnualDraftRef.current = false;
+          localAnnualDraftCreatedAtMsRef.current = 0;
+          try {
+            localStorage.removeItem(UNSHARED_ANNUAL_DRAFT_STORAGE_KEY);
+          } catch {
+            // ignore storage errors
+          }
+          setAdmSyncEpoch((prev) => prev + 1);
+        }
+
+        if (
+          !canKeepLocalDraftRef.current &&
+          hasUnsharedAnnualDraftRef.current
+        ) {
+          hasUnsharedAnnualDraftRef.current = false;
+          localAnnualDraftCreatedAtMsRef.current = 0;
+          try {
+            localStorage.removeItem(UNSHARED_ANNUAL_DRAFT_STORAGE_KEY);
+          } catch {
+            // ignore storage errors
+          }
+        }
+
+        const preserveLocalAnnualDraft =
+          hasUnsharedAnnualDraftRef.current && canKeepLocalDraftRef.current;
+
+        if (!preserveLocalAnnualDraft) {
+          if (isAnnualFileCleared) {
+            lastSeenAnnualShareRevisionRef.current = 0;
+            const emptyAnnual = createEmptyAnnualProgressData();
+            setAnnualProgressData(emptyAnnual);
+            try {
+              localStorage.removeItem('mybranch_annual_progress_v1');
+              localStorage.removeItem(LAST_ANNUAL_SHARE_REV_STORAGE_KEY);
+            } catch {
+              // ignore storage errors
+            }
+          } else if (
+            incomingAnnualShareRev !== undefined ||
+            incomingAnnualSharedAt !== undefined ||
+            incomingAnnualSharedBy !== undefined
+          ) {
+            setAnnualProgressData((prev) => {
+              if (!prev.fileName) return prev;
+              if (
+                incomingAnnualFileName &&
+                prev.fileName !== incomingAnnualFileName
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                shareRevision: incomingAnnualShareRev ?? prev.shareRevision,
+                sharedAtLabel: incomingAnnualSharedAt ?? prev.sharedAtLabel,
+                sharedByName: incomingAnnualSharedBy ?? prev.sharedByName,
+              };
+            });
+          }
+        }
+      }
+
+      // Metadata share Progres Berjalan (bulanan)
       const incomingShareRev =
         typeof data.shareRevision === 'number'
           ? data.shareRevision
@@ -5691,7 +5961,7 @@ export default function App() {
         // Tahap 1: simpan langsung ke penyimpanan lokal persisten (IndexedDB + localStorage) perangkat Pemilik/Manajer (0 KB tulis ke Firebase)
         userModifiedExcelInSessionRef.current = true;
         offlineVaultHydratedRef.current = true;
-        setBroadcastError(null);
+        setBroadcastErrorByMode((prev) => ({ ...prev, berjalan: null }));
         setExcelData(nextExcel);
         setAdmChecklist(carryover.nextChecklist);
         setProfile(nextProfile);
@@ -5733,7 +6003,7 @@ export default function App() {
 
         showToast(
           'Pratinjau Lokal Tersimpan',
-          `File "${file.name}" (${sheetCount} sheet) siap diperiksa di perangkat Anda.${carryoverInfo} Klik "Kirim Ke Semua" untuk mengirim ke seluruh akun cabang.`
+          `File "${file.name}" (${sheetCount} sheet) siap diperiksa di perangkat Anda.${carryoverInfo} Klik "Bagikan ke Semua Staf" untuk mengirim ke seluruh akun cabang.`
         );
       } catch (err) {
         console.error(err);
@@ -5772,11 +6042,37 @@ export default function App() {
           return;
         }
 
+        if (
+          !hasUnsharedAnnualDraftRef.current &&
+          annualProgressData.sharedAtLabel
+        ) {
+          lastPublishedAnnualMetaRef.current = {
+            fileName: annualProgressData.fileName,
+            uploadedAt: annualProgressData.uploadedAt,
+            shareRevision: annualProgressData.shareRevision ?? 0,
+            sharedAtLabel: annualProgressData.sharedAtLabel || '',
+            sharedByName: annualProgressData.sharedByName || '',
+          };
+        }
+
+        const draftCreatedAtMs = Date.now();
         userModifiedAnnualInSessionRef.current = true;
         hasUnsharedAnnualDraftRef.current = true;
-        localAnnualDraftCreatedAtMsRef.current = Date.now();
+        localAnnualDraftCreatedAtMsRef.current = draftCreatedAtMs;
+        try {
+          localStorage.setItem(
+            UNSHARED_ANNUAL_DRAFT_STORAGE_KEY,
+            JSON.stringify({
+              pending: true,
+              createdAtMs: draftCreatedAtMs,
+              publishedMeta: lastPublishedAnnualMetaRef.current,
+            })
+          );
+        } catch {
+          // ignore storage quota errors
+        }
         offlineVaultHydratedRef.current = true;
-        setBroadcastError(null);
+        setBroadcastErrorByMode((prev) => ({ ...prev, tahunan: null }));
         setAnnualProgressData(parsed);
 
         try {
@@ -5804,7 +6100,7 @@ export default function App() {
 
         showToast(
           'Progres Tahunan Terbaca',
-          `File "${file.name}" siap dianalisa tanpa menimpa Progres Berjalan. ${summaryText} Klik "Kirim Ke Semua" agar seluruh akun cabang dapat melihatnya.`
+          `File "${file.name}" siap dianalisa tanpa menimpa Progres Berjalan. ${summaryText} Klik "Bagikan ke Semua Staf" agar seluruh akun cabang dapat melihatnya.`
         );
       } catch (err) {
         console.error(err);
@@ -5824,9 +6120,14 @@ export default function App() {
     userModifiedAnnualInSessionRef.current = true;
     hasUnsharedAnnualDraftRef.current = false;
     localAnnualDraftCreatedAtMsRef.current = 0;
+    lastSeenAnnualShareRevisionRef.current = 0;
+    lastPublishedAnnualMetaRef.current = { ...EMPTY_PUBLISHED_ANNUAL_META };
+    setBroadcastErrorByMode((prev) => ({ ...prev, tahunan: null }));
     setAnnualProgressData(emptyAnnual);
     try {
       localStorage.removeItem('mybranch_annual_progress_v1');
+      localStorage.removeItem(UNSHARED_ANNUAL_DRAFT_STORAGE_KEY);
+      localStorage.removeItem(LAST_ANNUAL_SHARE_REV_STORAGE_KEY);
     } catch {
       // ignore storage errors
     }
@@ -5839,7 +6140,12 @@ export default function App() {
 
     if (isActiveRoleShareCapable && navigator.onLine) {
       try {
-        await ensureFirebaseAuth({ allowAnonymous: true });
+        const authUserForClear = await ensureFirebaseAuth({
+          allowAnonymous: true,
+        });
+        const clearUid = String(
+          authUserForClear?.uid || cloudUser?.uid || ''
+        ).trim();
         if (!isPrimaryBootstrapAdmin) {
           const fallbackNames = Array.from(
             new Set(
@@ -5854,7 +6160,17 @@ export default function App() {
             fallbackNames,
           });
         }
-        await deleteAnnualProgressInCloud();
+        await Promise.allSettled([
+          deleteAnnualProgressInCloud(),
+          clearUid
+            ? clearAnnualUploadMetadataInCloud(clearUid).catch((metaErr) => {
+                console.warn(
+                  'Gagal membersihkan metadata Progres Tahunan di branchConfig/main:',
+                  metaErr
+                );
+              })
+            : Promise.resolve(),
+        ]);
       } catch (err) {
         console.warn('Gagal menghapus PROGRES_TAHUNAN di cloud:', err);
       }
@@ -5867,14 +6183,24 @@ export default function App() {
     );
   };
 
-  const handleBroadcastResultsToStaff = async () => {
+  const handleBroadcastResultsToStaff = async (
+    mode: 'berjalan' | 'tahunan'
+  ) => {
     if (isTamuProfile(profile)) return;
-    const hasOperationalData = Boolean(excelData.fileName);
-    const hasAnnualData = Boolean(annualProgressData.fileName);
-    if (!hasOperationalData && !hasAnnualData) {
+
+    if (mode === 'berjalan' && !excelData.fileName) {
       showToast(
-        'Belum Ada Data Laporan',
-        'Unggah file Progres Berjalan atau Progres Tahunan terlebih dahulu sebelum mengirim ke semua akun.',
+        'Belum Ada Data Progres Berjalan',
+        'Unggah file Progres Berjalan terlebih dahulu sebelum membagikan ke semua staf.',
+        'warning'
+      );
+      return;
+    }
+
+    if (mode === 'tahunan' && !annualProgressData.fileName) {
+      showToast(
+        'Belum Ada Data Progres Tahunan',
+        'Unggah file Progres Tahunan terlebih dahulu sebelum membagikan ke semua staf.',
         'warning'
       );
       return;
@@ -5883,7 +6209,7 @@ export default function App() {
     if (!isActiveRoleShareCapable) {
       showToast(
         'Akses Terbatas',
-        'Hanya akun Manajer, MSA/FSA, atau Asmen yang dapat mengirim pembaruan data ke seluruh akun cabang.',
+        'Hanya akun Manajer, MSA/FSA, atau Asmen yang dapat membagikan pembaruan data ke seluruh akun cabang.',
         'warning'
       );
       return;
@@ -5892,21 +6218,21 @@ export default function App() {
     if (!navigator.onLine) {
       showToast(
         'Koneksi Internet Diperlukan',
-        'Aktifkan koneksi internet Anda untuk mengirim pembaruan data ke seluruh akun cabang.',
+        'Aktifkan koneksi internet Anda untuk membagikan pembaruan data ke seluruh akun cabang.',
         'warning'
       );
       return;
     }
 
-    setBroadcastError(null);
-    setIsBroadcastingResults(true);
+    setBroadcastErrorByMode((prev) => ({ ...prev, [mode]: null }));
+    setBroadcastingMode(mode);
     try {
       const authUser = await ensureFirebaseAuth({ allowAnonymous: true });
       const activeUid = String(authUser?.uid || cloudUser?.uid || '').trim();
       if (!activeUid) {
         throw Object.assign(
           new Error(
-            'Sesi sinkronisasi cloud belum aktif. Periksa koneksi internet lalu coba Kirim Ke Semua kembali.'
+            'Sesi sinkronisasi cloud belum aktif. Periksa koneksi internet lalu coba Bagikan ke Semua Staf kembali.'
           ),
           { code: 'auth/unauthenticated' }
         );
@@ -5925,54 +6251,10 @@ export default function App() {
           fallbackNames,
         });
       }
+
       const sharedAtLabel = formatUploadDateTime();
       const shareRevision = Date.now();
       const sharedByName = profile.name || ownerConfig.name;
-
-      const nextExcel: ExcelDataState = {
-        ...excelData,
-        shareRevision,
-        sharedAtLabel,
-        sharedByName,
-      };
-      const nextProfile: UserProfile = {
-        ...profile,
-        lastUpdate: `Dibagikan ${sharedAtLabel}`,
-      };
-
-      const cloudConfigProfile: UserProfile = isPrimaryBootstrapAdmin
-        ? nextProfile
-        : {
-            ...nextProfile,
-            name: ownerConfig.name.toUpperCase(),
-            idTitle: `${ownerConfig.nik} · Manager Cabang`,
-          };
-
-      // Pastikan Auto-Carryover terbaru (termasuk upload staf terbaru) ikut tersinkron saat dibagikan
-      const remoteRegistry = await fetchMonitoringCompletedRegistryFromCloud();
-      const latestRegistry: MonitoringCompletedMap = {
-        ...monitoringCompletedMapRef.current,
-        ...remoteRegistry,
-      };
-      const monRowsForCarryover = getSheetRowsCaseInsensitive(
-        nextExcel.sheets,
-        'DETAIL MONITORING'
-      );
-      const finalCarryover = applyMonitoringAutoCarryover({
-        monitoringRows: monRowsForCarryover,
-        completedRegistry: latestRegistry,
-        existingChecklist: admChecklist,
-        monitoringColumns,
-      });
-
-      const nextAnnual: AnnualProgressData | null = hasAnnualData
-        ? {
-            ...annualProgressData,
-            shareRevision,
-            sharedAtLabel,
-            sharedByName,
-          }
-        : null;
 
       const isPermissionDeniedError = (error: unknown): boolean => {
         const details = extractFirebaseErrorDetails(error);
@@ -5985,56 +6267,49 @@ export default function App() {
         );
       };
 
-      // 1. Kirim data UTAMA terlebih dahulu (branchSheets/* & PROGRES_TAHUNAN) agar tidak diblokir oleh metadata branchConfig/main
-      let operationalSharedOk = !hasOperationalData;
-      let annualSharedOk = !nextAnnual;
-      let primaryFailureError: unknown = null;
+      if (mode === 'berjalan') {
+        // MODE 1: HANYA Progres Berjalan (bulanan) — tidak menyentuh Progres Tahunan sama sekali
+        const nextExcel: ExcelDataState = {
+          ...excelData,
+          shareRevision,
+          sharedAtLabel,
+          sharedByName,
+        };
+        const nextProfile: UserProfile = {
+          ...profile,
+          lastUpdate: `Dibagikan ${sharedAtLabel}`,
+        };
 
-      const primaryTasks: Promise<void>[] = [];
-      if (hasOperationalData) {
-        primaryTasks.push(
-          saveBranchSheetsToCloud({
-            uid: activeUid,
-            excelData: nextExcel,
-          })
-            .then(() => {
-              operationalSharedOk = true;
-            })
-            .catch((err) => {
-              if (!primaryFailureError) primaryFailureError = err;
-            })
+        const cloudConfigProfile: UserProfile = isPrimaryBootstrapAdmin
+          ? nextProfile
+          : {
+              ...nextProfile,
+              name: ownerConfig.name.toUpperCase(),
+              idTitle: `${ownerConfig.nik} · Manager Cabang`,
+            };
+
+        const remoteRegistry = await fetchMonitoringCompletedRegistryFromCloud();
+        const latestRegistry: MonitoringCompletedMap = {
+          ...monitoringCompletedMapRef.current,
+          ...remoteRegistry,
+        };
+        const monRowsForCarryover = getSheetRowsCaseInsensitive(
+          nextExcel.sheets,
+          'DETAIL MONITORING'
         );
-      }
-      if (nextAnnual) {
-        primaryTasks.push(
-          saveAnnualProgressToCloud({
-            uid: activeUid,
-            annualData: nextAnnual,
-          })
-            .then(() => {
-              annualSharedOk = true;
-            })
-            .catch((err) => {
-              if (!primaryFailureError) primaryFailureError = err;
-            })
-        );
-      }
+        const finalCarryover = applyMonitoringAutoCarryover({
+          monitoringRows: monRowsForCarryover,
+          completedRegistry: latestRegistry,
+          existingChecklist: admChecklist,
+          monitoringColumns,
+        });
 
-      await Promise.all(primaryTasks);
+        await saveBranchSheetsToCloud({
+          uid: activeUid,
+          excelData: nextExcel,
+        });
 
-      const anyPrimarySucceeded =
-        (hasOperationalData && operationalSharedOk) ||
-        (Boolean(nextAnnual) && annualSharedOk);
-
-      if (!anyPrimarySucceeded && primaryFailureError) {
-        throw primaryFailureError;
-      }
-
-      // 2. Sinkronisasi pendukung (carryover checklist, registry monitoring, & metadata branchConfig/main)
-      // Penolakan [permission-denied] pada branchConfig/main TIDAK membatalkan keberhasilan apabila data utama sudah terkirim.
-      const secondaryTasks: Promise<unknown>[] = [];
-
-      if (hasOperationalData && operationalSharedOk) {
+        const secondaryTasks: Promise<unknown>[] = [];
         if (
           finalCarryover.carriedOverCount > 0 ||
           finalCarryover.excelOkeCount > 0
@@ -6122,13 +6397,9 @@ export default function App() {
             }
           })()
         );
-      }
 
-      if (secondaryTasks.length > 0) {
         await Promise.allSettled(secondaryTasks);
-      }
 
-      if (hasOperationalData && operationalSharedOk) {
         hasUnsharedExcelDraftRef.current = false;
         localExcelDraftCreatedAtMsRef.current = 0;
         lastSeenShareRevisionRef.current = shareRevision;
@@ -6158,14 +6429,66 @@ export default function App() {
           });
         }
         setProfile(nextProfile);
-      }
+        setBroadcastErrorByMode((prev) => ({ ...prev, berjalan: null }));
 
-      if (nextAnnual && annualSharedOk) {
+        const carryoverMsg =
+          finalCarryover.carriedOverCount > 0
+            ? ` ${finalCarryover.carriedOverCount} item monitoring OKE & catatannya otomatis dipertahankan.`
+            : '';
+
+        showToast(
+          'Progres Berjalan Dibagikan',
+          `Pembaruan Progres Berjalan "${nextExcel.fileName}" (${sharedAtLabel}) telah dibagikan ke semua staf.${carryoverMsg}`
+        );
+      } else {
+        // MODE 2: HANYA Progres Tahunan — tidak menyentuh Progres Berjalan sama sekali
+        const nextAnnual: AnnualProgressData = {
+          ...annualProgressData,
+          shareRevision,
+          sharedAtLabel,
+          sharedByName,
+        };
+
+        await saveAnnualProgressToCloud({
+          uid: activeUid,
+          annualData: nextAnnual,
+        });
+
+        try {
+          await saveAnnualShareMetadataToCloud({
+            uid: activeUid,
+            annualFileName: nextAnnual.fileName,
+            annualUploadedAt: nextAnnual.uploadedAt,
+            annualShareRevision: shareRevision,
+            annualSharedAtLabel: sharedAtLabel,
+            annualSharedByName: sharedByName,
+          });
+        } catch (metaErr) {
+          if (!isPermissionDeniedError(metaErr)) {
+            console.warn(
+              '[Broadcast Annual Metadata Skipped - branchConfig/main]',
+              metaErr
+            );
+          }
+        }
+
         hasUnsharedAnnualDraftRef.current = false;
         localAnnualDraftCreatedAtMsRef.current = 0;
         lastSeenAnnualShareRevisionRef.current = shareRevision;
+        lastPublishedAnnualMetaRef.current = {
+          fileName: nextAnnual.fileName,
+          uploadedAt: nextAnnual.uploadedAt,
+          shareRevision,
+          sharedAtLabel,
+          sharedByName,
+        };
         setAnnualProgressData(nextAnnual);
         try {
+          localStorage.removeItem(UNSHARED_ANNUAL_DRAFT_STORAGE_KEY);
+          localStorage.setItem(
+            LAST_ANNUAL_SHARE_REV_STORAGE_KEY,
+            String(shareRevision)
+          );
           localStorage.setItem(
             'mybranch_annual_progress_v1',
             JSON.stringify(nextAnnual)
@@ -6179,38 +6502,20 @@ export default function App() {
           savedAtMs: nowMs,
           savedAtLabel: formatOfflineTimestamp(nowMs),
         });
+        setBroadcastErrorByMode((prev) => ({ ...prev, tahunan: null }));
+
+        showToast(
+          'Progres Tahunan Dibagikan',
+          `Pembaruan Progres Tahunan "${nextAnnual.fileName}" (${sharedAtLabel}) telah dibagikan ke semua staf.`
+        );
       }
-
-      setBroadcastError(null);
-
-      const carryoverMsg =
-        hasOperationalData &&
-        operationalSharedOk &&
-        finalCarryover.carriedOverCount > 0
-          ? ` ${finalCarryover.carriedOverCount} item monitoring OKE & catatannya otomatis dipertahankan.`
-          : '';
-      const sharedNames = [
-        hasOperationalData && operationalSharedOk
-          ? `"${excelData.fileName}"`
-          : '',
-        nextAnnual && annualSharedOk
-          ? `Progres Tahunan "${nextAnnual.fileName}"`
-          : '',
-      ]
-        .filter(Boolean)
-        .join(' & ');
-
-      showToast(
-        'Data Terkirim Ke Semua',
-        `Pembaruan laporan ${sharedNames} (${sharedAtLabel}) telah dikirim ke semua akun cabang termasuk Manajer & seluruh staf.${carryoverMsg}`
-      );
     } catch (err) {
       console.error(err);
       const detailMessage = formatFirebaseErrorForDisplay(err);
-      setBroadcastError(detailMessage);
-      showToast('Gagal Mengirim Data', detailMessage, 'error');
+      setBroadcastErrorByMode((prev) => ({ ...prev, [mode]: detailMessage }));
+      showToast('Gagal Membagikan Data', detailMessage, 'error');
     } finally {
-      setIsBroadcastingResults(false);
+      setBroadcastingMode(null);
     }
   };
 
@@ -6307,7 +6612,7 @@ export default function App() {
 
   const handleClearExcelData = async () => {
     if (isTamuProfile(profile)) return;
-    setBroadcastError(null);
+    setBroadcastErrorByMode((prev) => ({ ...prev, berjalan: null }));
     const ownerNorm = normalizeNikText(ownerConfig.nik);
     const nextExcel: ExcelDataState = {
       fileName: '',
@@ -10743,8 +11048,8 @@ export default function App() {
         onUploadExcelFile={handleUploadExcelFile}
         onUploadAnnualExcelFile={handleUploadAnnualExcelFile}
         onBroadcastResultsToStaff={handleBroadcastResultsToStaff}
-        isBroadcastingResults={isBroadcastingResults}
-        broadcastError={broadcastError}
+        broadcastingMode={broadcastingMode}
+        broadcastErrorByMode={broadcastErrorByMode}
         onClearExcelData={handleClearExcelData}
         onClearAnnualProgressData={handleClearAnnualProgressData}
         onResetStaffList={handleResetStaffList}

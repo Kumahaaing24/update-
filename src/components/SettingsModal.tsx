@@ -199,9 +199,12 @@ interface SettingsModalProps {
   onToggleSaveSession: (enabled: boolean) => void;
   onUploadExcelFile: (file: File) => void;
   onUploadAnnualExcelFile?: (file: File) => void;
-  onBroadcastResultsToStaff?: () => void | Promise<void>;
-  isBroadcastingResults?: boolean;
-  broadcastError?: string | null;
+  onBroadcastResultsToStaff?: (mode: 'berjalan' | 'tahunan') => void | Promise<void>;
+  broadcastingMode?: 'berjalan' | 'tahunan' | null;
+  broadcastErrorByMode?: {
+    berjalan: string | null;
+    tahunan: string | null;
+  };
   onClearExcelData: () => void;
   onClearAnnualProgressData?: () => void | Promise<void>;
   onResetStaffList: () => void;
@@ -263,8 +266,8 @@ export function SettingsModal({
   onUploadExcelFile,
   onUploadAnnualExcelFile,
   onBroadcastResultsToStaff,
-  isBroadcastingResults = false,
-  broadcastError = null,
+  broadcastingMode = null,
+  broadcastErrorByMode = { berjalan: null, tahunan: null },
   onClearExcelData,
   onClearAnnualProgressData,
   onResetStaffList,
@@ -3140,9 +3143,12 @@ export function SettingsModal({
             const populatedAnnualMonths = (annualProgressData?.months || []).filter(
               (m) => m.hasData
             );
-            const hasAnyShareableData = Boolean(
-              excelData.fileName || annualProgressData?.fileName
-            );
+            const hasBerjalanData = Boolean(excelData.fileName);
+            const hasTahunanData = Boolean(annualProgressData?.fileName);
+            const isBroadcastingBerjalan = broadcastingMode === 'berjalan';
+            const isBroadcastingTahunan = broadcastingMode === 'tahunan';
+            const broadcastErrorBerjalan = broadcastErrorByMode.berjalan;
+            const broadcastErrorTahunan = broadcastErrorByMode.tahunan;
 
             return (
               <div className="space-y-4">
@@ -3247,13 +3253,13 @@ export function SettingsModal({
                             </div>
                             {excelData.sharedAtLabel ? (
                               <div className="text-[#0f5c63] font-semibold">
-                                Terakhir dikirim ke semua:{' '}
+                                Terakhir dibagikan ke semua staf:{' '}
                                 <strong>{excelData.sharedAtLabel}</strong>
                               </div>
                             ) : (
                               <div>
                                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]">
-                                  Belum dikirim ke semua
+                                  Belum dibagikan ke semua staf
                                 </span>
                               </div>
                             )}
@@ -3285,15 +3291,15 @@ export function SettingsModal({
                           {onBroadcastResultsToStaff && (
                             <button
                               type="button"
-                              disabled={!hasAnyShareableData || isBroadcastingResults}
-                              onClick={() => void onBroadcastResultsToStaff()}
+                              disabled={!hasBerjalanData || isBroadcastingBerjalan}
+                              onClick={() => void onBroadcastResultsToStaff('berjalan')}
                               className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-50 text-white font-bold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <Send className="w-4 h-4 shrink-0" />
                               <span>
-                                {isBroadcastingResults
-                                  ? 'Mengirim...'
-                                  : 'Kirim Ke Semua'}
+                                {isBroadcastingBerjalan
+                                  ? 'Membagikan...'
+                                  : 'Bagikan ke Semua Staf'}
                               </span>
                             </button>
                           )}
@@ -3312,15 +3318,15 @@ export function SettingsModal({
                           </button>
                         </div>
 
-                        {broadcastError && (
+                        {broadcastErrorBerjalan && (
                           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-rose-900">
                             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                             <div className="min-w-0 space-y-1">
                               <div className="text-xs font-bold text-rose-800">
-                                Gagal Mengirim Data
+                                Gagal Membagikan Data
                               </div>
                               <div className="text-[11px] font-mono text-rose-700 break-words select-text leading-relaxed">
-                                {broadcastError}
+                                {broadcastErrorBerjalan}
                               </div>
                             </div>
                           </div>
@@ -3412,13 +3418,13 @@ export function SettingsModal({
                               </div>
                               {annualProgressData.sharedAtLabel ? (
                                 <div className="text-[#0f5c63] font-semibold">
-                                  Terakhir dikirim ke semua:{' '}
+                                  Terakhir dibagikan ke semua staf:{' '}
                                   <strong>{annualProgressData.sharedAtLabel}</strong>
                                 </div>
                               ) : (
                                 <div>
                                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]">
-                                    Belum dikirim ke semua
+                                    Belum dibagikan ke semua staf
                                   </span>
                                 </div>
                               )}
@@ -3496,15 +3502,15 @@ export function SettingsModal({
                           {onBroadcastResultsToStaff && (
                             <button
                               type="button"
-                              disabled={!hasAnyShareableData || isBroadcastingResults}
-                              onClick={() => void onBroadcastResultsToStaff()}
+                              disabled={!hasTahunanData || isBroadcastingTahunan}
+                              onClick={() => void onBroadcastResultsToStaff('tahunan')}
                               className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#0f5c63] hover:bg-[#0b474d] disabled:opacity-50 text-white font-bold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <Send className="w-4 h-4 shrink-0" />
                               <span>
-                                {isBroadcastingResults
-                                  ? 'Mengirim...'
-                                  : 'Kirim Ke Semua'}
+                                {isBroadcastingTahunan
+                                  ? 'Membagikan...'
+                                  : 'Bagikan ke Semua Staf'}
                               </span>
                             </button>
                           )}
@@ -3526,15 +3532,15 @@ export function SettingsModal({
                           )}
                         </div>
 
-                        {broadcastError && (
+                        {broadcastErrorTahunan && (
                           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-start gap-2.5 text-rose-900">
                             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                             <div className="min-w-0 space-y-1">
                               <div className="text-xs font-bold text-rose-800">
-                                Gagal Mengirim Data
+                                Gagal Membagikan Data
                               </div>
                               <div className="text-[11px] font-mono text-rose-700 break-words select-text leading-relaxed">
-                                {broadcastError}
+                                {broadcastErrorTahunan}
                               </div>
                             </div>
                           </div>
